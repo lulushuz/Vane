@@ -296,8 +296,9 @@ export function DnsView() {
             <span>{isForwarderActive ? t.forwarderActiveDesc.replace('{protocol}', dnsProtocol.toUpperCase()) : t.forwarderInactiveDesc}</span>
           </div>
         </div>
-        <button 
-          className={`${styles.fwToggle} ${isForwarderActive ? styles.fwActive : ""}`} 
+        <button
+          type="button"
+          className={`${styles.fwToggle} ${isForwarderActive ? styles.fwActive : ""}`}
           onClick={toggleForwarder}
           disabled={isForwarderLoading || isProviderLoading}
         >
@@ -336,6 +337,7 @@ export function DnsView() {
                 id="adblock-toggle"
                 className={styles.switchInput}
                 checked={dnsAdBlock}
+                aria-label={t.localAdblock}
                 onChange={(e) => setDnsAdBlock(e.target.checked)}
               />
               <label htmlFor="adblock-toggle" className={styles.switchLabel} />
@@ -354,6 +356,7 @@ export function DnsView() {
                 id="cache-toggle"
                 className={styles.switchInput}
                 checked={dnsCache}
+                aria-label={t.dnsCache}
                 onChange={(e) => setDnsCache(e.target.checked)}
               />
               <label htmlFor="cache-toggle" className={styles.switchLabel} />
@@ -365,6 +368,7 @@ export function DnsView() {
       <div className={styles.grid}>
         {providers.map((p) => (
           <button
+            type="button"
             key={p.id}
             className={`${styles.card} ${selectedId === p.id ? styles.selected : ''}`}
             onClick={() => handleSelect(p.id)}
@@ -382,6 +386,7 @@ export function DnsView() {
         ))}
 
         <button
+          type="button"
           className={`${styles.card} ${selectedId === 'custom' || customEditorOpen ? styles.selected : ''}`}
           onClick={() => handleSelect('custom')}
           disabled={isForwarderLoading || isProviderLoading}
@@ -427,6 +432,7 @@ export function DnsView() {
             
             <div className={styles.customActions}>
               <button
+                type="button"
                 className={styles.cancelBtn}
                 onClick={async () => {
                   if (await saveToBackend('google')) setCustomEditorOpen(false);
@@ -436,6 +442,7 @@ export function DnsView() {
                 <X size={14} /> {t.cancel}
               </button>
               <button
+                type="button"
                 className={styles.saveBtn}
                 onClick={async () => {
                   if (await saveToBackend('custom', customPrimaryDraft, customSecondaryDraft)) {

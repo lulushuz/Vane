@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
+import { translations } from '../utils/translations';
 import styles from './EngineHealthBadge.module.css';
 
 interface HealthStatus {
@@ -25,7 +26,15 @@ const MANUAL_CHECK_COOLDOWN_MS = 5_000;
  * - Checks user-defined targets (max 3).
  */
 export function EngineHealthBadge() {
-  const { status, presets, activePresetId, healthCheckTargets, bypassMode, whitelistDomains } = useEngineStore(
+  const {
+    status,
+    presets,
+    activePresetId,
+    healthCheckTargets,
+    bypassMode,
+    whitelistDomains,
+    language,
+  } = useEngineStore(
     useShallow((s) => ({
       status: s.status,
       presets: s.presets,
@@ -33,74 +42,95 @@ export function EngineHealthBadge() {
       healthCheckTargets: s.healthCheckTargets,
       bypassMode: s.bypassMode,
       whitelistDomains: s.whitelistDomains,
+      language: s.language,
     })),
   );
+  const t = translations[language];
   const isRunning = status.variant === 'ready';
   const activePreset = presets.find((p) => p.id === activePresetId);
   const presetLabel = activePreset?.label ?? activePresetId ?? 'Default';
+  const whitelistKey = whitelistDomains.join(',');
 
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [isChecking, setIsChecking] = useState(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastCheckTime = useRef<number>(0);
+  const mountedRef = useRef(true);
+  const requestIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+    };
+  }, []);
 
   const runCheck = async (isManual = false) => {
     if (isChecking) return;
 
     const now = Date.now();
     if (isManual && now - lastCheckTime.current < MANUAL_CHECK_COOLDOWN_MS) {
-      // Cooldown active, ignore manual click to prevent spam
       return;
     }
 
+    const currentId = ++requestIdRef.current;
     setIsChecking(true);
-    lastCheckTime.current = Date.now();
+    lastCheckTime.current = now;
 
     let targetsToCheck = healthCheckTargets;
-    const isDefaultTarget = healthCheckTargets.length === 0 || (healthCheckTargets.length === 1 && healthCheckTargets[0] === 'example.com');
-    if (bypassMode === 'whitelist' && whitelistDomains && whitelistDomains.length > 0 && isDefaultTarget) {
+    const isDefaultTarget =
+      healthCheckTargets.length === 0 ||
+      (healthCheckTargets.length === 1 && healthCheckTargets[0] === 'example.com');
+    if (bypassMode === 'whitelist' && whitelistDomains.length > 0 && isDefaultTarget) {
       targetsToCheck = whitelistDomains.slice(0, 3);
     }
 
     try {
-      const result = await invoke<HealthStatus>('get_engine_health', { 
-        targets: targetsToCheck 
+      const result = await invoke<HealthStatus>('get_engine_health', {
+        targets: targetsToCheck,
       });
+      if (!mountedRef.current || requestIdRef.current !== currentId) return;
       setHealth(result);
     } catch {
-      setHealth({ 
-        healthy: false, 
-        latencyMs: 0, 
-        checkedAt: '--:--:--', 
-        target: (targetsToCheck && targetsToCheck.length > 0) ? targetsToCheck.join(', ') : 'Unknown' 
+      if (!mountedRef.current || requestIdRef.current !== currentId) return;
+      setHealth({
+        healthy: false,
+        latencyMs: 0,
+        checkedAt: '--:--:--',
+        target: targetsToCheck.length > 0 ? targetsToCheck.join(', ') : 'Unknown',
       });
     } finally {
-      setIsChecking(false);
+      if (mountedRef.current && requestIdRef.current === currentId) {
+        setIsChecking(false);
+      }
     }
   };
 
   useEffect(() => {
     if (!isRunning) {
-      // Clear badge and stop polling when engine stops
+      requestIdRef.current += 1;
       setHealth(null);
+      setIsChecking(false);
       if (intervalRef.current) clearInterval(intervalRef.current);
       return;
     }
 
-    // Initial check delayed slightly (500ms) on engine start to allow WinDivert socket binding to finish
     const startTimer = setTimeout(() => {
-      runCheck();
+      void runCheck();
     }, 500);
 
-    // Schedule periodic checks
-    intervalRef.current = setInterval(() => runCheck(false), HEALTH_CHECK_INTERVAL_MS);
+    intervalRef.current = setInterval(() => {
+      void runCheck(false);
+    }, HEALTH_CHECK_INTERVAL_MS);
 
     return () => {
+      requestIdRef.current += 1;
       clearTimeout(startTimer);
       if (intervalRef.current) clearInterval(intervalRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRunning, healthCheckTargets]);
+  }, [isRunning, healthCheckTargets, bypassMode, whitelistKey]);
 
   if (!isRunning || !health) {
     return (
@@ -115,21 +145,21 @@ export function EngineHealthBadge() {
     ? isHighLatency
       ? `${presetLabel} | ⚠ ${health.latencyMs}ms`
       : `${presetLabel} | ${health.latencyMs}ms`
-    : `${presetLabel} | ✕ Unreachable`;
+    : `${presetLabel} | ✕ ${t.healthUnreachable}`;
 
   const cls = health.healthy
     ? isHighLatency
-      ? styles.badge + ' ' + styles.warn
-      : styles.badge + ' ' + styles.healthy
-    : styles.badge + ' ' + styles.error;
+      ? `${styles.badge} ${styles.warn}`
+      : `${styles.badge} ${styles.healthy}`
+    : `${styles.badge} ${styles.error}`;
 
   return (
-    <div
+    <button
+      type="button"
       className={cls}
       title={`${health.target} — ${health.checkedAt}`}
-      onClick={() => runCheck(true)}
-      role="button"
-      aria-label="Connection status — click to check now"
+      onClick={() => void runCheck(true)}
+      aria-label={t.healthCheckAriaLabel}
     >
       {isChecking ? (
         <>
@@ -138,6 +168,6 @@ export function EngineHealthBadge() {
       ) : (
         label
       )}
-    </div>
+    </button>
   );
 }

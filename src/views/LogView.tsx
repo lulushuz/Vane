@@ -9,6 +9,14 @@ import { translations } from '../utils/translations';
 import { motion } from 'framer-motion';
 import styles from './LogView.module.css';
 
+export function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0 B/s';
+  const k = 1024;
+  const sizes = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
+  const i = Math.min(sizes.length - 1, Math.max(0, Math.floor(Math.log(bytesPerSec) / Math.log(k))));
+  return `${parseFloat((bytesPerSec / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+}
+
 export function LogView() {
   const { logs, clearLogs, language } = useEngineStore(
     useShallow((s) => ({
@@ -38,7 +46,11 @@ export function LogView() {
         const unlisten = await listen('dns_activity', () => {
           if (active) dnsCountRef.current += 1;
         });
-        dnsUnlisten = unlisten;
+        if (!active) {
+          unlisten();
+        } else {
+          dnsUnlisten = unlisten;
+        }
       } catch (err) {
         console.error('Failed to listen to dns_activity:', err);
       }
@@ -160,14 +172,6 @@ export function LogView() {
         </svg>
       </div>
     );
-  };
-
-  const formatSpeed = (bytesPerSec: number) => {
-    if (bytesPerSec === 0) return '0 B/s';
-    const k = 1024;
-    const sizes = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
-    const i = Math.floor(Math.log(bytesPerSec) / Math.log(k));
-    return parseFloat((bytesPerSec / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
   const currentDnsSpeed = dnsData[dnsData.length - 1];

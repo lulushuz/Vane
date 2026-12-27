@@ -56,23 +56,24 @@ export function HomeView() {
     ? 'Custom DNS'
     : (dnsProviders.find(d => d.id === selectedDnsId)?.name || 'Default');
 
+  const [geoStatus, setGeoStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const [geoData, setGeoData] = useState<{
-    query: string;
+    query: string | null;
     isp: string | null;
     org: string | null;
     city: string | null;
     country: string | null;
-    status?: string;
   }>({
-    query: 'Checking...',
+    query: null,
     isp: null,
     org: null,
     city: null,
     country: null,
   });
 
-  // Güncelleme bildirim state'i
+  // Update notification state
   const [updateInfo, setUpdateInfo] = useState<{ version: string; body: string | null } | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const [sysInfo, setSysInfo] = useState({ device_model: '', os: '' });
   const [showIp, setShowIp] = useState(false);
 
@@ -85,99 +86,134 @@ export function HomeView() {
   // Remote presets state
   const [remoteStatus, setRemoteStatus] = useState<'idle' | 'syncing' | 'offline' | 'updated'>('idle');
 
-
+  const mountedRef = useRef(true);
+  const remoteResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const installingUpdateRef = useRef(false);
 
   // Health check targets state
   const [newTarget, setNewTarget] = useState('');
 
   const handleAddTarget = () => {
-    let t = newTarget.trim().toLowerCase();
-    if (!t) return;
-    
+    let target = newTarget.trim().toLowerCase();
+    if (!target) return;
+
     if (healthCheckTargets.length >= 5) {
       return;
     }
-    
-    // Automatically strip extra spaces and common bad inputs
-    t = t.replace(/^(https?:\/\/)/, '').replace(/\/$/, '');
 
-    if (healthCheckTargets.includes(t)) {
+    target = target.replace(/^(https?:\/\/)/, '').replace(/\/$/, '');
+
+    if (healthCheckTargets.includes(target)) {
       setNewTarget('');
-      return; // prevent duplicate
+      return;
     }
-    
-    setHealthCheckTargets([...healthCheckTargets, t]);
+
+    setHealthCheckTargets([...healthCheckTargets, target]);
     setNewTarget('');
   };
 
-  const geoFetched = useRef(false);
+  const handleFetchGeoIp = async () => {
+    if (geoStatus === 'loading') return;
+    setGeoStatus('loading');
+    try {
+      const data = await invoke<{
+        ip?: string;
+        success: boolean;
+        city?: string;
+        country?: string;
+        connection?: { isp?: string; org?: string };
+      }>('get_geoip_data');
+      if (!mountedRef.current) return;
+      if (!data.success) {
+        setGeoStatus('error');
+        setGeoData({ query: null, isp: null, org: null, city: null, country: null });
+      } else {
+        setGeoStatus('loaded');
+        setGeoData({
+          query: data.ip ?? 'N/A',
+          isp: data.connection?.isp || null,
+          org: data.connection?.org || null,
+          city: data.city || null,
+          country: data.country || null,
+        });
+      }
+    } catch {
+      if (!mountedRef.current) return;
+      setGeoStatus('error');
+      setGeoData({ query: null, isp: null, org: null, city: null, country: null });
+    }
+  };
+
+  const initFetched = useRef(false);
 
   useEffect(() => {
+    mountedRef.current = true;
     refreshPresets();
 
-    if (!geoFetched.current) {
-      geoFetched.current = true;
-
-      // Backend üzerinden çek — CSP/sandbox sorunlarını atlar, ISP/Org alanlarını doğru döndürür
-      invoke<{ ip?: string; success: boolean; city?: string; country?: string; connection?: { isp?: string; org?: string } }>('get_geoip_data')
-        .then((data) => {
-          if (!data.success) {
-            setGeoData({ query: 'Unavailable', isp: null, org: null, city: null, country: null });
-          } else {
-            setGeoData({
-              query: data.ip ?? 'N/A',
-              isp: data.connection?.isp || null,
-              org: data.connection?.org || null,
-              city: data.city || null,
-              country: data.country || null,
-            });
-          }
-        })
-        .catch(() => setGeoData({ query: 'Error', isp: null, org: null, city: null, country: null }));
+    if (!initFetched.current) {
+      initFetched.current = true;
 
       invoke<{ device_model: string; os: string }>('get_system_info')
-        .then((info) => setSysInfo(info))
+        .then((info) => {
+          if (mountedRef.current) setSysInfo(info);
+        })
         .catch(() => { });
 
-      // Açılışta güncelleme kontrolü (tek seferlik, kullanıcıyı bloklamaz)
       invoke<{ version: string; body: string | null } | null>('check_for_updates')
         .then((info) => {
-          if (info) setUpdateInfo(info);
+          if (mountedRef.current && info) setUpdateInfo(info);
         })
-        .catch(() => { /* sessizce geç */ });
+        .catch(() => { });
     }
 
-    // Query auto-start status and privilege level
-    invoke<boolean>('check_is_elevated').then(setIsElevated).catch(() => { });
-    invoke<boolean>('get_autostart_status').then(setAutostartEnabled).catch(() => { });
+    invoke<boolean>('check_is_elevated')
+      .then((val) => {
+        if (mountedRef.current) setIsElevated(val);
+      })
+      .catch(() => { });
+    invoke<boolean>('get_autostart_status')
+      .then((val) => {
+        if (mountedRef.current) setAutostartEnabled(val);
+      })
+      .catch(() => { });
 
-    // Proper cleanup: collect unlisten functions and call them on unmount.
-    // Using a cleanup array instead of .then() prevents dangling listeners on
-    // early unmount or promise rejection.
     const cleanupFns: UnlistenFn[] = [];
     let active = true;
 
     const addListener = async <T,>(event: string, handler: (payload: T) => void) => {
-      const unlisten = await listen<T>(event, (e) => handler(e.payload));
-      if (!active) {
-        unlisten(); // component already unmounted before promise resolved
-      } else {
-        cleanupFns.push(unlisten);
+      try {
+        const unlisten = await listen<T>(event, (e) => handler(e.payload));
+        if (!active) {
+          unlisten();
+        } else {
+          cleanupFns.push(unlisten);
+        }
+      } catch {
+        // Ignore listener registration errors in non-Tauri test environments
       }
     };
 
-    addListener('remote_presets_updated', () => {
+    void addListener('remote_presets_updated', () => {
+      if (!mountedRef.current) return;
       setRemoteStatus('updated');
       refreshPresets();
-      setTimeout(() => setRemoteStatus('idle'), 3000);
+      if (remoteResetTimerRef.current) clearTimeout(remoteResetTimerRef.current);
+      remoteResetTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setRemoteStatus('idle');
+      }, 3000);
     });
 
-    addListener('remote_presets_offline', () => {
-      setRemoteStatus('offline');
+    void addListener('remote_presets_offline', () => {
+      if (mountedRef.current) setRemoteStatus('offline');
     });
 
     return () => {
       active = false;
+      mountedRef.current = false;
+      if (remoteResetTimerRef.current) {
+        clearTimeout(remoteResetTimerRef.current);
+        remoteResetTimerRef.current = null;
+      }
       cleanupFns.forEach((fn) => fn());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -192,37 +228,57 @@ export function HomeView() {
     setAutostartError(null);
     try {
       await invoke('set_autostart', { enabled: !autostartEnabled });
+      if (!mountedRef.current) return;
       setAutostartEnabled(!autostartEnabled);
-      invoke<boolean>('check_is_elevated').then(setIsElevated).catch(() => { });
+      invoke<boolean>('check_is_elevated')
+        .then((val) => {
+          if (mountedRef.current) setIsElevated(val);
+        })
+        .catch(() => { });
     } catch (e) {
-      setAutostartError(String(e));
+      if (mountedRef.current) setAutostartError(String(e));
     } finally {
-      setAutostartLoading(false);
+      if (mountedRef.current) setAutostartLoading(false);
     }
   };
 
   const handleManualSync = async () => {
+    if (remoteStatus === 'syncing') return;
     setRemoteStatus('syncing');
     try {
       await invoke('refresh_remote_presets');
+      if (!mountedRef.current) return;
       refreshPresets();
       setRemoteStatus('idle');
     } catch {
-      setRemoteStatus('offline');
+      if (mountedRef.current) setRemoteStatus('offline');
     }
   };
 
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-
-
   const handleInstallUpdate = async () => {
+    if (installingUpdateRef.current) return;
+    installingUpdateRef.current = true;
+    setInstallingUpdate(true);
     try {
       await invoke('install_update');
     } catch (e) {
       console.error('Failed to install update:', e);
+      if (mountedRef.current) setInstallingUpdate(false);
+    } finally {
+      installingUpdateRef.current = false;
     }
   };
+
+  const publicIpLabel =
+    geoStatus === 'idle'
+      ? t.notChecked
+      : geoStatus === 'loading'
+        ? t.checking
+        : geoStatus === 'error'
+          ? t.unavailable
+          : (geoData.query ?? 'N/A');
 
   return (
     <div className={styles.view}>
@@ -241,29 +297,34 @@ export function HomeView() {
         }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--color-accent-light)' }}>
             <Download size={12} />
-            New version available: <strong style={{ color: 'var(--color-text-primary)' }}>v{updateInfo.version}</strong>
+            {t.invalidVersion} <strong style={{ color: 'var(--color-text-primary)' }}>v{updateInfo.version}</strong>
           </span>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
-              onClick={handleInstallUpdate}
+              type="button"
+              onClick={() => void handleInstallUpdate()}
+              disabled={installingUpdate}
               style={{
                 padding: '2px 10px',
                 fontSize: 11,
                 fontWeight: 600,
                 borderRadius: 5,
                 border: 'none',
-                cursor: 'pointer',
+                cursor: installingUpdate ? 'not-allowed' : 'pointer',
                 background: 'var(--color-accent-glow)',
                 color: 'var(--color-text-primary)',
+                opacity: installingUpdate ? 0.6 : 1,
                 transition: 'all 0.15s',
               }}
             >
-              Update
+              {t.update}
             </button>
             <button
+              type="button"
               onClick={() => setUpdateInfo(null)}
               style={{ background: 'transparent', border: 'none', color: 'var(--color-text-secondary)', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-              title="Close"
+              title={t.close}
+              aria-label={t.close}
             >
               <X size={12} />
             </button>
@@ -290,26 +351,26 @@ export function HomeView() {
         </div>
         <div className={styles.infoRow}>
           <span>{t.ispName}</span>
-          <span className={styles.truncate} style={{ color: geoData.isp ? undefined : 'rgba(255,255,255,0.3)', fontStyle: geoData.isp ? undefined : 'italic' }}>
+          <span className={styles.truncate} style={{ color: geoData.isp ? undefined : 'var(--color-text-muted)', fontStyle: geoData.isp ? undefined : 'italic' }}>
             {geoData.isp ?? 'N/A'}
           </span>
         </div>
         <div className={styles.infoRow}>
           <span>{t.org}</span>
-          <span className={styles.truncate} style={{ color: geoData.org ? undefined : 'rgba(255,255,255,0.3)', fontStyle: geoData.org ? undefined : 'italic' }}>
+          <span className={styles.truncate} style={{ color: geoData.org ? undefined : 'var(--color-text-muted)', fontStyle: geoData.org ? undefined : 'italic' }}>
             {geoData.org ?? 'N/A'}
           </span>
         </div>
         <div className={styles.infoRow}>
-          <span>{language === 'tr' ? 'Konum:' : 'Location:'}</span>
-          <span style={{ color: (geoData.city || geoData.country) ? undefined : 'rgba(255,255,255,0.3)', fontStyle: (geoData.city || geoData.country) ? undefined : 'italic' }}>
+          <span>{t.location}</span>
+          <span style={{ color: (geoData.city || geoData.country) ? undefined : 'var(--color-text-muted)', fontStyle: (geoData.city || geoData.country) ? undefined : 'italic' }}>
             {(geoData.city && geoData.country)
               ? `${geoData.city}, ${geoData.country}`
               : (geoData.city || geoData.country || 'N/A')}
           </span>
         </div>
         <div className={styles.infoRow}>
-          <span>{language === 'tr' ? 'Aktif DNS:' : 'Active DNS:'}</span>
+          <span>{t.activeDns}</span>
           <span>{activeDns}</span>
         </div>
       </motion.div>
@@ -320,22 +381,57 @@ export function HomeView() {
         transition={{ delay: 0.05 }}
         className={styles.infoCard}
       >
-        <h3 className={styles.cardTitle}>{language === 'tr' ? 'Cihazınız' : 'Your device'}</h3>
         <div className={styles.infoRow}>
-          <span>{language === 'tr' ? 'Harici IP:' : 'Public IP:'}</span>
-          <span
-            className={`${styles.ipText} ${!showIp ? styles.blurredText : ''}`}
-            onClick={() => setShowIp(!showIp)}
+          <h3 className={styles.cardTitle} style={{ marginBottom: 0 }}>{t.yourDevice}</h3>
+          <button
+            type="button"
+            onClick={() => void handleFetchGeoIp()}
+            disabled={geoStatus === 'loading'}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '2px 10px',
+              fontSize: 11,
+              borderRadius: 5,
+              border: 'none',
+              cursor: geoStatus === 'loading' ? 'not-allowed' : 'pointer',
+              background: 'rgba(255,255,255,0.08)',
+              color: 'var(--color-text-secondary)',
+              transition: 'all 0.15s',
+            }}
           >
-            {geoData.query === 'Checking...' && language === 'tr' ? 'Kontrol ediliyor...' : geoData.query}
-          </span>
+            <RefreshCw
+              size={10}
+              style={geoStatus === 'loading' ? { animation: 'spin 0.8s linear infinite' } : undefined}
+            />
+            {geoStatus === 'loading' ? t.checking : geoStatus === 'loaded' ? t.refreshIpInfo : t.checkIpInfo}
+          </button>
         </div>
         <div className={styles.infoRow}>
-          <span>{language === 'tr' ? 'Saat Dilimi:' : 'Timezone:'}</span>
+          <span>{t.publicIp}</span>
+          {geoStatus === 'loaded' && geoData.query ? (
+            <button
+              type="button"
+              className={`${styles.ipText} ${!showIp ? styles.blurredText : ''}`}
+              onClick={() => setShowIp((prev) => !prev)}
+              aria-label={t.toggleIpVisibility}
+              aria-pressed={showIp}
+            >
+              {publicIpLabel}
+            </button>
+          ) : (
+            <span style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+              {publicIpLabel}
+            </span>
+          )}
+        </div>
+        <div className={styles.infoRow}>
+          <span>{t.timezone}</span>
           <span>{timezone}</span>
         </div>
         <div className={styles.infoRow}>
-          <span>{language === 'tr' ? 'İşletim Sistemi:' : 'OS:'}</span>
+          <span>{t.operatingSystem}</span>
           <span style={{ textTransform: 'capitalize' }}>{sysInfo.os || '...'}</span>
         </div>
         <div className={styles.divider} />
@@ -356,7 +452,8 @@ export function HomeView() {
             {t.launchAtStartup}
           </span>
           <button
-            onClick={handleAutostartToggle}
+            type="button"
+            onClick={() => void handleAutostartToggle()}
             disabled={!canManageAutostart || autostartLoading}
             style={{
               padding: '2px 10px',
@@ -372,9 +469,9 @@ export function HomeView() {
               transition: 'all 0.15s',
               opacity: !canManageAutostart ? 0.5 : 1,
             }}
-            title={showAdminWarning ? (language === 'tr' ? 'Yönetici yetkileri gerektirir' : 'Requires administrator privileges') : undefined}
+            title={showAdminWarning ? t.requiresAdminTooltip : undefined}
           >
-            {autostartLoading ? '...' : autostartEnabled ? (language === 'tr' ? 'Etkin' : 'Enabled') : (language === 'tr' ? 'Devre Dışı' : 'Disabled')}
+            {autostartLoading ? '...' : autostartEnabled ? t.enabled : t.disabled}
           </button>
         </div>
 
@@ -403,7 +500,8 @@ export function HomeView() {
             {t.remotePresets}
           </span>
           <button
-            onClick={handleManualSync}
+            type="button"
+            onClick={() => void handleManualSync()}
             disabled={remoteStatus === 'syncing'}
             style={{
               display: 'flex', alignItems: 'center', gap: 4,
@@ -411,9 +509,9 @@ export function HomeView() {
               fontSize: 11,
               borderRadius: 5,
               border: 'none',
-              cursor: 'pointer',
+              cursor: remoteStatus === 'syncing' ? 'not-allowed' : 'pointer',
               background: 'rgba(255,255,255,0.08)',
-              color: 'rgba(255,255,255,0.6)',
+              color: 'var(--color-text-secondary)',
               transition: 'all 0.15s',
             }}
           >
@@ -424,9 +522,9 @@ export function HomeView() {
                 : undefined}
             />
             {remoteStatus === 'offline' ? t.offline
-              : remoteStatus === 'updated' ? (language === 'tr' ? 'Güncellendi!' : 'Updated!')
+              : remoteStatus === 'updated' ? `${t.updated}!`
               : remoteStatus === 'syncing' ? t.syncing
-              : (language === 'tr' ? 'Eşitle' : 'Sync')}
+              : t.sync}
           </button>
         </div>
 
@@ -461,6 +559,7 @@ export function HomeView() {
               }}>
                 <span style={{ color: 'var(--color-text-primary)' }}>{target}</span>
                 <button
+                  type="button"
                   onClick={() => {
                     if (healthCheckTargets.length <= 1) {
                       setHealthCheckTargets([DEFAULT_HEALTH_CHECK_TARGET]);
@@ -477,7 +576,8 @@ export function HomeView() {
                     alignItems: 'center',
                     padding: 2
                   }}
-                  title={language === 'tr' ? 'Kaldır' : 'Remove'}
+                  title={t.remove}
+                  aria-label={t.remove}
                 >
                   <X size={12} />
                 </button>
@@ -488,11 +588,7 @@ export function HomeView() {
           <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
             <input
               type="text"
-              placeholder={
-                healthCheckTargets.length >= 5
-                  ? (language === 'tr' ? 'Limit doldu (Maks 5)' : 'Limit reached (Max 5)')
-                  : (language === 'tr' ? 'örn. youtube.com' : 'e.g. youtube.com')
-              }
+              placeholder={healthCheckTargets.length >= 5 ? t.limitReached : t.targetPlaceholder}
               value={newTarget}
               disabled={healthCheckTargets.length >= 5}
               onChange={(e) => setNewTarget(e.target.value)}
@@ -512,8 +608,10 @@ export function HomeView() {
               }}
             />
             <button
+              type="button"
               onClick={handleAddTarget}
               disabled={!newTarget.trim() || healthCheckTargets.length >= 5}
+              aria-label={t.addTargetAriaLabel}
               style={{
                 background: 'var(--color-accent-dim)',
                 color: 'var(--color-accent-light)',

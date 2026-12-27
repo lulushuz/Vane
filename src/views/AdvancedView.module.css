@@ -85,16 +85,25 @@
 .dropdownItem {
   display: flex;
   align-items: center;
+  width: 100%;
+  border: none;
   padding: 10px 12px;
   gap: 12px;
   cursor: pointer;
   border-radius: 6px;
   background: transparent;
+  font-family: inherit;
+  text-align: left;
   transition: background 0.1s ease;
 }
 
 .dropdownItem:hover {
   background: rgba(255, 255, 255, 0.05);
+}
+
+.dropdownItem:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 .dropdownItemActive {
@@ -298,6 +307,7 @@
   width: 44px;
   height: 24px;
   background: rgba(255, 255, 255, 0.1);
+  border: none;
   border-radius: 12px;
   display: flex;
   align-items: center;
@@ -305,6 +315,11 @@
   cursor: pointer;
   flex-shrink: 0;
   transition: background 0.3s;
+}
+
+.toggle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 .toggleActive {
