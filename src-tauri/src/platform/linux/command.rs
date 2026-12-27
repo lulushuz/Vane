@@ -43,24 +43,26 @@ impl LinuxCommandRunner for SystemLinuxCommandRunner {
         let requires_elevation = !is_root
             && (is_helper || matches!(command.program.as_str(), "nft" | "iptables" | "ip6tables"));
         let resolved_program = if is_helper {
-            command.program.clone()
+            std::path::PathBuf::from(&command.program)
         } else if matches!(command.program.as_str(), "nft" | "iptables" | "ip6tables") {
-            [
-                format!("/usr/sbin/{}", command.program),
-                format!("/sbin/{}", command.program),
-                format!("/usr/bin/{}", command.program),
-            ]
-            .into_iter()
-            .find(|candidate| std::path::Path::new(candidate).exists())
-            .unwrap_or_else(|| command.program.clone())
+            #[cfg(target_os = "linux")]
+            {
+                crate::security::system_bin::linux_resolve_firewall_tool(&command.program)
+                    .map_err(LinuxCommandRunError::Spawn)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                std::path::PathBuf::from(&command.program)
+            }
         } else {
-            command.program.clone()
+            std::path::PathBuf::from(&command.program)
         };
         let mut process = if requires_elevation {
-            let pkexec_bin = ["/usr/bin/pkexec", "/bin/pkexec"]
-                .into_iter()
-                .find(|candidate| std::path::Path::new(candidate).exists())
-                .unwrap_or("pkexec");
+            #[cfg(target_os = "linux")]
+            let pkexec_bin = crate::security::system_bin::linux_pkexec_path()
+                .map_err(LinuxCommandRunError::Spawn)?;
+            #[cfg(not(target_os = "linux"))]
+            let pkexec_bin = std::path::PathBuf::from("/usr/bin/pkexec");
             let mut cmd = Command::new(pkexec_bin);
             cmd.arg(&resolved_program).args(&command.args);
             cmd

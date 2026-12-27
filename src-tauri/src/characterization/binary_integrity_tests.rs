@@ -22,8 +22,19 @@ mod tests {
         std::fs::set_permissions(path, permissions).unwrap();
     }
 
+    #[cfg(unix)]
+    fn set_dir_safe_mode(path: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+
     #[cfg(not(unix))]
     fn make_executable(_path: &std::path::Path) {}
+
+    #[cfg(not(unix))]
+    fn set_dir_safe_mode(_path: &std::path::Path) {}
 
     // ─── Group A: Manifest Validation ───
 
@@ -73,11 +84,14 @@ mod tests {
         let binaries_dir = repo_root.join("binaries");
         let temp_binaries = temp.path().join("binaries");
         std::fs::create_dir_all(&temp_binaries).unwrap();
+        set_dir_safe_mode(temp.path());
+        set_dir_safe_mode(&temp_binaries);
 
         if let Ok(entries) = std::fs::read_dir(&binaries_dir) {
             for entry in entries.flatten() {
                 let dest = temp_binaries.join(entry.file_name());
-                let _ = std::fs::copy(entry.path(), dest);
+                let _ = std::fs::copy(entry.path(), &dest);
+                make_executable(&dest);
             }
         }
 
@@ -96,6 +110,8 @@ mod tests {
         // Prepare dummy binary
         let bin_dir = temp.path().join("binaries");
         std::fs::create_dir_all(&bin_dir).unwrap();
+        set_dir_safe_mode(temp.path());
+        set_dir_safe_mode(&bin_dir);
 
         let dummy_path = bin_dir.join("dummy.exe");
         {
@@ -191,5 +207,59 @@ mod tests {
             "Bundled native artifacts do not match trusted manifest: {:?}",
             res.err()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_writable_binary_and_parent_dir_are_rejected_and_dev_ino_checked() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+
+        assert!(crate::security::artifact_integrity::file_identity_matches(
+            (1, 2),
+            (1, 2)
+        ));
+        assert!(!crate::security::artifact_integrity::file_identity_matches(
+            (1, 2),
+            (1, 3)
+        ));
+
+        let temp = crate::characterization::TempTestDir::new("perm-test");
+        let bin_dir = temp.path().join("binaries");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        set_dir_safe_mode(temp.path());
+        set_dir_safe_mode(&bin_dir);
+
+        let dummy_path = bin_dir.join("dummy.bin");
+        std::fs::write(&dummy_path, b"safe-payload").unwrap();
+        let hash_hex = format!("{:x}", Sha256::digest(b"safe-payload"));
+        let entry = NativeArtifactEntry {
+            id: ArtifactId("perm-bin".into()),
+            platform: ArtifactPlatform::current().unwrap(),
+            role: ArtifactRole::EngineExecutable,
+            relative_path: SafeRelativeArtifactPath("binaries/dummy.bin".into()),
+            size: 12,
+            sha256: Sha256Digest(hash_hex),
+            required: true,
+            component: "test".into(),
+            component_version: "1.0".into(),
+            license: None,
+        };
+        let verifier = Sha256ArtifactIntegrityVerifier::from_embedded().unwrap();
+
+        // Group-writable executable must be rejected.
+        std::fs::set_permissions(&dummy_path, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(matches!(
+            verifier.verify_single_entry(temp.path(), &entry),
+            Err(ArtifactIntegrityError::InvalidExecutablePermissions(..))
+        ));
+
+        // Safe executable inside group-writable parent dir must be rejected.
+        std::fs::set_permissions(&dummy_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&bin_dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(matches!(
+            verifier.verify_single_entry(temp.path(), &entry),
+            Err(ArtifactIntegrityError::InvalidExecutablePermissions(..))
+        ));
     }
 }

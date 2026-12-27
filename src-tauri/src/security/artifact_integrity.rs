@@ -132,6 +132,7 @@ pub(crate) struct VerifiedBinaryArtifact {
     pub sha256: Sha256Digest,
     pub file_identity: ArtifactFileIdentity,
     pub verified_at: SystemTime,
+    pub _locked_handle: Option<std::sync::Arc<File>>,
 }
 
 #[allow(dead_code)]
@@ -234,15 +235,50 @@ impl ArtifactIntegrityVerifier for Sha256ArtifactIntegrityVerifier {
         entry: &NativeArtifactEntry,
     ) -> Result<VerifiedBinaryArtifact, ArtifactIntegrityError> {
         let rel_path = entry.relative_path.to_path_buf();
+        let canonical_root = resource_root
+            .canonicalize()
+            .map_err(|e| ArtifactIntegrityError::Io(resource_root.to_path_buf(), e))?;
         let canonical_path = validate_and_resolve_resource_path(resource_root, &rel_path)?;
 
-        // Open handle for streaming hash and metadata checks
+        #[cfg(unix)]
+        let lstat_identity = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::symlink_metadata(&canonical_path)
+                .map_err(|e| ArtifactIntegrityError::Io(canonical_path.clone(), e))?;
+            if meta.file_type().is_symlink() {
+                return Err(ArtifactIntegrityError::SymbolicLinkRejected(canonical_path));
+            }
+            (meta.dev(), meta.ino())
+        };
+
+        // Open handle for streaming hash and metadata checks.
+        // On Windows, restrict share mode to FILE_SHARE_READ so concurrent writers/renamers are blocked.
+        #[cfg(target_os = "windows")]
+        let mut file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x0000_0001)
+                .open(&canonical_path)
+                .map_err(|e| ArtifactIntegrityError::Io(canonical_path.clone(), e))?
+        };
+        #[cfg(not(target_os = "windows"))]
         let mut file = File::open(&canonical_path)
             .map_err(|e| ArtifactIntegrityError::Io(canonical_path.clone(), e))?;
 
         let initial_meta = file
             .metadata()
             .map_err(|e| ArtifactIntegrityError::Io(canonical_path.clone(), e))?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if !file_identity_matches(lstat_identity, (initial_meta.dev(), initial_meta.ino())) {
+                return Err(ArtifactIntegrityError::ArtifactChangedDuringVerification(
+                    canonical_path,
+                ));
+            }
+        }
 
         let initial_size = initial_meta.len();
         let initial_mtime = initial_meta.modified().ok();
@@ -255,8 +291,8 @@ impl ArtifactIntegrityVerifier for Sha256ArtifactIntegrityVerifier {
             });
         }
 
-        // Platform specific permission checks (Linux)
-        #[cfg(target_os = "linux")]
+        // Platform specific permission checks (Unix: reject group/world writable & unsafe parents)
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = initial_meta.permissions().mode();
@@ -268,10 +304,10 @@ impl ArtifactIntegrityVerifier for Sha256ArtifactIntegrityVerifier {
                 ));
             }
 
-            if (mode & 0o002) != 0 {
+            if (mode & 0o022) != 0 {
                 return Err(ArtifactIntegrityError::InvalidExecutablePermissions(
                     canonical_path.clone(),
-                    "World-writable permissions forbidden".into(),
+                    "Group- or world-writable permissions forbidden".into(),
                 ));
             }
 
@@ -281,6 +317,8 @@ impl ArtifactIntegrityVerifier for Sha256ArtifactIntegrityVerifier {
                     "setuid/setgid bits forbidden".into(),
                 ));
             }
+
+            validate_unix_parent_dirs_within_root(&canonical_path, &canonical_root)?;
         }
 
         // Streaming SHA-256 computation
@@ -318,6 +356,24 @@ impl ArtifactIntegrityVerifier for Sha256ArtifactIntegrityVerifier {
                 canonical_path,
             ));
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let final_lstat = std::fs::symlink_metadata(&canonical_path)
+                .map_err(|e| ArtifactIntegrityError::Io(canonical_path.clone(), e))?;
+            if final_lstat.file_type().is_symlink()
+                || !file_identity_matches(
+                    (final_meta.dev(), final_meta.ino()),
+                    (final_lstat.dev(), final_lstat.ino()),
+                )
+                || final_lstat.len() != initial_size
+                || final_lstat.modified().ok() != initial_mtime
+            {
+                return Err(ArtifactIntegrityError::ArtifactChangedDuringVerification(
+                    canonical_path,
+                ));
+            }
+        }
 
         if computed_hash_hex != entry.sha256.0.to_lowercase() {
             return Err(ArtifactIntegrityError::ArtifactHashMismatch {
@@ -326,6 +382,11 @@ impl ArtifactIntegrityVerifier for Sha256ArtifactIntegrityVerifier {
                 actual: computed_hash_hex,
             });
         }
+
+        #[cfg(target_os = "windows")]
+        let locked_handle = Some(std::sync::Arc::new(file));
+        #[cfg(not(target_os = "windows"))]
+        let locked_handle = None;
 
         Ok(VerifiedBinaryArtifact {
             id: entry.id.clone(),
@@ -338,8 +399,51 @@ impl ArtifactIntegrityVerifier for Sha256ArtifactIntegrityVerifier {
                 modified: initial_mtime,
             },
             verified_at: SystemTime::now(),
+            _locked_handle: locked_handle,
         })
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn file_identity_matches(a: (u64, u64), b: (u64, u64)) -> bool {
+    a == b
+}
+
+#[cfg(unix)]
+fn validate_unix_parent_dirs_within_root(
+    canonical_path: &Path,
+    canonical_root: &Path,
+) -> Result<(), ArtifactIntegrityError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let euid = unsafe { libc::geteuid() };
+    let mut current = canonical_path.parent();
+    while let Some(dir) = current {
+        if !dir.starts_with(canonical_root) {
+            break;
+        }
+        let meta = std::fs::symlink_metadata(dir)
+            .map_err(|e| ArtifactIntegrityError::Io(dir.to_path_buf(), e))?;
+        let uid = meta.uid();
+        if uid != 0 && uid != euid {
+            return Err(ArtifactIntegrityError::InvalidExecutablePermissions(
+                dir.to_path_buf(),
+                format!("Parent directory owned by unexpected uid {uid}"),
+            ));
+        }
+        let mode = meta.permissions().mode();
+        if (mode & 0o022) != 0 {
+            return Err(ArtifactIntegrityError::InvalidExecutablePermissions(
+                dir.to_path_buf(),
+                "Group- or world-writable parent directory forbidden".into(),
+            ));
+        }
+        if dir == canonical_root {
+            break;
+        }
+        current = dir.parent();
+    }
+    Ok(())
 }
 
 #[allow(dead_code)]
