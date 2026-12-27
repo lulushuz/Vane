@@ -3,6 +3,7 @@ pub mod command;
 pub mod executor;
 pub mod filter_intent;
 pub mod filter_plan;
+pub mod helper;
 pub mod iptables;
 pub mod nftables;
 pub mod ownership;
@@ -20,7 +21,14 @@ pub use filter_plan::{
     build_linux_filter_plan, LinuxFilterPlan, LinuxFirewallBackend, LinuxFirewallRule,
     LinuxFirewallStep,
 };
-pub use iptables::render_iptables_step_args;
+pub use helper::{
+    build_dns_nat_apply_command, build_dns_nat_cleanup_command, build_filter_apply_command,
+    build_filter_cleanup_command, build_killswitch_apply_command, build_killswitch_cleanup_command,
+    build_stage_nfqws_command, chunk_iptables_multiport_ranges, is_valid_dns_nat_table_name,
+    is_valid_filter_chain_name, is_valid_filter_table_name, is_valid_killswitch_table_name,
+    POLKIT_ACTION_ID, POLKIT_POLICY_PATH, POLKIT_RULES_PATH, VANE_NET_HELPER_PATH,
+};
+pub use iptables::{render_iptables_multiport_step_args, render_iptables_step_args};
 pub use nftables::{render_nftables_batch, render_nftables_cleanup};
 pub use ownership::LinuxRuleOwnership;
 pub use recovery::{

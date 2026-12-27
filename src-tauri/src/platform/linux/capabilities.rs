@@ -133,6 +133,53 @@ pub fn probe_linux_capabilities() -> Result<LinuxPlatformCapabilities, LinuxPlat
 pub const LINUX_STAGED_NFQWS_PATH: &str = "/var/lib/vane/nfqws-x86_64-unknown-linux-gnu";
 
 #[cfg(target_os = "linux")]
+const BOOTSTRAP_HELPER_SCRIPT: &str = r#"set -eu
+umask 022
+PATH="/usr/sbin:/sbin:/usr/bin:/bin"
+export PATH
+write_atomic() {
+  target="$1"
+  mode="$2"
+  content="$3"
+  dir="${target%/*}"
+  install -d -o 0 -g 0 -m 0755 "$dir"
+  tmp="$(mktemp "${dir}/.vane-install.XXXXXX")"
+  trap 'rm -f "$tmp"' EXIT HUP INT TERM
+  chmod 0600 "$tmp"
+  printf '%s' "$content" > "$tmp"
+  chown 0:0 "$tmp"
+  chmod "$mode" "$tmp"
+  mv -f "$tmp" "$target"
+  trap - EXIT HUP INT TERM
+}
+write_atomic /usr/local/libexec/vane-net-helper 0755 "$1"
+write_atomic /usr/share/polkit-1/actions/com.vane.dpi.net-helper.policy 0644 "$2"
+write_atomic /etc/polkit-1/rules.d/50-vane-dpi.rules 0644 "$3"
+exec /usr/local/libexec/vane-net-helper stage-nfqws
+"#;
+
+pub fn parse_getcap_has_ep_without_inheritable(stdout: &str) -> bool {
+    let lower = stdout.to_ascii_lowercase();
+    for line in lower.lines() {
+        for token in line.split_whitespace() {
+            let Some((caps, flags)) = token.split_once('=').or_else(|| token.split_once('+'))
+            else {
+                continue;
+            };
+            let cap_names: Vec<&str> = caps.split(',').collect();
+            let has_admin = cap_names.contains(&"cap_net_admin");
+            let has_raw = cap_names.contains(&"cap_net_raw");
+            let has_ep = flags.contains('e') && flags.contains('p');
+            let has_inheritable = flags.contains('i');
+            if has_admin && has_raw && has_ep && !has_inheritable {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
 pub fn is_readonly_or_fuse_bundle_path(path: &std::path::Path) -> bool {
     let path_str = path.to_string_lossy();
     path_str.contains("/.mount_")
@@ -152,8 +199,8 @@ pub fn has_nfqws_file_capabilities(nfqws_path: &std::path::Path) -> bool {
             .output()
         {
             if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
-                if stdout.contains("cap_net_admin") && stdout.contains("cap_net_raw") {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                if parse_getcap_has_ep_without_inheritable(&stdout) {
                     return true;
                 }
             }
@@ -163,72 +210,128 @@ pub fn has_nfqws_file_capabilities(nfqws_path: &std::path::Path) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub fn ensure_linux_capabilities(app: &tauri::AppHandle) -> Result<(), LinuxPlatformError> {
+pub fn is_staged_nfqws_verified_and_capable_for(expected_sha256: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
     use std::path::Path;
-    use std::process::Command;
+
+    let staged_path = Path::new(LINUX_STAGED_NFQWS_PATH);
+    let Ok(meta) = std::fs::symlink_metadata(staged_path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return false;
+    }
+    if meta.uid() != 0 || (meta.mode() & 0o022) != 0 {
+        return false;
+    }
+    crate::engine::EngineManager::verify_binary_hash(staged_path, expected_sha256).is_ok()
+        && has_nfqws_file_capabilities(staged_path)
+}
+
+#[cfg(target_os = "linux")]
+pub fn is_staged_nfqws_verified_and_capable() -> bool {
+    crate::platform::linux::helper::embedded_linux_nfqws_sha256()
+        .is_some_and(|digest| is_staged_nfqws_verified_and_capable_for(&digest))
+}
+
+#[cfg(target_os = "linux")]
+pub fn ensure_linux_capabilities(app: &tauri::AppHandle) -> Result<(), LinuxPlatformError> {
+    use crate::platform::linux::command::{
+        LinuxCommandRunner, LinuxCommandSpec, SystemLinuxCommandRunner,
+    };
+    use crate::platform::linux::helper;
 
     let (nfqws_path, expected_sha256) =
         crate::engine::EngineManager::resolve_verified_resource_binary(app).map_err(|e| {
             LinuxPlatformError::CapabilityProbeFailed(format!("Failed to resolve nfqws path: {e}"))
         })?;
+    let expected_lower = expected_sha256.to_ascii_lowercase();
 
-    let staged_path = Path::new(LINUX_STAGED_NFQWS_PATH);
-
-    if !is_readonly_or_fuse_bundle_path(&nfqws_path) && has_nfqws_file_capabilities(&nfqws_path) {
-        return Ok(());
-    }
-
-    if staged_path.is_file()
-        && crate::engine::EngineManager::verify_binary_hash(staged_path, &expected_sha256).is_ok()
-        && has_nfqws_file_capabilities(staged_path)
-    {
-        return Ok(());
-    }
-
-    let setcap_bin = ["/usr/sbin/setcap", "/sbin/setcap", "setcap"]
-        .into_iter()
-        .find(|candidate| Path::new(candidate).exists())
-        .unwrap_or("setcap");
-
-    let temp_stage = std::env::temp_dir().join(format!("vane-nfqws-stage-{}", std::process::id()));
-    let _ = std::fs::copy(&nfqws_path, &temp_stage);
-
-    // Assign capabilities only to the isolated nfqws helper binary.
-    // If the bundle path is on a writable root filesystem (.deb/.rpm), set capabilities in place;
-    // if it is on a read-only/FUSE mount (AppImage or immutable distro), install the SHA-256
-    // verified binary into /var/lib/vane and assign file capabilities there.
-    let script = if is_readonly_or_fuse_bundle_path(&nfqws_path) {
-        "install -d -m 0755 /var/lib/vane && install -o 0 -g 0 -m 0755 \"$2\" \"$4\" && \"$3\" cap_net_admin,cap_net_raw+eip \"$4\""
-    } else {
-        "(chmod 0755 \"$1\" && \"$3\" cap_net_admin,cap_net_raw+eip \"$1\") || (install -d -m 0755 /var/lib/vane && install -o 0 -g 0 -m 0755 \"$2\" \"$4\" && \"$3\" cap_net_admin,cap_net_raw+eip \"$4\")"
-    };
-
-    let status_res = Command::new("pkexec")
-        .arg("/bin/sh")
-        .arg("-c")
-        .arg(script)
-        .arg("vane-setcap")
-        .arg(&nfqws_path)
-        .arg(&temp_stage)
-        .arg(setcap_bin)
-        .arg(LINUX_STAGED_NFQWS_PATH)
-        .status();
-
-    let _ = std::fs::remove_file(&temp_stage);
-
-    let status = status_res.map_err(|e| {
-        LinuxPlatformError::CapabilityProbeFailed(format!("pkexec execution failed: {e}"))
-    })?;
-
+    let helper_ready = helper::is_net_helper_installed_and_verified(&expected_lower);
     let in_place_ready =
         !is_readonly_or_fuse_bundle_path(&nfqws_path) && has_nfqws_file_capabilities(&nfqws_path);
-    let staged_ready = staged_path.is_file()
-        && crate::engine::EngineManager::verify_binary_hash(staged_path, &expected_sha256).is_ok()
-        && has_nfqws_file_capabilities(staged_path);
+    let staged_ready = is_staged_nfqws_verified_and_capable_for(&expected_lower);
 
-    if status.success() && (in_place_ready || staged_ready) {
+    if helper_ready && (in_place_ready || staged_ready) {
+        return Ok(());
+    }
+
+    let nfqws_bytes = std::fs::read(&nfqws_path).map_err(|e| {
+        LinuxPlatformError::CapabilityProbeFailed(format!("Failed to read verified nfqws: {e}"))
+    })?;
+    if nfqws_bytes.is_empty() || nfqws_bytes.len() > helper::MAX_NFQWS_STAGE_BYTES {
+        return Err(LinuxPlatformError::CapabilityProbeFailed(format!(
+            "Verified nfqws size {} exceeds helper limit",
+            nfqws_bytes.len()
+        )));
+    }
+    if helper::sha256_hex(&nfqws_bytes) != expected_lower {
+        return Err(LinuxPlatformError::CapabilityProbeFailed(
+            "Verified nfqws digest changed before staging".into(),
+        ));
+    }
+
+    let runner = SystemLinuxCommandRunner;
+    let output = if helper_ready {
+        let cmd = helper::build_stage_nfqws_command(nfqws_bytes)?;
+        runner.run(&cmd).map_err(|e| {
+            LinuxPlatformError::CapabilityProbeFailed(format!("Helper stage-nfqws failed: {e}"))
+        })?
+    } else {
+        let rendered_helper = helper::render_net_helper_script(&expected_lower)?;
+        let is_root = unsafe { libc::geteuid() == 0 };
+        let cmd = if is_root {
+            LinuxCommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    BOOTSTRAP_HELPER_SCRIPT.into(),
+                    "vane-bootstrap".into(),
+                    rendered_helper,
+                    helper::POLKIT_POLICY_TEMPLATE.into(),
+                    helper::POLKIT_RULES_TEMPLATE.into(),
+                ],
+                stdin: Some(nfqws_bytes),
+            }
+        } else {
+            let pkexec_bin = ["/usr/bin/pkexec", "/bin/pkexec"]
+                .into_iter()
+                .find(|candidate| std::path::Path::new(candidate).exists())
+                .unwrap_or("pkexec");
+            LinuxCommandSpec {
+                program: pkexec_bin.into(),
+                args: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    BOOTSTRAP_HELPER_SCRIPT.into(),
+                    "vane-bootstrap".into(),
+                    rendered_helper,
+                    helper::POLKIT_POLICY_TEMPLATE.into(),
+                    helper::POLKIT_RULES_TEMPLATE.into(),
+                ],
+                stdin: Some(nfqws_bytes),
+            }
+        };
+        runner.run(&cmd).map_err(|e| {
+            LinuxPlatformError::CapabilityProbeFailed(format!(
+                "Privileged helper bootstrap failed: {e}"
+            ))
+        })?
+    };
+
+    let helper_ok = helper::is_net_helper_installed_and_verified(&expected_lower);
+    let staged_ok = is_staged_nfqws_verified_and_capable_for(&expected_lower);
+    if output.exit_code == Some(0) && helper_ok && staged_ok {
         Ok(())
     } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        tracing::error!(
+            exit_code = ?output.exit_code,
+            helper_ok,
+            staged_ok,
+            stderr = %stderr.trim(),
+            "Linux network helper bootstrap or staging failed"
+        );
         Err(LinuxPlatformError::InsufficientPrivileges)
     }
 }
@@ -236,4 +339,28 @@ pub fn ensure_linux_capabilities(app: &tauri::AppHandle) -> Result<(), LinuxPlat
 #[cfg(not(target_os = "linux"))]
 pub fn ensure_linux_capabilities(_app: &tauri::AppHandle) -> Result<(), LinuxPlatformError> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_getcap_has_ep_without_inheritable;
+
+    #[test]
+    fn getcap_parser_accepts_ep_and_rejects_inheritable() {
+        assert!(parse_getcap_has_ep_without_inheritable(
+            "/var/lib/vane/nfqws-x86_64-unknown-linux-gnu cap_net_admin,cap_net_raw=ep\n"
+        ));
+        assert!(parse_getcap_has_ep_without_inheritable(
+            "/var/lib/vane/nfqws = cap_net_raw,cap_net_admin+ep\n"
+        ));
+        assert!(!parse_getcap_has_ep_without_inheritable(
+            "/var/lib/vane/nfqws cap_net_admin,cap_net_raw=eip\n"
+        ));
+        assert!(!parse_getcap_has_ep_without_inheritable(
+            "/var/lib/vane/nfqws = cap_net_admin,cap_net_raw+eip\n"
+        ));
+        assert!(!parse_getcap_has_ep_without_inheritable(
+            "/var/lib/vane/nfqws cap_net_admin=ep\n"
+        ));
+    }
 }
