@@ -890,17 +890,18 @@ pub async fn spawn_doh_forwarder(
         (port, sockets)
     };
 
-    #[cfg(target_os = "linux")]
-    let ipv6_sockets = bind_forwarder_sockets_with_retry(
+    let ipv6_sockets = match bind_forwarder_sockets_with_retry(
         SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, bound_port)),
-        ForwarderBindRetryPolicy {
-            retry_delays: [std::time::Duration::ZERO; 3],
-        },
+        ForwarderBindRetryPolicy::default(),
     )
     .await
-    .ok();
-    #[cfg(not(target_os = "linux"))]
-    let _ = bound_port;
+    {
+        Ok(sockets) => Some(sockets),
+        Err(err) => {
+            tracing::debug!("IPv6 loopback DNS listener [::1]:{bound_port} unavailable: {err}");
+            None
+        }
+    };
 
     let client = DohUpstreamClient::direct(endpoint)?;
     let addr = if bound_port == port {
@@ -934,7 +935,6 @@ pub async fn spawn_doh_forwarder(
         let tcp_app = app_clone.clone();
         let tcp_client = client.clone();
         let tcp_shutdown = Arc::clone(&shutdown_clone);
-        #[cfg(target_os = "linux")]
         if let Some(BoundForwarderSockets {
             udp: udp6,
             tcp: tcp6,
@@ -1960,5 +1960,55 @@ mod bootstrap_and_error_response_tests {
         assert!(!should_cache_dns_response(&msg));
         msg.metadata.response_code = ResponseCode::Refused;
         assert!(!should_cache_dns_response(&msg));
+    }
+
+    #[tokio::test]
+    async fn ipv6_loopback_forwarder_binding_is_not_linux_only() {
+        let src = include_str!("forwarder.rs");
+        let fn_start = src
+            .find("pub async fn spawn_doh_forwarder(")
+            .expect("spawn_doh_forwarder exists");
+        let body = &src[fn_start..];
+        let bind_idx = body
+            .find("let ipv6_sockets = match bind_forwarder_sockets_with_retry(")
+            .expect("ipv6_sockets bind exists");
+        let before_bind = &body[bind_idx.saturating_sub(80)..bind_idx];
+        assert!(
+            !before_bind.contains("target_os = \"linux\""),
+            "IPv6 loopback listener binding must run on Windows as well as Linux"
+        );
+        let loop_idx = body
+            .find("if let Some(BoundForwarderSockets {")
+            .expect("IPv6 forwarder loop exists");
+        let before_loop = &body[loop_idx.saturating_sub(80)..loop_idx];
+        assert!(
+            !before_loop.contains("target_os = \"linux\""),
+            "IPv6 loopback forwarder loop must run on Windows as well as Linux"
+        );
+
+        let v6_addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0));
+        match bind_forwarder_sockets_with_retry(v6_addr, ForwarderBindRetryPolicy::default()).await
+        {
+            Ok(sockets) => {
+                let udp_addr = sockets.udp.local_addr().expect("v6 udp local_addr");
+                assert!(udp_addr.ip().is_loopback());
+                assert!(udp_addr.is_ipv6());
+                let tcp_addr = sockets.tcp.local_addr().expect("v6 tcp local_addr");
+                assert!(tcp_addr.is_ipv6());
+            }
+            Err(err) => {
+                #[cfg(unix)]
+                let ipv6_disabled = err.raw_os_error == Some(libc::EAFNOSUPPORT);
+                #[cfg(not(unix))]
+                let ipv6_disabled = false;
+                if err.kind == io::ErrorKind::AddrNotAvailable
+                    || err.kind == io::ErrorKind::Unsupported
+                    || ipv6_disabled
+                {
+                    return;
+                }
+                panic!("unexpected IPv6 loopback bind error: {err}");
+            }
+        }
     }
 }
