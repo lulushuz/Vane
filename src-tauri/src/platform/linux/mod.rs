@@ -1,5 +1,6 @@
 pub mod capabilities;
 pub mod command;
+pub mod dns_nat;
 pub mod executor;
 pub mod filter_intent;
 pub mod filter_plan;
@@ -14,6 +15,10 @@ pub use capabilities::{probe_linux_capabilities, LinuxPlatformCapabilities, Linu
 pub use command::{
     LinuxCommandOutput, LinuxCommandRunError, LinuxCommandRunner, LinuxCommandSpec,
     SystemLinuxCommandRunner,
+};
+pub use dns_nat::{
+    recover_orphan_dns_nat_rules, LinuxDnsNatGuard, PersistedLinuxDnsNatMetadata,
+    LINUX_DNS_NAT_METADATA_FILE, LINUX_DNS_NAT_PREFERRED_PORT,
 };
 pub use executor::{FakeLinuxFirewallExecutor, LinuxFirewallExecutor, SystemLinuxFirewallExecutor};
 pub use filter_intent::{LinuxFilterIntent, LinuxHostlistMode, PortRange};

@@ -299,6 +299,15 @@ pub fn run() {
                     "Startup Linux firewall recovery needs attention; metadata was preserved: {error}"
                 ),
             }
+            match crate::platform::linux::recover_orphan_dns_nat_rules(app.handle(), &inst_id) {
+                Ok(true) => tracing::warn!(
+                    "A previous Linux DNS NAT shutdown was incomplete; owned NAT rules were removed and metadata was cleared."
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::error!(
+                    "Startup Linux DNS NAT recovery needs attention; metadata was preserved: {error}"
+                ),
+            }
             let state = app.state::<AppState>();
             match tauri::async_runtime::block_on(
                 state.dns_transaction_manager.recover_stale_snapshot(app.handle()),
