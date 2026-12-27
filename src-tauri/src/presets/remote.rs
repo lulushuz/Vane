@@ -36,6 +36,152 @@ pub const REMOTE_PRESETS_SIG_URL: &str =
 /// Embedded Minisign public key for verifying the remote JSON.
 pub const MANIFEST_PUBLIC_KEY: &str = "RWQo/mHXZdRyPdQNeH2YrFR8+knwokccmntw3cd24APtrqtxnbHGGaY7";
 
+/// Minimum accepted remote preset manifest version when no higher cached version exists.
+pub const EMBEDDED_PRESETS_BASELINE_VERSION: &str = "1.0.0";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SemVerIdentifier {
+    Numeric(u64),
+    AlphaNumeric(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub prerelease: Vec<SemVerIdentifier>,
+}
+
+fn parse_numeric_no_leading_zero(part: &str) -> Result<u64, String> {
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("invalid numeric semver component: '{part}'"));
+    }
+    if part.len() > 1 && part.starts_with('0') {
+        return Err(format!("leading zeros forbidden in semver: '{part}'"));
+    }
+    part.parse::<u64>()
+        .map_err(|_| format!("semver numeric overflow: '{part}'"))
+}
+
+pub fn parse_semver(raw: &str) -> Result<SemVer, String> {
+    let without_build = raw.split_once('+').map(|(core, _)| core).unwrap_or(raw);
+    let (core, pre_str) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
+    let core_parts: Vec<&str> = core.split('.').collect();
+    if core_parts.len() != 3 {
+        return Err(format!("semver must be MAJOR.MINOR.PATCH: '{raw}'"));
+    }
+    let major = parse_numeric_no_leading_zero(core_parts[0])?;
+    let minor = parse_numeric_no_leading_zero(core_parts[1])?;
+    let patch = parse_numeric_no_leading_zero(core_parts[2])?;
+
+    let mut prerelease = Vec::new();
+    if let Some(pre) = pre_str {
+        if pre.is_empty() {
+            return Err(format!("empty prerelease section in semver: '{raw}'"));
+        }
+        for ident in pre.split('.') {
+            if ident.is_empty()
+                || !ident
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return Err(format!(
+                    "invalid prerelease identifier '{ident}' in '{raw}'"
+                ));
+            }
+            if ident.bytes().all(|b| b.is_ascii_digit()) {
+                prerelease.push(SemVerIdentifier::Numeric(parse_numeric_no_leading_zero(
+                    ident,
+                )?));
+            } else {
+                prerelease.push(SemVerIdentifier::AlphaNumeric(ident.to_string()));
+            }
+        }
+    }
+
+    Ok(SemVer {
+        major,
+        minor,
+        patch,
+        prerelease,
+    })
+}
+
+pub fn compare_semver(a: &SemVer, b: &SemVer) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a.major, a.minor, a.patch).cmp(&(b.major, b.minor, b.patch)) {
+        Ordering::Equal => {}
+        non_eq => return non_eq,
+    }
+    match (a.prerelease.is_empty(), b.prerelease.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            for (ia, ib) in a.prerelease.iter().zip(b.prerelease.iter()) {
+                let ord = match (ia, ib) {
+                    (SemVerIdentifier::Numeric(na), SemVerIdentifier::Numeric(nb)) => na.cmp(nb),
+                    (SemVerIdentifier::Numeric(_), SemVerIdentifier::AlphaNumeric(_)) => {
+                        Ordering::Less
+                    }
+                    (SemVerIdentifier::AlphaNumeric(_), SemVerIdentifier::Numeric(_)) => {
+                        Ordering::Greater
+                    }
+                    (SemVerIdentifier::AlphaNumeric(sa), SemVerIdentifier::AlphaNumeric(sb)) => {
+                        sa.cmp(sb)
+                    }
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            a.prerelease.len().cmp(&b.prerelease.len())
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionTransition {
+    UpdateAllowed,
+    Unchanged,
+    Downgrade { incoming: String, floor: String },
+}
+
+pub fn check_remote_version_transition(
+    incoming: &str,
+    cached_version: Option<&str>,
+) -> Result<VersionTransition, String> {
+    let incoming_ver = parse_semver(incoming)?;
+    let baseline_ver = parse_semver(EMBEDDED_PRESETS_BASELINE_VERSION)?;
+
+    let (floor_str, floor_ver) = match cached_version {
+        Some(cached) => {
+            let cached_ver = parse_semver(cached)?;
+            if compare_semver(&cached_ver, &baseline_ver) == std::cmp::Ordering::Greater {
+                (cached.to_string(), cached_ver)
+            } else {
+                (EMBEDDED_PRESETS_BASELINE_VERSION.to_string(), baseline_ver)
+            }
+        }
+        None => (EMBEDDED_PRESETS_BASELINE_VERSION.to_string(), baseline_ver),
+    };
+
+    match compare_semver(&incoming_ver, &floor_ver) {
+        std::cmp::Ordering::Less => Ok(VersionTransition::Downgrade {
+            incoming: incoming.to_string(),
+            floor: floor_str,
+        }),
+        std::cmp::Ordering::Equal if cached_version == Some(incoming) => {
+            Ok(VersionTransition::Unchanged)
+        }
+        _ => Ok(VersionTransition::UpdateAllowed),
+    }
+}
+
 /// The manifest fetched from the remote endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,16 +220,30 @@ pub enum RemoteFetchOutcome {
     ParseError(String),
     /// Signature verification failed. Potential compromise or tampering.
     SignatureInvalid,
+    /// Remote manifest version is lower than the cached or embedded baseline floor.
+    VersionDowngrade { incoming: String, floor: String },
 }
 
-/// Fetches the remote presets manifest with a strict timeout.
+/// Fetches the remote presets manifest with a strict timeout and zero redirects.
 ///
 /// Returns `RemoteFetchOutcome::Offline` for any network error,
 /// so callers can always fall back to the local cache without panicking.
 pub async fn fetch_remote_presets(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     cached_version: Option<&str>,
 ) -> RemoteFetchOutcome {
+    let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("Failed to build dedicated remote presets HTTP client: {e}");
+            return RemoteFetchOutcome::Offline;
+        }
+    };
+
     let response = match client
         .get(REMOTE_PRESETS_URL)
         .timeout(std::time::Duration::from_secs(5))
@@ -96,6 +256,13 @@ pub async fn fetch_remote_presets(
             return RemoteFetchOutcome::Offline;
         }
     };
+    if !response.status().is_success() {
+        tracing::warn!(
+            "Remote presets fetch returned non-success status: {}",
+            response.status()
+        );
+        return RemoteFetchOutcome::Offline;
+    }
 
     let text = match read_limited_text(response, 1024 * 1024).await {
         Ok(t) => t,
@@ -105,60 +272,62 @@ pub async fn fetch_remote_presets(
         }
     };
 
-    let mut signature_data = String::new();
+    // ─── CVE-5: Mandatory Minisign ED25519 Verification (fail-closed) ───
+    if MANIFEST_PUBLIC_KEY.is_empty() {
+        tracing::error!("Remote presets public key is empty; refusing unsigned manifest.");
+        return RemoteFetchOutcome::SignatureInvalid;
+    }
 
-    // ─── CVE-5: Minisign ED25519 Verification ───
-    // If MANIFEST_PUBLIC_KEY is empty, signature verification is disabled (setup pending).
-    // Once a signing pipeline is configured for the presets repo, set the key to enable.
-    if !MANIFEST_PUBLIC_KEY.is_empty() {
-        let sig_response = match client
-            .get(REMOTE_PRESETS_SIG_URL)
-            .timeout(std::time::Duration::from_secs(3))
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::error!("Signature fetch failed (Network or file missing): {}", e);
-                return RemoteFetchOutcome::SignatureInvalid;
-            }
-        };
-
-        let sig_text = match read_limited_text(sig_response, 64 * 1024).await {
-            Ok(t) => t,
-            Err(_) => return RemoteFetchOutcome::SignatureInvalid,
-        };
-
-        let pub_key = match PublicKey::from_base64(MANIFEST_PUBLIC_KEY) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!("Embedded public key is invalid: {}", e);
-                return RemoteFetchOutcome::SignatureInvalid;
-            }
-        };
-
-        let signature = match Signature::decode(&sig_text) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::error!("Signature file (sig) could not be parsed: {}", e);
-                return RemoteFetchOutcome::SignatureInvalid;
-            }
-        };
-
-        if let Err(e) = pub_key.verify(text.as_bytes(), &signature, false) {
-            tracing::error!(
-                "CRITICAL WARNING (CVE-5): Presets JSON signature verification failed! Tampering detected: {}",
-                e
-            );
+    let sig_response = match client
+        .get(REMOTE_PRESETS_SIG_URL)
+        .timeout(std::time::Duration::from_secs(3))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!("Signature fetch failed (Network or file missing): {}", e);
             return RemoteFetchOutcome::SignatureInvalid;
         }
-        tracing::debug!("Remote presets signature verification passed.");
-        signature_data = sig_text;
-    } else {
-        tracing::warn!(
-            "Remote presets signature verification is DISABLED (MANIFEST_PUBLIC_KEY not set)."
+    };
+    if !sig_response.status().is_success() {
+        tracing::error!(
+            "Signature fetch returned non-success status: {}",
+            sig_response.status()
         );
+        return RemoteFetchOutcome::SignatureInvalid;
     }
+
+    let sig_text = match read_limited_text(sig_response, 64 * 1024).await {
+        Ok(t) => t,
+        Err(_) => return RemoteFetchOutcome::SignatureInvalid,
+    };
+
+    let pub_key = match PublicKey::from_base64(MANIFEST_PUBLIC_KEY) {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::error!("Embedded public key is invalid: {}", e);
+            return RemoteFetchOutcome::SignatureInvalid;
+        }
+    };
+
+    let signature = match Signature::decode(&sig_text) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!("Signature file (sig) could not be parsed: {}", e);
+            return RemoteFetchOutcome::SignatureInvalid;
+        }
+    };
+
+    if let Err(e) = pub_key.verify(text.as_bytes(), &signature, false) {
+        tracing::error!(
+            "CRITICAL WARNING (CVE-5): Presets JSON signature verification failed! Tampering detected: {}",
+            e
+        );
+        return RemoteFetchOutcome::SignatureInvalid;
+    }
+    tracing::debug!("Remote presets signature verification passed.");
+    let signature_data = sig_text;
     // ────────────────────────────────────────────
 
     let manifest: RemotePresetsManifest = match serde_json::from_str(&text) {
@@ -169,15 +338,30 @@ pub async fn fetch_remote_presets(
         }
     };
 
-    // Skip disk write if the version hasn't changed — reduces I/O churn.
-    if let Some(cached) = cached_version {
-        if cached == manifest.version {
+    match check_remote_version_transition(&manifest.version, cached_version) {
+        Ok(VersionTransition::Unchanged) => {
             tracing::debug!(
                 "Remote presets are up to date (v{}), cache is valid.",
                 manifest.version
             );
             return RemoteFetchOutcome::VersionUnchanged;
         }
+        Ok(VersionTransition::Downgrade { incoming, floor }) => {
+            tracing::error!(
+                "Rejected remote presets downgrade: incoming v{incoming} < floor v{floor}"
+            );
+            return RemoteFetchOutcome::VersionDowngrade { incoming, floor };
+        }
+        Ok(VersionTransition::UpdateAllowed) => {}
+        Err(error) => {
+            tracing::error!("Rejected remote presets with invalid semver: {error}");
+            return RemoteFetchOutcome::ParseError(error);
+        }
+    }
+
+    if let Err(error) = crate::config::loader::validate_remote_presets(&manifest.presets) {
+        tracing::error!("Rejected remote presets failing local validation: {error}");
+        return RemoteFetchOutcome::ParseError(error.to_string());
     }
 
     tracing::info!(
@@ -302,5 +486,64 @@ pub fn load_cached_presets_verified(
             );
             Ok(manifest)
         }
+    }
+}
+
+#[cfg(test)]
+mod semver_tests {
+    use super::*;
+
+    #[test]
+    fn semver_parser_fails_closed_on_invalid_inputs() {
+        for bad in [
+            "not-a-ver",
+            "1.0",
+            "01.0.0",
+            "1.02.0",
+            "1.0.0-",
+            "1.0.0-bad_pre",
+            "",
+        ] {
+            assert!(
+                parse_semver(bad).is_err(),
+                "invalid semver unexpectedly parsed: {bad}"
+            );
+        }
+        assert!(check_remote_version_transition("not-a-ver", Some("1.0.0")).is_err());
+        assert!(check_remote_version_transition("1.1.0", Some("bad")).is_err());
+    }
+
+    #[test]
+    fn semver_transition_handles_prerelease_and_baseline_floor() {
+        assert_eq!(
+            check_remote_version_transition("1.2.0", Some("1.2.0-rc.1")).unwrap(),
+            VersionTransition::UpdateAllowed
+        );
+        assert_eq!(
+            check_remote_version_transition("1.2.0-rc.1", Some("1.2.0")).unwrap(),
+            VersionTransition::Downgrade {
+                incoming: "1.2.0-rc.1".into(),
+                floor: "1.2.0".into(),
+            }
+        );
+        assert_eq!(
+            check_remote_version_transition("1.2.0-rc.10", Some("1.2.0-rc.2")).unwrap(),
+            VersionTransition::UpdateAllowed
+        );
+        assert_eq!(
+            check_remote_version_transition("0.9.9", None).unwrap(),
+            VersionTransition::Downgrade {
+                incoming: "0.9.9".into(),
+                floor: EMBEDDED_PRESETS_BASELINE_VERSION.into(),
+            }
+        );
+        assert_eq!(
+            check_remote_version_transition("1.0.0", None).unwrap(),
+            VersionTransition::UpdateAllowed
+        );
+        assert_eq!(
+            check_remote_version_transition("1.0.0", Some("1.0.0")).unwrap(),
+            VersionTransition::Unchanged
+        );
     }
 }

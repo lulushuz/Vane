@@ -569,6 +569,9 @@ pub async fn refresh_remote_presets(
         RemoteFetchOutcome::SignatureInvalid => {
             Err("CRITICAL: Security Signature invalid! (CVE-5 Protection)".into())
         }
+        RemoteFetchOutcome::VersionDowngrade { incoming, floor } => Err(format!(
+            "Remote preset downgrade rejected: v{incoming} is older than required floor v{floor}."
+        )),
     }
 }
 

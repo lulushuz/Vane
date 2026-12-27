@@ -323,6 +323,7 @@ pub(crate) fn validate_preset(
 ) -> Result<VerifiedPreset, PresetValidationError> {
     // 1. Structural ID check
     if preset.id.is_empty()
+        || preset.id.len() > 64
         || !preset
             .id
             .chars()
@@ -495,6 +496,13 @@ pub(crate) fn validate_preset(
         return Err(PresetValidationError::DanglingRepeats);
     }
 
+    // 3b. Enforce exact 1:1 parity with engine argument sanitizer (rejects unsupported flags like --mss, --ipset, --wf-raw=@file, etc.)
+    crate::engine::sanitizer::validate_preset_args(&preset.args).map_err(|err| {
+        PresetValidationError::UnknownArgument {
+            arg: err.to_string(),
+        }
+    })?;
+
     // 4. Platform capability analysis
     let linux_support = if is_udp_quic_only {
         PlatformSupport::Unsupported {
@@ -524,4 +532,66 @@ pub(crate) fn validate_preset(
         supported_platforms,
         parsed_desync_methods: parsed_methods,
     })
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    fn preset_with_args(id: &str, args: Vec<&str>) -> Preset {
+        Preset {
+            id: id.into(),
+            label: id.into(),
+            description: String::new(),
+            icon: String::new(),
+            args: args.into_iter().map(str::to_owned).collect(),
+            is_custom: true,
+            priority: 0,
+            category: PresetCategory::Custom,
+        }
+    }
+
+    #[test]
+    fn validator_and_sanitizer_share_exact_parity_matrix() {
+        let caps = AdvancedCapabilities::for_current_platform();
+        for method in caps.methods.keys() {
+            let arg = format!("--dpi-desync={method}");
+            let preset = preset_with_args("parity-method", vec!["--wf-tcp=443", &arg]);
+            assert!(
+                validate_preset(&preset, PresetSource::Custom).is_ok(),
+                "validator rejected advertised method {method}"
+            );
+            assert!(
+                crate::engine::sanitizer::validate_preset_args(&preset.args).is_ok(),
+                "sanitizer rejected advertised method {method}"
+            );
+        }
+
+        for preset in crate::config::preset::builtin_presets() {
+            assert!(validate_preset(&preset, PresetSource::BuiltIn).is_ok());
+            assert!(crate::engine::sanitizer::validate_preset_args(&preset.args).is_ok());
+        }
+
+        let rejected_cases = [
+            vec!["--wf-tcp=443", "--mss=1400"],
+            vec!["--wf-tcp=443", "--ipset=blocklist"],
+            vec!["--wf-raw=@secret.txt"],
+            vec!["--filter-raw=@secret.txt"],
+            vec!["--hostlist=a.txt"],
+            vec!["--wf-tcp=443", "--dpi-desync=synack"],
+            vec!["--wf-tcp=443", "--dpi-desync=disorder2"],
+            vec!["--wf-tcp=443", "--dpi-desync=oob"],
+        ];
+        for args in rejected_cases {
+            let preset = preset_with_args("parity-reject", args.clone());
+            assert!(
+                validate_preset(&preset, PresetSource::Custom).is_err(),
+                "validator accepted forbidden args: {args:?}"
+            );
+            assert!(
+                crate::engine::sanitizer::validate_preset_args(&preset.args).is_err(),
+                "sanitizer accepted forbidden args: {args:?}"
+            );
+        }
+    }
 }

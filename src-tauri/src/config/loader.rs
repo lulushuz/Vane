@@ -17,8 +17,11 @@ pub struct ConfigLoader {
    Security: Ensures the ID only contains alphanumeric characters, hyphens, or underscores.
    Prevents Path Traversal vulnerabilities (e.g. `../`).
 */
+const MAX_PRESET_ID_LEN: usize = 64;
+
 fn is_valid_id(id: &str) -> bool {
     !id.is_empty()
+        && id.len() <= MAX_PRESET_ID_LEN
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -67,7 +70,10 @@ impl ConfigLoader {
 
             match serde_json::from_str::<Preset>(&content) {
                 Ok(mut preset) => {
-                    if validate_preset(&preset, PresetSource::Custom).is_err() {
+                    if !is_valid_id(&preset.id)
+                        || validate_preset(&preset, PresetSource::Custom).is_err()
+                        || crate::engine::sanitizer::validate_preset_args(&preset.args).is_err()
+                    {
                         tracing::error!(
                             "Unsafe or invalid custom preset was quarantined: {:?}",
                             path
@@ -85,7 +91,12 @@ impl ConfigLoader {
                     let recovered = std::fs::read_to_string(&backup_path)
                         .ok()
                         .and_then(|backup| serde_json::from_str::<Preset>(&backup).ok())
-                        .filter(|preset| validate_preset(preset, PresetSource::Custom).is_ok());
+                        .filter(|preset| {
+                            is_valid_id(&preset.id)
+                                && validate_preset(preset, PresetSource::Custom).is_ok()
+                                && crate::engine::sanitizer::validate_preset_args(&preset.args)
+                                    .is_ok()
+                        });
                     if let Some(mut preset) = recovered {
                         preset.is_custom = true;
                         tracing::error!(
@@ -120,18 +131,31 @@ impl ConfigLoader {
     // Saves a new custom preset and adds it to memory.
     pub fn save_custom_preset(
         &mut self,
-        preset: Preset,
+        mut preset: Preset,
         dir: &std::path::Path,
     ) -> Result<(), EngineError> {
         if !is_valid_id(&preset.id) {
             return Err(EngineError::InvalidId(preset.id.clone()));
         }
 
+        if self
+            .presets
+            .iter()
+            .any(|p| p.id == preset.id && !p.is_custom)
+        {
+            return Err(EngineError::InvalidPreset(
+                "Cannot overwrite a built-in or remote preset.".into(),
+            ));
+        }
+
+        preset.is_custom = true;
+
         /*
            Security: authoritative validation of arguments before disk persistence.
         */
         validate_preset(&preset, PresetSource::Custom)
             .map_err(|e| EngineError::InvalidPreset(e.to_string()))?;
+        crate::engine::sanitizer::validate_preset_args(&preset.args)?;
 
         let filename = format!("{}.json", preset.id);
         let path = dir.join(filename);
@@ -195,6 +219,14 @@ impl ConfigLoader {
             return Err(EngineError::InvalidId(id.to_string()));
         }
 
+        if let Some(existing) = self.presets.iter().find(|p| p.id == id) {
+            if !existing.is_custom {
+                return Err(EngineError::InvalidPreset(
+                    "Cannot delete a built-in or remote preset.".into(),
+                ));
+            }
+        }
+
         let filename = format!("{}.json", id);
         let path = dir.join(filename);
 
@@ -221,8 +253,12 @@ pub fn validate_remote_presets(
 }
 
 fn validate_remote_preset(preset: &crate::config::preset::Preset) -> Result<(), EngineError> {
+    if !is_valid_id(&preset.id) {
+        return Err(EngineError::InvalidId(preset.id.clone()));
+    }
     validate_preset(preset, PresetSource::RemoteSigned)
         .map_err(|e| EngineError::InvalidPreset(e.to_string()))?;
+    crate::engine::sanitizer::validate_preset_args(&preset.args)?;
     Ok(())
 }
 
@@ -249,5 +285,50 @@ mod tests {
                 panic!("preset '{}' failed sanitizer validation: {e}", preset.id)
             });
         }
+    }
+
+    #[test]
+    fn builtin_presets_cannot_be_overwritten_or_deleted_and_custom_flag_is_forced() {
+        let temp = crate::characterization::TempTestDir::new("m3-1-loader");
+        let mut loader = ConfigLoader::new();
+
+        let overwrite = Preset {
+            id: "default".into(),
+            label: "Tampered".into(),
+            description: String::new(),
+            icon: "zap".into(),
+            args: vec!["--wf-tcp=80,443".into(), "--dpi-desync=fake".into()],
+            is_custom: true,
+            priority: 0,
+            category: Default::default(),
+        };
+        assert!(loader.save_custom_preset(overwrite, temp.path()).is_err());
+        assert!(loader.delete_custom_preset("default", temp.path()).is_err());
+        assert!(!loader.find_preset("default").unwrap().is_custom);
+
+        let too_long = Preset {
+            id: "a".repeat(65),
+            label: "Too Long".into(),
+            description: String::new(),
+            icon: "zap".into(),
+            args: vec!["--wf-tcp=443".into(), "--dpi-desync=fake".into()],
+            is_custom: true,
+            priority: 0,
+            category: Default::default(),
+        };
+        assert!(loader.save_custom_preset(too_long, temp.path()).is_err());
+
+        let custom = Preset {
+            id: "custom-forced-flag".into(),
+            label: "Custom".into(),
+            description: String::new(),
+            icon: "zap".into(),
+            args: vec!["--wf-tcp=443".into(), "--dpi-desync=fake".into()],
+            is_custom: false,
+            priority: 0,
+            category: Default::default(),
+        };
+        loader.save_custom_preset(custom, temp.path()).unwrap();
+        assert!(loader.find_preset("custom-forced-flag").unwrap().is_custom);
     }
 }
