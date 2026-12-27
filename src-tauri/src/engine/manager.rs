@@ -570,6 +570,10 @@ pub(crate) fn kill_switch_enabled() -> bool {
     KILL_SWITCH_ENABLED.load(Ordering::SeqCst)
 }
 
+pub(crate) fn set_kill_switch_enabled(enabled: bool) {
+    KILL_SWITCH_ENABLED.store(enabled, Ordering::SeqCst);
+}
+
 fn read_bypass_config(app: &AppHandle) -> Result<BypassConfig, EngineError> {
     let Some(settings) =
         crate::settings::read_runtime_settings(app).map_err(EngineError::ConfigParseError)?

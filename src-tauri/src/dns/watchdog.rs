@@ -13,6 +13,13 @@ pub fn spawn_dns_watchdog(
 ) {
     tokio::spawn(async move {
         let mut fail_count = 0;
+        let bootstrap_client = crate::dns::forwarder::build_bootstrap_doh_client(endpoint)
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    "DNS watchdog bootstrap client build failed; using fallback client: {error}"
+                );
+                client.clone()
+            });
         tracing::info!("DNS watchdog task started.");
 
         loop {
@@ -29,7 +36,7 @@ pub fn spawn_dns_watchdog(
             let reachable = if protocol == "dot" {
                 crate::dns::forwarder::probe_dot_upstream(endpoint, &health_check_target).await
             } else {
-                match crate::dns::forwarder::current_doh_client(&client) {
+                match crate::dns::forwarder::current_doh_client(&bootstrap_client) {
                     Some(probe_client) => {
                         crate::dns::doh::resolve_doh(
                             &probe_client,
@@ -74,11 +81,14 @@ pub fn spawn_dns_watchdog(
                     kill_switch: false,
                 };
                 let recovered = match app_handle.try_state::<crate::AppState>() {
-                    Some(state) => state
-                        .dns_transaction_manager
-                        .apply_candidate(candidate, &app_handle, state.inner())
-                        .await
-                        .is_ok(),
+                    Some(state) => {
+                        let _sync_guard = state.dns_sync.lock().await;
+                        state
+                            .dns_transaction_manager
+                            .apply_candidate(candidate, &app_handle, state.inner())
+                            .await
+                            .is_ok()
+                    }
                     None => false,
                 };
                 if recovered {

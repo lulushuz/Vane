@@ -289,6 +289,7 @@ pub fn run() {
                 Ok(false) => {}
                 Err(error) => tracing::error!("Startup DNS Kill Switch recovery needs attention; metadata was preserved: {error}"),
             }
+            crate::engine::manager::set_kill_switch_enabled(false);
             match crate::platform::linux::recover_orphan_linux_filter_rules(app.handle(), &inst_id) {
                 Ok(crate::platform::linux::LinuxFilterRecoveryOutcome::NoMetadata) => {}
                 Ok(crate::platform::linux::LinuxFilterRecoveryOutcome::Recovered) => tracing::warn!(
