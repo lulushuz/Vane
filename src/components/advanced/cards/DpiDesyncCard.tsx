@@ -2,6 +2,7 @@ import { ServerCrash } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
 import { Toggle } from '../ui/Toggle';
 import { NumberInput } from '../ui/NumberInput';
+import { CustomSelect, type CustomSelectOption } from '../../CustomSelect/CustomSelect';
 import { useEngineStore } from '../../../store/engineStore';
 import type { AdvancedConfig } from '../../../store/engineStore';
 
@@ -16,7 +17,7 @@ export function DpiDesyncCard({ config: c, update }: Props) {
   const isTr = language === 'tr';
   const noneLabel = isTr ? 'Yok' : 'None';
 
-  const DESYNC_OPTIONS = [
+  const baseDesyncOptions: CustomSelectOption<string>[] = [
     { value: 'none', label: noneLabel },
     { value: 'fake', label: 'Fake' },
     { value: 'multisplit', label: 'MultiSplit' },
@@ -25,6 +26,46 @@ export function DpiDesyncCard({ config: c, update }: Props) {
     { value: 'fakeddisorder', label: 'FakedDisorder' },
     { value: 'hostfakesplit', label: 'HostFakeSplit' },
     { value: 'syndata', label: 'Syndata' },
+  ];
+
+  const generalDesyncOptions: CustomSelectOption<string>[] = [
+    ...baseDesyncOptions,
+    { value: 'custom', label: 'Custom' },
+  ];
+  if (
+    c.desyncMethod &&
+    !generalDesyncOptions.some((option) => option.value === c.desyncMethod)
+  ) {
+    generalDesyncOptions.push({ value: c.desyncMethod, label: c.desyncMethod });
+  }
+
+  const quicDesyncOptions: CustomSelectOption<string>[] = [
+    { value: 'none', label: noneLabel },
+    { value: 'split', label: 'Split' },
+    { value: 'disorder', label: 'Disorder' },
+    { value: 'fake', label: 'Fake' },
+  ];
+
+  const secondStageOptions: CustomSelectOption<string>[] = [
+    { value: 'none', label: noneLabel },
+    { value: 'split', label: 'Split' },
+    { value: 'split2', label: 'Split2' },
+    { value: 'disorder', label: 'Disorder' },
+    { value: 'fake', label: 'Fake' },
+    { value: 'oob', label: 'OOB' },
+    { value: 'syndata', label: 'Syndata' },
+  ];
+
+  const httpSplitOptions: CustomSelectOption<string>[] = [
+    { value: 'none', label: noneLabel },
+    { value: 'method', label: 'Method' },
+    { value: 'host', label: 'Host' },
+  ];
+
+  const tlsSplitOptions: CustomSelectOption<string>[] = [
+    { value: 'none', label: noneLabel },
+    { value: 'sni', label: 'SNI' },
+    { value: 'sniext', label: 'SNI Extension' },
   ];
 
   return (
@@ -41,17 +82,14 @@ export function DpiDesyncCard({ config: c, update }: Props) {
             <span>{isTr ? 'Genel paket bölme veya manipülasyon taktiği. (--dpi-desync)' : 'General packet splitting or corruption tactic. (--dpi-desync)'}</span>
           </div>
           <div className={styles.flexCol}>
-            <select className={styles.selectBox} value={c.desyncMethod} onChange={(e) => update('desyncMethod', e.target.value)}>
-              <option value="none">{noneLabel}</option>
-              <option value="fake">Fake</option>
-              <option value="multisplit">MultiSplit</option>
-              <option value="multidisorder">MultiDisorder</option>
-              <option value="fakedsplit">FakedSplit</option>
-              <option value="fakeddisorder">FakedDisorder</option>
-              <option value="hostfakesplit">HostFakeSplit</option>
-              <option value="syndata">Syndata</option>
-              <option value="custom">Custom</option>
-            </select>
+            <CustomSelect
+              compact
+              className={styles.selectControl}
+              value={c.desyncMethod}
+              options={generalDesyncOptions}
+              ariaLabel={isTr ? 'Genel Yöntem' : 'General Method'}
+              onChange={(v) => update('desyncMethod', v)}
+            />
             {c.desyncMethod === 'custom' && (
               <input type="text" className={`${styles.textInput} ${styles.mt2}`} placeholder="örn: fake,multidisorder" value={c.customDesyncMethod} onChange={(e) => update('customDesyncMethod', e.target.value)} />
             )}
@@ -73,10 +111,10 @@ export function DpiDesyncCard({ config: c, update }: Props) {
             <label>{isTr ? 'Desync Kesme Limiti (Cutoff)' : 'Desync Cutoff'}</label>
             <span>{isTr ? 'Kaç paketten sonra manipülasyonun duracağını belirler (örn: d3). (--dpi-desync-cutoff)' : 'Number of packets or bytes to desync before stopping (e.g. d3). (--dpi-desync-cutoff)'}</span>
           </div>
-          <input 
-            type="text" 
-            className={styles.textInput} 
-            value={c.desyncCutoff} 
+          <input
+            type="text"
+            className={styles.textInput}
+            value={c.desyncCutoff}
             onChange={(e) => update('desyncCutoff', e.target.value)}
             placeholder="e.g. d3"
             pattern="[nds][0-9]+"
@@ -89,9 +127,15 @@ export function DpiDesyncCard({ config: c, update }: Props) {
             <label>{isTr ? 'HTTP Özel Yöntemi' : 'HTTP Specific Strategy'}</label>
             <span>{isTr ? 'Paketle gelen winws bu bayrağı desteklemediği için kullanılamaz.' : 'Unavailable because the bundled winws does not support this flag.'}</span>
           </div>
-          <select disabled className={styles.selectBox} value={c.desyncHttp} onChange={(e) => update('desyncHttp', e.target.value)}>
-            {DESYNC_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-          </select>
+          <CustomSelect
+            compact
+            disabled
+            className={styles.selectControl}
+            value={c.desyncHttp ?? 'none'}
+            options={baseDesyncOptions}
+            ariaLabel={isTr ? 'HTTP Özel Yöntemi' : 'HTTP Specific Strategy'}
+            onChange={(v) => update('desyncHttp', v)}
+          />
         </div>
 
         {/* HTTPS (TLS) Specific desync */}
@@ -100,9 +144,15 @@ export function DpiDesyncCard({ config: c, update }: Props) {
             <label>{isTr ? 'HTTPS (TLS) Özel Yöntemi' : 'HTTPS (TLS) Specific Strategy'}</label>
             <span>{isTr ? 'Paketle gelen winws bu bayrağı desteklemediği için kullanılamaz.' : 'Unavailable because the bundled winws does not support this flag.'}</span>
           </div>
-          <select disabled className={styles.selectBox} value={c.desyncHttps} onChange={(e) => update('desyncHttps', e.target.value)}>
-            {DESYNC_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-          </select>
+          <CustomSelect
+            compact
+            disabled
+            className={styles.selectControl}
+            value={c.desyncHttps ?? 'none'}
+            options={baseDesyncOptions}
+            ariaLabel={isTr ? 'HTTPS (TLS) Özel Yöntemi' : 'HTTPS (TLS) Specific Strategy'}
+            onChange={(v) => update('desyncHttps', v)}
+          />
         </div>
 
         {/* QUIC Specific desync */}
@@ -111,12 +161,15 @@ export function DpiDesyncCard({ config: c, update }: Props) {
             <label>{isTr ? 'QUIC Özel Yöntemi' : 'QUIC Specific Strategy'}</label>
             <span>{isTr ? 'Paketle gelen winws bu bayrağı desteklemediği için kullanılamaz.' : 'Unavailable because the bundled winws does not support this flag.'}</span>
           </div>
-          <select disabled className={styles.selectBox} value={c.desyncQuic} onChange={(e) => update('desyncQuic', e.target.value)}>
-            <option value="none">{noneLabel}</option>
-            <option value="split">Split</option>
-            <option value="disorder">Disorder</option>
-            <option value="fake">Fake</option>
-          </select>
+          <CustomSelect
+            compact
+            disabled
+            className={styles.selectControl}
+            value={c.desyncQuic ?? 'none'}
+            options={quicDesyncOptions}
+            ariaLabel={isTr ? 'QUIC Özel Yöntemi' : 'QUIC Specific Strategy'}
+            onChange={(v) => update('desyncQuic', v)}
+          />
         </div>
 
         {/* Second Stage Desync */}
@@ -125,15 +178,15 @@ export function DpiDesyncCard({ config: c, update }: Props) {
             <label>{isTr ? 'İkinci Aşama Desync' : 'Second Stage Desync'}</label>
             <span>{isTr ? 'Paketle gelen winws bu bayrağı desteklemediği için kullanılamaz.' : 'Unavailable because the bundled winws does not support this flag.'}</span>
           </div>
-          <select disabled className={styles.selectBox} value={c.desync2} onChange={(e) => update('desync2', e.target.value)}>
-            <option value="none">{noneLabel}</option>
-            <option value="split">Split</option>
-            <option value="split2">Split2</option>
-            <option value="disorder">Disorder</option>
-            <option value="fake">Fake</option>
-            <option value="oob">OOB</option>
-            <option value="syndata">Syndata</option>
-          </select>
+          <CustomSelect
+            compact
+            disabled
+            className={styles.selectControl}
+            value={c.desync2 ?? 'none'}
+            options={secondStageOptions}
+            ariaLabel={isTr ? 'İkinci Aşama Desync' : 'Second Stage Desync'}
+            onChange={(v) => update('desync2', v)}
+          />
         </div>
 
         {/* Split Position (General) */}
@@ -151,11 +204,14 @@ export function DpiDesyncCard({ config: c, update }: Props) {
             <label>{isTr ? 'HTTP Bölme Türü' : 'HTTP Split Type'}</label>
             <span>{isTr ? 'HTTP bölme yöntemi (method / host). (--dpi-desync-split-http-req)' : 'Select HTTP split tactic (method / host). (--dpi-desync-split-http-req)'}</span>
           </div>
-          <select className={styles.selectBox} value={c.splitHttpReq} onChange={(e) => update('splitHttpReq', e.target.value)}>
-            <option value="none">{noneLabel}</option>
-            <option value="method">Method</option>
-            <option value="host">Host</option>
-          </select>
+          <CustomSelect
+            compact
+            className={styles.selectControl}
+            value={c.splitHttpReq}
+            options={httpSplitOptions}
+            ariaLabel={isTr ? 'HTTP Bölme Türü' : 'HTTP Split Type'}
+            onChange={(v) => update('splitHttpReq', v)}
+          />
         </div>
 
         {/* HTTP Split Position */}
@@ -173,11 +229,14 @@ export function DpiDesyncCard({ config: c, update }: Props) {
             <label>{isTr ? 'TLS Bölme Türü' : 'TLS Split Type'}</label>
             <span>{isTr ? 'HTTPS/TLS bölme yöntemi (sni / sniext). (--dpi-desync-split-tls)' : 'Select TLS ClientHello split tactic (sni / sniext). (--dpi-desync-split-tls)'}</span>
           </div>
-          <select className={styles.selectBox} value={c.splitTls} onChange={(e) => update('splitTls', e.target.value)}>
-            <option value="none">{noneLabel}</option>
-            <option value="sni">SNI</option>
-            <option value="sniext">SNI Extension</option>
-          </select>
+          <CustomSelect
+            compact
+            className={styles.selectControl}
+            value={c.splitTls}
+            options={tlsSplitOptions}
+            ariaLabel={isTr ? 'TLS Bölme Türü' : 'TLS Split Type'}
+            onChange={(v) => update('splitTls', v)}
+          />
         </div>
 
         {/* TLS Split Position */}

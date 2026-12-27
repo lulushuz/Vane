@@ -19,9 +19,9 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background-color: #1a1b1e;
-  color: #e0e0e0;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border);
   padding: 8px 12px;
   border-radius: 6px;
   font-size: 0.8rem;
@@ -34,8 +34,8 @@
 }
 
 .presetDropdownBtn:hover {
-  border-color: rgba(92, 124, 250, 0.4);
-  background-color: #1e1f23;
+  border-color: var(--color-border-accent);
+  background-color: var(--color-bg-card-hover);
 }
 
 .presetsBtnContent {
@@ -45,11 +45,11 @@
 }
 
 .presetIconActive {
-  color: #5c7cfa;
+  color: var(--color-accent);
 }
 
 .dropdownArrow {
-  color: #a0a0a0;
+  color: var(--color-text-secondary);
   transition: transform 0.2s ease;
 }
 
@@ -63,8 +63,8 @@
   /* Gelişmiş ekranında alttan değil üstten aşağı açılsın, yer var */
   left: 0;
   width: 100%;
-  background-color: #1a1b1e;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background-color: var(--color-bg-surface);
+  border: 1px solid var(--color-border-strong);
   border-radius: 8px;
   padding: 4px;
   box-shadow: 0 8px 16px rgba(0, 0, 0, 0.4);
@@ -78,7 +78,7 @@
 }
 
 .dropdownMenu::-webkit-scrollbar-thumb {
-  background: #2c2e33;
+  background: var(--color-border-strong);
   border-radius: 10px;
 }
 
@@ -98,11 +98,11 @@
 }
 
 .dropdownItemActive {
-  background: rgba(92, 124, 250, 0.15) !important;
+  background: var(--color-accent-dim) !important;
 }
 
 .dropdownItemIcon {
-  color: #5c7cfa;
+  color: var(--color-accent);
   flex-shrink: 0;
   margin-top: 2px;
 }
@@ -115,12 +115,12 @@
 .dropdownItemLabel {
   font-size: 0.9rem;
   font-weight: 600;
-  color: #fff;
+  color: var(--color-text-primary);
 }
 
 .dropdownItemDesc {
   font-size: 0.75rem;
-  color: #888;
+  color: var(--color-text-muted);
   line-height: 1.3;
 }
 
@@ -161,13 +161,13 @@
 .title {
   font-size: 1.1rem;
   font-weight: 700;
-  color: #fff;
+  color: var(--color-text-primary);
   margin: 0 0 4px 0;
 }
 
 .subtitle {
   font-size: 0.8rem;
-  color: #909296;
+  color: var(--color-text-secondary);
   margin: 0;
 }
 
@@ -194,9 +194,9 @@
 /* Card Style */
 .card {
   background: var(--color-bg-card);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--color-border);
   border-radius: 10px;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .cardHeader {
@@ -205,17 +205,18 @@
   gap: 8px;
   padding: 12px 16px;
   background: rgba(0, 0, 0, 0.288);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid var(--color-border);
+  border-radius: 10px 10px 0 0;
 }
 
 .cardIcon {
-  color: #5c7cfa;
+  color: var(--color-accent);
 }
 
 .cardHeader h3 {
   font-size: 0.9rem;
   font-weight: 600;
-  color: #e0e0e0;
+  color: var(--color-text-primary);
   margin: 0;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -232,7 +233,7 @@
   justify-content: space-between;
   align-items: center;
   padding: 14px 16px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid var(--color-border);
   transition: background 0.2s;
 }
 
@@ -254,20 +255,27 @@
 .settingInfo label {
   font-size: 0.9rem;
   font-weight: 600;
-  color: #fff;
+  color: var(--color-text-primary);
 }
 
 .settingInfo span {
   font-size: 0.75rem;
-  color: #909296;
+  color: var(--color-text-secondary);
   line-height: 1.4;
+}
+
+/* CustomSelect Sizing */
+.selectControl {
+  width: 170px;
+  min-width: 150px;
+  flex-shrink: 0;
 }
 
 /* Select Box */
 .selectBox {
-  background: #0f1012;
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-strong);
   padding: 6px 10px;
   border-radius: 6px;
   font-size: 0.85rem;
@@ -282,7 +290,7 @@
 }
 
 .selectBox:focus {
-  border-color: #5c7cfa;
+  border-color: var(--color-accent);
 }
 
 /* Framer Motion Toggle */
@@ -319,15 +327,15 @@
 .numInputContainer {
   display: flex;
   align-items: center;
-  background: #0f1012;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--color-bg-input);
+  border: 1px solid var(--color-border-strong);
   border-radius: 6px;
   overflow: hidden;
 }
 
 .numBtn {
   background: transparent;
-  color: #fff;
+  color: var(--color-text-primary);
   border: none;
   width: 32px;
   height: 28px;
@@ -349,33 +357,33 @@
 }
 
 .numValue {
-  color: #fff;
+  color: var(--color-text-primary);
   font-size: 0.85rem;
   font-weight: 600;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
   min-width: 40px;
   text-align: center;
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
-  border-right: 1px solid rgba(255, 255, 255, 0.1);
+  border-left: 1px solid var(--color-border-strong);
+  border-right: 1px solid var(--color-border-strong);
   padding: 0 8px;
 }
 
 /* Text Input */
 .textInput {
-  background: #0f1012;
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-strong);
   padding: 6px 10px;
   border-radius: 6px;
   font-size: 0.85rem;
   font-weight: 500;
   outline: none;
   min-width: 120px;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
 }
 
 .textInput:focus {
-  border-color: #5c7cfa;
+  border-color: var(--color-accent);
 }
 
 /* Checkbox List */
@@ -392,13 +400,13 @@
   align-items: center;
   gap: 6px;
   cursor: pointer;
-  color: #e0e0e0;
+  color: var(--color-text-primary);
   font-size: 0.8rem;
   font-weight: 500;
 }
 
 .checkboxInput {
-  accent-color: #5c7cfa;
+  accent-color: var(--color-accent);
   width: 14px;
   height: 14px;
   cursor: pointer;
@@ -412,7 +420,7 @@
   justify-content: space-between;
   padding: 16px;
   background: var(--color-bg-card);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--color-border);
   border-radius: 10px;
 }
 
@@ -421,13 +429,13 @@
   align-items: center;
   gap: 8px;
   font-size: 0.85rem;
-  color: #909296;
+  color: var(--color-text-secondary);
 }
 
 .profileName {
-  color: #10b981;
+  color: var(--color-success);
   font-weight: 700;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
 }
 
 .bottomActions {
@@ -436,9 +444,9 @@
 }
 
 .actionBtn {
-  background: #1a1b1e;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #e0e0e0;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text-primary);
   padding: 8px 12px;
   border-radius: 6px;
   font-size: 0.8rem;
@@ -456,12 +464,12 @@
 }
 
 .actionBtn.danger {
-  color: #ff5f56;
+  color: var(--color-error-light);
 }
 
 .actionBtn.danger:hover {
-  background: rgba(255, 95, 86, 0.1);
-  border-color: rgba(255, 95, 86, 0.3);
+  background: var(--color-error-dim);
+  border-color: rgba(239, 68, 68, 0.3);
 }
 
 /* Custom Additions */
@@ -484,32 +492,32 @@
 
 .profileNameInput {
   flex: 1;
-  background: #0f1012;
-  color: #10b981;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--color-bg-input);
+  color: var(--color-success);
+  border: 1px solid var(--color-border-strong);
   padding: 8px 12px;
   border-radius: 6px;
   font-size: 0.85rem;
   font-weight: 600;
   outline: none;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
   transition: border-color 0.2s;
 }
 
 .profileNameInput:focus {
-  border-color: #10b981;
+  border-color: var(--color-success);
 }
 
 .primaryBtn {
-  background: #10b981;
-  color: white;
-  border-color: #10b981;
+  background: var(--color-success);
+  color: var(--color-text-primary);
+  border-color: var(--color-success);
   font-size: 0.85rem;
 }
 
 .primaryBtn:hover {
-  background: #0ca678;
-  border-color: #0ca678;
+  background: var(--color-success-hover);
+  border-color: var(--color-success-hover);
 }
 
 .primaryBtn:disabled {
@@ -532,10 +540,10 @@
   justify-content: space-between;
   gap: 16px;
   padding: 12px 16px;
-  background: #1a1b1e;
-  border: 1px solid rgba(92, 124, 250, 0.4);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-accent);
   border-radius: 12px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(92, 124, 250, 0.1);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--color-accent-dim);
   width: 520px;
   /* Sabit genişlik margin: auto ile ortalar */
 }
@@ -551,9 +559,9 @@
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #5c7cfa;
+  background: var(--color-accent);
   flex-shrink: 0;
-  box-shadow: 0 0 8px #5c7cfa88;
+  box-shadow: 0 0 8px var(--color-accent-glow);
   animation: dotPulse 2s ease-in-out infinite;
 }
 
@@ -579,26 +587,26 @@
 .unsavedTitle {
   font-size: 0.78rem;
   font-weight: 600;
-  color: #5c7cfa;
+  color: var(--color-accent);
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
 
 .unsavedNameInput {
   background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #fff;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-primary);
   border-radius: 6px;
   padding: 5px 10px;
   font-size: 0.83rem;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
   outline: none;
   width: 100%;
   transition: border-color 0.2s;
 }
 
 .unsavedNameInput:focus {
-  border-color: #5c7cfa;
+  border-color: var(--color-accent);
 }
 
 .unsavedNameInputMuted {
@@ -617,8 +625,8 @@
   align-items: center;
   gap: 6px;
   background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #909296;
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text-secondary);
   padding: 7px 12px;
   border-radius: 7px;
   font-size: 0.82rem;
@@ -629,16 +637,16 @@
 
 .cancelBtn:hover {
   background: rgba(255, 255, 255, 0.05);
-  color: #e0e0e0;
+  color: var(--color-text-primary);
 }
 
 .saveBtn {
   display: flex;
   align-items: center;
   gap: 6px;
-  background: #10b981;
+  background: var(--color-success);
   border: none;
-  color: #fff;
+  color: var(--color-text-primary);
   padding: 7px 14px;
   border-radius: 7px;
   font-size: 0.82rem;
@@ -648,7 +656,7 @@
 }
 
 .saveBtn:hover {
-  background: #0ca678;
+  background: var(--color-success-hover);
 }
 
 .saveBtn:disabled,

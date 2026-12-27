@@ -143,7 +143,7 @@ export function WidgetView() {
   };
 
   const animState = isRunning ? 'on' : isStarting ? 'starting' : 'off';
-  const iconColor = isRunning ? '#3b82f6' : isStarting ? '#ffcc00' : '#ef4444'; // Kapalıyken (off) artık kırmızı
+  const iconColor = isRunning ? '#5c7cfa' : isStarting ? '#f59e0b' : '#ef4444';
 
   return (
     <div className={styles.container}>

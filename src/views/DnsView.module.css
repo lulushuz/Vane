@@ -30,7 +30,7 @@
 
 .subtitle {
   font-size: 0.85rem;
-  color: #909296;
+  color: var(--color-text-secondary);
 }
 
 .grid {
@@ -42,7 +42,7 @@
 .card {
   position: relative;
   background: var(--color-bg-primary);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--color-border);
   border-radius: 12px;
   padding: 20px;
   display: flex;
@@ -51,7 +51,7 @@
   gap: 8px;
   cursor: pointer;
   transition: all 0.2s ease;
-  color: white;
+  color: var(--color-text-primary);
 }
 
 .card:hover:not(:disabled) {
@@ -87,15 +87,15 @@
 
 .ip {
   font-size: 0.75rem;
-  color: #5c5f66;
-  font-family: 'JetBrains Mono', monospace;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
 }
 
 .customPanel {
   background: rgba(255, 255, 255, 0.02);
   padding: 12px;
   border-radius: 10px;
-  border: 1px dashed rgba(255, 255, 255, 0.1);
+  border: 1px dashed var(--color-border-strong);
 }
 
 .inputs {
@@ -105,11 +105,11 @@
 
 .inputs input {
   flex: 1;
-  background: #0f1012;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--color-bg-input);
+  border: 1px solid var(--color-border-strong);
   padding: 8px 12px;
   border-radius: 6px;
-  color: white;
+  color: var(--color-text-primary);
   font-size: 0.85rem;
   outline: none;
 }
@@ -120,8 +120,8 @@
 
 /* ─── DoH Forwarder Banner ─── */
 .forwarderBanner {
-  background: rgba(30, 30, 35, 0.6);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  background: var(--color-bg-card);
+  border: 1px solid var(--color-border);
   border-radius: 12px;
   padding: 16px;
   display: flex;
@@ -142,18 +142,18 @@
 
 .fwInfo strong {
   font-size: 0.95rem;
-  color: #fff;
+  color: var(--color-text-primary);
 }
 
 .fwInfo span {
   font-size: 0.8rem;
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--color-text-secondary);
 }
 
 .fwToggle {
   background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #fff;
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text-primary);
   padding: 8px 16px;
   border-radius: 8px;
   font-weight: 600;
@@ -171,9 +171,9 @@
 }
 
 .fwActive {
-  background: rgba(34, 197, 94, 0.15) !important;
-  border-color: rgba(34, 197, 94, 0.3) !important;
-  color: #4ade80 !important;
+  background: var(--color-success-dim) !important;
+  border-color: rgba(16, 185, 129, 0.35) !important;
+  color: var(--color-success-light) !important;
 }
 
 /* ─── Custom DNS Floating Banner ─── */
@@ -240,13 +240,13 @@
 .customInputs input {
   flex: 1;
   background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--color-border);
   padding: 6px 10px;
   border-radius: 6px;
-  color: white;
+  color: var(--color-text-primary);
   font-size: 0.85rem;
   outline: none;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
   transition: border-color 0.2s;
 }
 
@@ -264,9 +264,9 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  background: #10b981;
+  background: var(--color-success);
   border: none;
-  color: #fff;
+  color: var(--color-text-primary);
   padding: 7px 14px;
   border-radius: 7px;
   font-size: 0.82rem;
@@ -276,7 +276,7 @@
 }
 
 .saveBtn:hover {
-  background: #0ca678;
+  background: var(--color-success-hover);
 }
 
 .cancelBtn {
@@ -284,8 +284,8 @@
   align-items: center;
   gap: 6px;
   background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #909296;
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text-secondary);
   padding: 7px 12px;
   border-radius: 7px;
   font-size: 0.82rem;
@@ -296,7 +296,7 @@
 
 .cancelBtn:hover {
   background: rgba(255, 255, 255, 0.05);
-  color: #e0e0e0;
+  color: var(--color-text-primary);
 }
 
 .spin {
@@ -320,8 +320,8 @@
 
 /* ─── Forwarder Configuration Panel ─── */
 .configPanel {
-  background: rgba(30, 30, 35, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  background: var(--color-bg-card);
+  border: 1px solid var(--color-border);
   border-radius: 12px;
   padding: 16px 20px;
   display: flex;
@@ -332,7 +332,7 @@
 .panelTitle {
   font-size: 0.82rem;
   font-weight: 600;
-  color: #cbd5e1;
+  color: var(--color-text-primary);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   margin: 0;
@@ -352,26 +352,8 @@
 
 .configLabel {
   font-size: 0.8rem;
-  color: #9ca3af;
+  color: var(--color-text-secondary);
   font-weight: 500;
-}
-
-.select {
-  background: var(--color-bg-secondary);
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  padding: 8px 12px;
-  color: var(--color-text-primary);
-  font-family: inherit;
-  font-size: 0.85rem;
-  outline: none;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.select:focus {
-  border-color: var(--color-toggle-active);
-  background: var(--color-bg-secondary);
 }
 
 .configItemRow {
@@ -380,7 +362,7 @@
   justify-content: space-between;
   gap: 16px;
   padding-top: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.03);
+  border-top: 1px solid var(--color-border);
 }
 
 .toggleText {
@@ -392,12 +374,12 @@
 .toggleTitle {
   font-size: 0.85rem;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--color-text-primary);
 }
 
 .toggleDesc {
   font-size: 0.76rem;
-  color: #9ca3af;
+  color: var(--color-text-secondary);
   line-height: 1.3;
 }
 

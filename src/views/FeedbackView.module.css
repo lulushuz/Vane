@@ -16,14 +16,14 @@
   margin: 0 0 4px 0;
   font-size: 22px;
   font-weight: 600;
-  color: #f1f3f5;
+  color: var(--color-text-primary);
   letter-spacing: -0.3px;
 }
 
 .subtitle {
   margin: 0;
   font-size: 13px;
-  color: #adb5bd;
+  color: var(--color-text-secondary);
   line-height: 1.5;
 }
 
@@ -34,8 +34,8 @@
 }
 
 .card {
-  background: rgba(33, 37, 41, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  background: var(--color-bg-card);
+  border: 1px solid var(--color-border);
   border-radius: 12px;
   padding: 20px;
   display: flex;
@@ -45,8 +45,8 @@
 }
 
 .card:hover {
-  background: rgba(33, 37, 41, 0.6);
-  border-color: rgba(255, 255, 255, 0.1);
+  background: var(--color-bg-card-hover);
+  border-color: var(--color-border-strong);
   transform: translateY(-2px);
 }
 
@@ -66,38 +66,38 @@
 }
 
 .discordIcon {
-  background: rgba(88, 101, 242, 0.15);
-  color: #5865F2;
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
 }
 
 .githubIcon {
-  background: rgba(255, 255, 255, 0.1);
-  color: #f8f9fa;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--color-text-primary);
 }
 
 .serverIcon {
-  background: rgba(88, 101, 242, 0.15);
-  color: #5865F2;
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
 }
 
 .cardTitle {
   font-size: 16px;
   font-weight: 600;
-  color: #f1f3f5;
+  color: var(--color-text-primary);
   margin: 0 0 2px 0;
 }
 
 .cardSubtitle {
   font-size: 12px;
-  color: #868e96;
+  color: var(--color-text-secondary);
   margin: 0;
 }
 
 .actionBtn {
   margin-top: auto;
   background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #f1f3f5;
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text-primary);
   border-radius: 6px;
   padding: 8px 16px;
   font-size: 13px;
@@ -115,13 +115,13 @@
 }
 
 .discordBtn:hover {
-  background: #5865F2;
-  border-color: #5865F2;
-  color: white;
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-primary);
 }
 
 .serverBtn:hover {
-  background: #5865F2;
-  border-color: #5865F2;
-  color: white;
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-primary);
 }

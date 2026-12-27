@@ -290,7 +290,7 @@ export function DnsView() {
       {/* F8: DoH Forwarder Banner */}
       <div className={styles.forwarderBanner}>
         <div className={styles.fwInfo}>
-          <ShieldCheck size={18} color={isForwarderActive ? "#4ade80" : "#a1a1aa"} />
+          <ShieldCheck size={18} color={isForwarderActive ? "var(--color-success-light)" : "var(--color-text-secondary)"} />
           <div>
             <strong>{t.localDnsForwarder}</strong>
             <span>{isForwarderActive ? t.forwarderActiveDesc.replace('{protocol}', dnsProtocol.toUpperCase()) : t.forwarderInactiveDesc}</span>

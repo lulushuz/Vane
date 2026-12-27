@@ -60,7 +60,7 @@
 .confirmPrimary {
   background: var(--color-toggle-active);
   border-color: var(--color-toggle-active);
-  color: #ffffff;
+  color: var(--color-text-primary);
 }
 
 .confirmPrimary:hover {
@@ -76,5 +76,5 @@
 
 .confirmDanger:hover {
   background: var(--color-error);
-  color: #ffffff;
+  color: var(--color-text-primary);
 }

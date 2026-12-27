@@ -14,19 +14,19 @@
 .toast--error {
   background: var(--color-error-dim);
   border-color: rgba(239, 68, 68, 0.3);
-  color: #fca5a5;
+  color: var(--color-error-light);
 }
 
 .toast--success {
   background: var(--color-success-dim);
   border-color: rgba(16, 185, 129, 0.3);
-  color: #6ee7b7;
+  color: var(--color-success-light);
 }
 
 .toast--warning {
   background: var(--color-warning-dim);
   border-color: rgba(245, 158, 11, 0.3);
-  color: #fcd34d;
+  color: var(--color-warning-light);
 }
 
 .icon {
