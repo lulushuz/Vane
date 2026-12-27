@@ -44,20 +44,32 @@ const VALID_FOOLING_METHODS = new Set<string>([
 ]);
 
 const FORBIDDEN_SHELL_CHARS = /[;&|`$()<>\\]/;
+const SINGLE_PORT_RE = /^\d+$/;
+const PORT_RANGE_RE = /^\d+-\d+$/;
+const SPLIT_INT_RE = /^-?\d+$/;
+const SPLIT_SELECTOR_RE = /^(method|host|endhost|sld|endsld|midsld|sniext)(?:([+-])(\d+))?$/;
 
-export function parsePortRanges(input: string): PortRange[] {
-  if (!input || !input.trim()) return [];
+export interface ParsedPortRangesResult {
+  ranges: PortRange[];
+  invalidTokens: string[];
+}
+
+export function parsePortRangesStrict(input: string): ParsedPortRangesResult {
+  if (!input || !input.trim()) {
+    return { ranges: [], invalidTokens: [] };
+  }
   const tokens = input
     .split(',')
     .map((t) => t.trim())
     .filter(Boolean);
   const ranges: PortRange[] = [];
+  const invalidTokens: string[] = [];
+
   for (const token of tokens) {
-    if (token.includes('-')) {
-      const parts = token.split('-');
-      if (parts.length !== 2) continue;
-      const start = parseInt(parts[0], 10);
-      const end = parseInt(parts[1], 10);
+    if (PORT_RANGE_RE.test(token)) {
+      const [startRaw, endRaw] = token.split('-');
+      const start = Number(startRaw);
+      const end = Number(endRaw);
       if (
         Number.isInteger(start) &&
         Number.isInteger(end) &&
@@ -66,15 +78,25 @@ export function parsePortRanges(input: string): PortRange[] {
         start <= end
       ) {
         ranges.push({ start, end });
+      } else {
+        invalidTokens.push(token);
       }
-    } else {
-      const port = parseInt(token, 10);
+    } else if (SINGLE_PORT_RE.test(token)) {
+      const port = Number(token);
       if (Number.isInteger(port) && port >= 1 && port <= 65535) {
         ranges.push({ start: port, end: port });
+      } else {
+        invalidTokens.push(token);
       }
+    } else {
+      invalidTokens.push(token);
     }
   }
-  return ranges;
+  return { ranges, invalidTokens };
+}
+
+export function parsePortRanges(input: string): PortRange[] {
+  return parsePortRangesStrict(input).ranges;
 }
 
 export function formatPortRanges(ranges: PortRange[]): string {
@@ -141,9 +163,25 @@ export function validateAdvancedConfig(
     });
   }
 
-  // 2. Traffic Ports
-  const tcpRanges = parsePortRanges(candidate.tcpPorts);
-  const udpRanges = parsePortRanges(candidate.udpPorts);
+  // 2. Traffic Ports (strict validation — never silently drop malformed tokens)
+  const parsedTcp = parsePortRangesStrict(candidate.tcpPorts);
+  const parsedUdp = parsePortRangesStrict(candidate.udpPorts);
+
+  for (const invalidToken of parsedTcp.invalidTokens) {
+    errors.push({
+      field: 'tcpPorts',
+      message: `Invalid TCP port or range: ${invalidToken}`,
+    });
+  }
+  for (const invalidToken of parsedUdp.invalidTokens) {
+    errors.push({
+      field: 'udpPorts',
+      message: `Invalid UDP port or range: ${invalidToken}`,
+    });
+  }
+
+  const tcpRanges = parsedTcp.ranges;
+  const udpRanges = parsedUdp.ranges;
 
   const traffic: VerifiedTrafficFilter = {
     tcp: tcpRanges,
@@ -228,36 +266,63 @@ export function validateAdvancedConfig(
     }
 
     const rawPos = candidate.splitPosition.trim();
-    if (/^-?\d+$/.test(rawPos)) {
-      const val = parseInt(rawPos, 10);
-      split = { position: { kind: 'absolute', value: val } };
-    } else if (rawPos.startsWith('sniext')) {
-      let offset = 0;
-      if (rawPos.includes('+')) {
-        offset = parseInt(rawPos.split('+')[1], 10) || 0;
-      } else if (rawPos.includes('-')) {
-        offset = -(parseInt(rawPos.split('-')[1], 10) || 0);
+    if (SPLIT_INT_RE.test(rawPos)) {
+      const val = Number(rawPos);
+      if (!Number.isInteger(val) || val === 0 || val < -65535 || val > 65535) {
+        errors.push({
+          field: 'splitPosition',
+          message: `Numeric split position must be between -65535 and 65535, excluding zero (got ${rawPos})`,
+        });
+      } else {
+        split = { position: { kind: 'absolute', value: val } };
       }
-      split = { position: { kind: 'selector', selector: 'sniext', offset } };
     } else {
-      errors.push({
-        field: 'splitPosition',
-        message: `Invalid split position format: ${rawPos}`,
-      });
+      const selectorMatch = rawPos.match(SPLIT_SELECTOR_RE);
+      if (!selectorMatch) {
+        errors.push({
+          field: 'splitPosition',
+          message: `Invalid split position format: ${rawPos}`,
+        });
+      } else {
+        const [, selector, sign, offsetDigits] = selectorMatch;
+        let offset = 0;
+        if (offsetDigits !== undefined) {
+          const magnitude = Number(offsetDigits);
+          if (!Number.isInteger(magnitude) || magnitude > 65535) {
+            errors.push({
+              field: 'splitPosition',
+              message: `Split selector offset must be between 0 and 65535 (got ${rawPos})`,
+            });
+          } else {
+            offset = sign === '-' ? -magnitude : magnitude;
+            split = { position: { kind: 'selector', selector, offset } };
+          }
+        } else {
+          split = { position: { kind: 'selector', selector, offset: 0 } };
+        }
+      }
     }
   }
 
   // 7. Window Size
   let windowSize: VerifiedAdvancedConfig['windowSize'];
   if (candidate.windowSize && candidate.windowSize.trim()) {
-    const val = parseInt(candidate.windowSize.trim(), 10);
-    if (!Number.isInteger(val) || val < 1 || val > 65535) {
+    const rawWindow = candidate.windowSize.trim();
+    if (!SINGLE_PORT_RE.test(rawWindow)) {
       errors.push({
         field: 'windowSize',
         message: 'Window size must be an integer between 1 and 65535',
       });
     } else {
-      windowSize = { kind: 'bytes', value: val };
+      const val = Number(rawWindow);
+      if (!Number.isInteger(val) || val < 1 || val > 65535) {
+        errors.push({
+          field: 'windowSize',
+          message: 'Window size must be an integer between 1 and 65535',
+        });
+      } else {
+        windowSize = { kind: 'bytes', value: val };
+      }
     }
   }
 

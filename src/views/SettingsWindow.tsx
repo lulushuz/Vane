@@ -7,6 +7,8 @@ import { AdvancedView } from './AdvancedView';
 import { DnsView } from './DnsView';
 import { FeedbackView } from './FeedbackView';
 import { PatternView } from './PatternView';
+import { ConfirmDialog } from '../components/ConfirmDialog/ConfirmDialog';
+import { Toast } from '../components/Toast/Toast';
 import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
 import { translations } from '../utils/translations';
@@ -17,6 +19,8 @@ type SettingsTab = 'general' | 'connection' | 'dns' | 'advanced' | 'pattern' | '
 export function SettingsWindow() {
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [visitedTabs, setVisitedTabs] = useState<Set<SettingsTab>>(new Set(['general']));
+  const [showCloseConfirm, setShowCloseConfirm] = useState(false);
+  const [unsavedNotice, setUnsavedNotice] = useState<string | null>(null);
   const { advancedDirty, language } = useEngineStore(
     useShallow((s) => ({
       advancedDirty: s.advancedDirty,
@@ -25,7 +29,17 @@ export function SettingsWindow() {
   );
 
   const appWindow = getCurrentWebviewWindow();
-  const closeWindow = async () => await appWindow.close();
+  const closeWindow = async () => {
+    if (advancedDirty) {
+      setShowCloseConfirm(true);
+      return;
+    }
+    await appWindow.close();
+  };
+  const confirmCloseWindow = async () => {
+    setShowCloseConfirm(false);
+    await appWindow.close();
+  };
   const minimizeWindow = async () => await appWindow.minimize();
   const toggleMaximize = async () => await appWindow.toggleMaximize();
 
@@ -45,12 +59,11 @@ export function SettingsWindow() {
 
   const handleTabChange = (tabId: SettingsTab) => {
     if (advancedDirty && activeTab === 'advanced' && tabId !== 'advanced') {
-      const confirmed = window.confirm(
+      setUnsavedNotice(
         language === 'tr'
-          ? 'Kaydedilmemiş değişiklikler var. Devam ederseniz değişiklikleriniz kaybolacaktır. Ayrılmak istiyor musunuz?'
-          : 'There are unsaved changes. If you continue, your changes will be lost. Do you want to leave?'
+          ? 'Kaydedilmemiş Gelişmiş değişiklikleriniz arka planda korunuyor; kaydetmeden pencereyi kapatmayın.'
+          : 'Unsaved Advanced changes are kept in the background until saved or discarded.',
       );
-      if (!confirmed) return;
     }
     setVisitedTabs((prev) => {
       if (prev.has(tabId)) return prev;
@@ -170,6 +183,27 @@ export function SettingsWindow() {
           </div>
         </main>
       </div>
+
+      <ConfirmDialog
+        open={showCloseConfirm}
+        title={language === 'tr' ? 'Kaydedilmemiş Değişiklikler' : 'Unsaved Changes'}
+        message={
+          language === 'tr'
+            ? 'Gelişmiş sekmesinde kaydedilmemiş değişiklikler var. Pencereyi kapatırsanız bu değişiklikler kaybolacaktır.'
+            : 'There are unsaved changes in the Advanced tab. Closing the window will discard them.'
+        }
+        confirmLabel={language === 'tr' ? 'Kaydetmeden Kapat' : 'Close Without Saving'}
+        cancelLabel={language === 'tr' ? 'Geri Dön' : 'Cancel'}
+        variant="danger"
+        onConfirm={confirmCloseWindow}
+        onCancel={() => setShowCloseConfirm(false)}
+      />
+
+      <Toast
+        message={unsavedNotice}
+        type="warning"
+        onDismiss={() => setUnsavedNotice(null)}
+      />
     </div>
   );
 }
