@@ -2,6 +2,53 @@ import type { EngineStatus, Preset } from './engine';
 
 export const DEFAULT_HEALTH_CHECK_TARGET = 'example.com';
 
+export const IPC_EVENTS = {
+  LOG_BATCH: 'log_batch',
+  ENGINE_STATUS: 'engine_status',
+  DNS_STATUS_CHANGED: 'dns_status_changed',
+  DNS_AUTO_APPLIED: 'dns_auto_applied',
+  NETWORK_CHANGED: 'network_changed',
+  SYNC_ACTIVE_PRESET: 'sync_active_preset',
+  SYNC_LANGUAGE: 'sync_language',
+  BYPASS_CONFIG_SYNCED: 'bypass_config_synced',
+  SYNC_DNS_FORWARDER_ENABLED: 'sync_dns_forwarder_enabled',
+  DNS_CONFIG_SYNCED: 'dns_config_synced',
+} as const;
+
+export const DNS_WATCHDOG_ROLLBACK_CODE = 'DNS_WATCHDOG_TRANSACTION_ROLLBACK_COMPLETED' as const;
+
+export const BYPASS_APPLY_STAGES = [
+  'prepared',
+  'process_started',
+  'rolled_back',
+  'superseded',
+] as const;
+
+export type BypassApplyStage = (typeof BYPASS_APPLY_STAGES)[number];
+
+export const DNS_APPLY_STAGES = [
+  'prepared',
+  'forwarder_started',
+  'applied',
+  'disabled',
+  'rolled_back',
+  'superseded',
+] as const;
+
+export type DnsApplyStage = (typeof DNS_APPLY_STAGES)[number];
+
+export const DNS_FORWARDER_STATES = [
+  'stopped',
+  'preparing',
+  'starting',
+  'waiting_for_local_readiness',
+  'ready',
+  'stopping',
+  'failed',
+] as const;
+
+export type DnsForwarderState = (typeof DNS_FORWARDER_STATES)[number];
+
 /** `start_engine` komutunun parametresi */
 export interface StartEnginePayload {
   presetId: string;
@@ -35,11 +82,19 @@ export interface BypassConfigStatus {
   mode: 'all' | 'whitelist' | 'blacklist';
   domainCount: number;
   configRevision: number;
-  stage: 'prepared' | 'process_started';
+  configFingerprint?: string;
+  stage: BypassApplyStage;
+  appliedRevision?: number | null;
+  appliedFingerprint?: string | null;
   engineRestarted: boolean;
   engineRunning: boolean;
+  rollbackPerformed?: boolean;
+  rollbackSucceeded?: boolean;
+  superseded?: boolean;
   whitelistDomains: string[];
   blacklistDomains: string[];
+  canonicalWhitelistDomains?: string[];
+  canonicalBlacklistDomains?: string[];
   activePresetId: string;
 }
 
@@ -50,7 +105,14 @@ export interface DnsConfigStatus {
   socks5Proxy: string;
   forwarderActive: boolean;
   configRevision: number;
-  stage: 'persisted' | 'applied' | 'superseded' | 'disabled' | 'rolled_back' | 'forwarder_started';
+  configFingerprint?: string;
+  stage: DnsApplyStage;
+  appliedRevision?: number | null;
+  appliedFingerprint?: string | null;
+  forwarderState?: DnsForwarderState;
+  killSwitchApplied?: boolean;
+  rollbackPerformed?: boolean;
+  rollbackSucceeded?: boolean;
   superseded?: boolean;
 }
 

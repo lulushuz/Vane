@@ -16,7 +16,6 @@
     "core:app:default",
     "updater:default",
     "updater:allow-check",
-    "updater:allow-download-and-install",
-    "dialog:default"
+    "updater:allow-download-and-install"
   ]
 }

@@ -12,6 +12,8 @@ pub struct DnsConfigCandidate {
     pub cache_enabled: bool,
     pub socks5: Option<DnsSocksCandidate>,
     pub kill_switch: bool,
+    #[serde(default)]
+    pub health_check_targets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +156,44 @@ pub struct VerifiedDnsConfig {
     pub cache_enabled: bool,
     pub socks5: Option<VerifiedDnsSocks>,
     pub kill_switch: bool,
+    #[serde(default)]
+    pub health_check_targets: Vec<String>,
+}
+
+const MAX_HEALTH_CHECK_TARGETS: usize = 16;
+
+pub fn normalize_health_check_targets(raw: &[String]) -> Vec<String> {
+    let mut normalized = Vec::new();
+    for entry in raw {
+        let clean = entry
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        if clean.is_empty() || clean.starts_with("*.") {
+            continue;
+        }
+        if let Ok(mut canonical) = crate::config::domain::canonicalize_domain_rules(&[clean]) {
+            if let Some(domain) = canonical.pop() {
+                if !normalized.contains(&domain) {
+                    normalized.push(domain);
+                    if normalized.len() >= MAX_HEALTH_CHECK_TARGETS {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if normalized.is_empty() {
+        normalized.push(crate::dns::DEFAULT_HEALTH_CHECK_TARGET.to_string());
+    }
+    normalized
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -230,6 +270,8 @@ pub fn verify_dns_config(
         candidate.kill_switch,
     );
 
+    let health_check_targets = normalize_health_check_targets(&candidate.health_check_targets);
+
     Ok(VerifiedDnsConfig {
         revision,
         fingerprint,
@@ -240,5 +282,6 @@ pub fn verify_dns_config(
         cache_enabled: candidate.cache_enabled,
         socks5,
         kill_switch: candidate.kill_switch,
+        health_check_targets,
     })
 }

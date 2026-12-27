@@ -39,6 +39,7 @@ mod tests {
             cache_enabled: true,
             socks5: None,
             kill_switch: false,
+            health_check_targets: Vec::new(),
         };
         let verified = verify_dns_config(candidate, DnsConfigRevision::new(1)).unwrap();
         assert_eq!(verified.protocol, DnsProtocol::Doh);
@@ -55,6 +56,7 @@ mod tests {
             cache_enabled: true,
             socks5: None,
             kill_switch: true,
+            health_check_targets: Vec::new(),
         };
         let verified = verify_dns_config(candidate, DnsConfigRevision::new(1)).unwrap();
         assert_eq!(verified.protocol, DnsProtocol::Dot);
@@ -71,6 +73,7 @@ mod tests {
             cache_enabled: true,
             socks5: None,
             kill_switch: false,
+            health_check_targets: Vec::new(),
         };
         let err = verify_dns_config(candidate, DnsConfigRevision::new(1)).unwrap_err();
         assert_eq!(err, DnsValidationError::UnsupportedProtocolDoQ);
@@ -86,6 +89,7 @@ mod tests {
             cache_enabled: true,
             socks5: None,
             kill_switch: false,
+            health_check_targets: Vec::new(),
         };
         let err = verify_dns_config(candidate, DnsConfigRevision::new(1)).unwrap_err();
         assert_eq!(
@@ -109,9 +113,50 @@ mod tests {
                 password: None,
             }),
             kill_switch: false,
+            health_check_targets: Vec::new(),
         };
         let err = verify_dns_config(candidate, DnsConfigRevision::new(1)).unwrap_err();
         assert_eq!(err, DnsValidationError::DotWithSocks5NotAllowed);
+    }
+
+    #[test]
+    fn a06_health_check_targets_are_normalized_and_default_when_empty() {
+        let candidate = DnsConfigCandidate {
+            enabled: true,
+            protocol: "doh".into(),
+            provider: Some("cloudflare".into()),
+            adblock: false,
+            cache_enabled: true,
+            socks5: None,
+            kill_switch: false,
+            health_check_targets: vec![
+                "https://Cloudflare.com/cdn-cgi".into(),
+                "cloudflare.com".into(),
+                "*.wildcard.example".into(),
+                "quad9.net:443".into(),
+            ],
+        };
+        let verified = verify_dns_config(candidate, DnsConfigRevision::new(1)).unwrap();
+        assert_eq!(
+            verified.health_check_targets,
+            vec!["cloudflare.com".to_string(), "quad9.net".to_string()]
+        );
+
+        let empty_candidate = DnsConfigCandidate {
+            enabled: true,
+            protocol: "doh".into(),
+            provider: Some("cloudflare".into()),
+            adblock: false,
+            cache_enabled: true,
+            socks5: None,
+            kill_switch: false,
+            health_check_targets: Vec::new(),
+        };
+        let verified_empty = verify_dns_config(empty_candidate, DnsConfigRevision::new(2)).unwrap();
+        assert_eq!(
+            verified_empty.health_check_targets,
+            vec![crate::dns::DEFAULT_HEALTH_CHECK_TARGET.to_string()]
+        );
     }
 
     // ─── Group B: Revision & Fingerprint ───
@@ -256,6 +301,10 @@ mod tests {
         let watchdog = include_str!("../dns/watchdog.rs");
         assert!(commands.contains("start_dns_forwarder_runtime"));
         assert!(commands.contains("apply_candidate(candidate"));
-        assert!(watchdog.contains("DNS_WATCHDOG_TRANSACTION_ROLLBACK_COMPLETED"));
+        assert!(watchdog.contains("crate::ipc::DNS_WATCHDOG_ROLLBACK_CODE"));
+        assert_eq!(
+            crate::ipc::DNS_WATCHDOG_ROLLBACK_CODE,
+            "DNS_WATCHDOG_TRANSACTION_ROLLBACK_COMPLETED"
+        );
     }
 }

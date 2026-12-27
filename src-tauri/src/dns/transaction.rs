@@ -73,14 +73,11 @@ where
     clear().map_err(|error| format!("DNS snapshot was restored but could not be cleared: {error}"))
 }
 
-fn dns_settings_from_verified(
-    verified: &VerifiedDnsConfig,
-    health_check_targets: Vec<String>,
-) -> crate::dns::forwarder::DnsSettings {
-    let targets = if health_check_targets.is_empty() {
+fn dns_settings_from_verified(verified: &VerifiedDnsConfig) -> crate::dns::forwarder::DnsSettings {
+    let targets = if verified.health_check_targets.is_empty() {
         vec![crate::dns::DEFAULT_HEALTH_CHECK_TARGET.to_string()]
     } else {
-        health_check_targets
+        verified.health_check_targets.clone()
     };
     crate::dns::forwarder::DnsSettings {
         protocol: verified.protocol.as_str().to_string(),
@@ -501,6 +498,19 @@ impl DnsTransactionManager {
             reusable_applied_config(&verified, previous_applied.as_ref(), forwarder_owned)
         {
             if should_reuse_forwarder(true, functional_forwarder_ready(local_endpoint).await) {
+                if applied.verified.health_check_targets != verified.health_check_targets {
+                    let updated_settings = dns_settings_from_verified(&verified);
+                    if let Err(e) =
+                        crate::dns::forwarder::update_dns_settings_cache(updated_settings)
+                    {
+                        return Err(format!("DNS settings cache update failed: {e}"));
+                    }
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(current) = st.applied.as_mut() {
+                        current.verified.health_check_targets =
+                            verified.health_check_targets.clone();
+                    }
+                }
                 tracing::info!(
                     "DNS settings were already active; no forwarder restart was needed."
                 );
@@ -563,8 +573,7 @@ impl DnsTransactionManager {
             .flatten();
         }
 
-        let health_targets = crate::dns::forwarder::current_health_check_targets();
-        let dns_settings = dns_settings_from_verified(&verified, health_targets);
+        let dns_settings = dns_settings_from_verified(&verified);
 
         if let Err(e) = crate::dns::forwarder::update_dns_settings_cache(dns_settings) {
             return Err(format!("DNS settings cache update failed: {e}"));
@@ -896,10 +905,7 @@ impl DnsTransactionManager {
         if let Some(prev) = previous_applied {
             // Restore runtime DNS/proxy caches to the previous verified config BEFORE spawning
             // the previous forwarder so readiness probes never fail on the candidate's settings.
-            let prev_settings = dns_settings_from_verified(
-                &prev.verified,
-                crate::dns::forwarder::current_health_check_targets(),
-            );
+            let prev_settings = dns_settings_from_verified(&prev.verified);
             if let Err(cache_err) = crate::dns::forwarder::update_dns_settings_cache(prev_settings)
             {
                 tracing::error!(
@@ -1175,6 +1181,7 @@ mod readiness_gate_tests {
                 cache_enabled: true,
                 socks5: None,
                 kill_switch: true,
+                health_check_targets: vec!["github.com".into()],
             },
             DnsConfigRevision(41),
         )
@@ -1560,6 +1567,7 @@ mod readiness_gate_tests {
                 cache_enabled: true,
                 socks5: None,
                 kill_switch: true,
+                health_check_targets: Vec::new(),
             },
             DnsConfigRevision(42),
         )
@@ -1702,7 +1710,7 @@ mod readiness_gate_tests {
     #[test]
     fn rollback_cache_builder_restores_previous_verified_settings() {
         let prev = previous_applied_config();
-        let settings = dns_settings_from_verified(&prev.verified, vec!["github.com".into()]);
+        let settings = dns_settings_from_verified(&prev.verified);
         assert_eq!(settings.protocol, "doh");
         assert!(settings.adblock);
         assert!(settings.cache);

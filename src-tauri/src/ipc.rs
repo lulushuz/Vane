@@ -1,3 +1,9 @@
+pub const EVENT_DNS_AUTO_APPLIED: &str = "dns_auto_applied";
+pub const EVENT_DNS_STATUS_CHANGED: &str = "dns_status_changed";
+pub const EVENT_BYPASS_CONFIG_SYNCED: &str = "bypass_config_synced";
+pub const EVENT_DNS_CONFIG_SYNCED: &str = "dns_config_synced";
+pub const DNS_WATCHDOG_ROLLBACK_CODE: &str = "DNS_WATCHDOG_TRANSACTION_ROLLBACK_COMPLETED";
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IpcError {

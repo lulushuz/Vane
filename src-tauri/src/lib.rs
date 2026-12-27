@@ -202,6 +202,7 @@ async fn autostart_engine_with_last_preset(app: AppHandle) {
                     cache_enabled: false,
                     socks5: None,
                     kill_switch: false,
+                    health_check_targets: Vec::new(),
                 };
                 let _ = state
                     .dns_transaction_manager
@@ -493,6 +494,7 @@ pub fn run() {
                     cache_enabled: false,
                     socks5: None,
                     kill_switch: false,
+                    health_check_targets: Vec::new(),
                 };
                 if let Err(error) =
                     tauri::async_runtime::block_on(state.dns_transaction_manager.apply_candidate(

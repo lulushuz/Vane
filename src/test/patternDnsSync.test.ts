@@ -125,6 +125,40 @@ describe('Test Group F — Pattern Debounce and Revision Characterization', () =
     const call = mockIpc.getCallsForCommand('sync_bypass_config').pop();
     expect(call?.payload?.whitelistDomains).toEqual([]);
   });
+
+  it('F-07: handles rolled_back stage by restoring both domain lists without accepted log and sends default when activePresetId is null', async () => {
+    useEngineStore.setState({
+      activePresetId: null,
+      bypassMode: 'whitelist',
+      whitelistDomains: ['candidate.example'],
+      blacklistDomains: ['keep-me.example'],
+      language: 'en',
+    });
+    mockIpc.registerHandler('sync_bypass_config', () => ({
+      configRevision: 7,
+      mode: 'whitelist',
+      domainCount: 1,
+      stage: 'rolled_back',
+      engineRestarted: true,
+      engineRunning: true,
+      rollbackPerformed: true,
+      rollbackSucceeded: true,
+      whitelistDomains: ['previous.example'],
+      blacklistDomains: ['keep-me.example'],
+      activePresetId: 'default',
+    }));
+
+    useEngineStore.getState().syncBypassToBackend();
+    await vi.advanceTimersByTimeAsync(100);
+
+    const call = mockIpc.getCallsForCommand('sync_bypass_config').pop();
+    expect(call?.payload?.activePresetId).toBe('default');
+    const state = useEngineStore.getState();
+    expect(state.whitelistDomains).toEqual(['previous.example']);
+    expect(state.blacklistDomains).toEqual(['keep-me.example']);
+    expect(state.logs.some((l) => l.content.includes('accepted'))).toBe(false);
+    expect(state.logs.some((l) => l.level === 'error' && l.content.includes('rolled back'))).toBe(true);
+  });
 });
 
 describe('Test Group G — DNS Debounce and Rollback Characterization', () => {

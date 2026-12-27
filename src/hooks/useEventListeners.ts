@@ -2,7 +2,12 @@ import { useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { useEngineStore } from '../store/engineStore';
 import type { EngineStatus } from '../types/engine';
-import type { BypassConfigStatus, DnsConfigStatus } from '../types/ipc';
+import {
+  DNS_WATCHDOG_ROLLBACK_CODE,
+  IPC_EVENTS,
+  type BypassConfigStatus,
+  type DnsConfigStatus,
+} from '../types/ipc';
 import { MonotonicRevisionGate } from '../store/revisionGate';
 
 const bypassRevisionGate = new MonotonicRevisionGate();
@@ -33,7 +38,7 @@ export function useEventListeners(): void {
     };
 
     // winws stdout/stderr lines forwarded from the backend in batches
-    register<string[]>('log_batch', (lines) => {
+    register<string[]>(IPC_EVENTS.LOG_BATCH, (lines) => {
       if (lines.length === 0) return;
       const language = useEngineStore.getState().language;
       const entries = lines.map(line => ({
@@ -44,20 +49,20 @@ export function useEventListeners(): void {
     });
 
     // Engine lifecycle changes (stopped / starting / running / error)
-    register<EngineStatus>('engine_status', (status) => {
+    register<EngineStatus>(IPC_EVENTS.ENGINE_STATUS, (status) => {
       setStatus(status);
     });
 
     // Emitted by apply_dns_settings, reset_dns_settings, start_engine_with_dns_guard
-    register<void>('dns_status_changed', () => {
+    register<void>(IPC_EVENTS.DNS_STATUS_CHANGED, () => {
       refreshDnsStatus();
     });
 
-    // Emitted when DNS Guard auto-applies Cloudflare on engine start
-    register<string>('dns_auto_applied', (message) => {
+    // Emitted when DNS Guard auto-applies Cloudflare on engine start or watchdog rolls back
+    register<string>(IPC_EVENTS.DNS_AUTO_APPLIED, (message) => {
       const tr = useEngineStore.getState().language === 'tr';
       appendLog(
-        message === 'DNS_WATCHDOG_PREVIOUS_CONFIGURATION_RESTORED'
+        message === DNS_WATCHDOG_ROLLBACK_CODE
           ? (tr
             ? '[DNS] Üst DNS bağlantısı kesildi. İnternet erişimini kurtarmak için önceki adaptör DNS ayarları otomatik olarak geri yüklendi.'
             : '[DNS] The upstream resolver failed. The previous adapter DNS settings were restored automatically to recover connectivity.')
@@ -67,7 +72,7 @@ export function useEventListeners(): void {
     });
 
     // WM_DEVICECHANGE fired by network/watcher.rs on adapter changes
-    register<void>('network_changed', () => {
+    register<void>(IPC_EVENTS.NETWORK_CHANGED, () => {
       appendLog(
         useEngineStore.getState().language === 'tr'
           ? '[SYSTEM] Ağ değişikliği algılandı; DNS durumu yeniden doğrulanıyor...'
@@ -78,32 +83,39 @@ export function useEventListeners(): void {
     });
 
     // Keeps activePresetId in sync across the Widget and Settings windows
-    register<string>('sync_active_preset', (presetId) => {
+    register<string>(IPC_EVENTS.SYNC_ACTIVE_PRESET, (presetId) => {
       useEngineStore.setState({ activePresetId: presetId });
     });
 
     // Keeps language in sync across windows
-    register<'tr' | 'en'>('sync_language', (lang) => {
+    register<'tr' | 'en'>(IPC_EVENTS.SYNC_LANGUAGE, (lang) => {
       useEngineStore.setState({ language: lang });
     });
 
 
     // Keep persisted settings identical in both the widget and settings windows.
-    register<BypassConfigStatus>('bypass_config_synced', (config) => {
+    register<BypassConfigStatus>(IPC_EVENTS.BYPASS_CONFIG_SYNCED, (config) => {
+      if (config.stage === 'superseded' || config.superseded) return;
       if (!bypassRevisionGate.accept(config.configRevision)) return;
+      const activeList = config.mode === 'whitelist'
+        ? config.whitelistDomains
+        : config.mode === 'blacklist'
+          ? config.blacklistDomains
+          : [];
       useEngineStore.setState({
         bypassMode: config.mode,
         whitelistDomains: config.whitelistDomains,
         blacklistDomains: config.blacklistDomains,
+        domainList: activeList.join('\n'),
       });
     });
 
     // Keeps DNS forwarder state in sync across windows
-    register<boolean>('sync_dns_forwarder_enabled', (enabled) => {
+    register<boolean>(IPC_EVENTS.SYNC_DNS_FORWARDER_ENABLED, (enabled) => {
       useEngineStore.setState({ dnsForwarderEnabled: enabled });
     });
 
-    register<DnsConfigStatus>('dns_config_synced', (config) => {
+    register<DnsConfigStatus>(IPC_EVENTS.DNS_CONFIG_SYNCED, (config) => {
       if (!dnsRevisionGate.accept(config.configRevision)) return;
       useEngineStore.setState({
         dnsProtocol: config.protocol,

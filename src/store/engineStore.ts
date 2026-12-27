@@ -353,6 +353,16 @@ export const useEngineStore = create<EngineStore>()(
           blacklistDomains: bl,
           activePresetId: state.activePresetId || 'default',
         }).then((verified) => {
+          if (verified.stage === 'superseded' || verified.superseded) return;
+          if (verified.stage === 'rolled_back' || verified.rollbackPerformed) {
+            get().appendLog(
+              get().language === 'tr'
+                ? '[ERROR] DNS Kill Switch değişikliği geri alındı; önceki ayar korundu.'
+                : '[ERROR] DNS Kill Switch change was rolled back; the previous setting was preserved.',
+              'error',
+            );
+            return;
+          }
           set({ killSwitch });
           get().appendLog(
             get().language === 'tr'
@@ -422,24 +432,40 @@ export const useEngineStore = create<EngineStore>()(
             killSwitch: state.killSwitch,
             whitelistDomains: wl,
             blacklistDomains: bl,
-            activePresetId: state.activePresetId,
+            activePresetId: state.activePresetId || 'default',
           }).then((verified) => {
             if (revision !== bypassSyncRevision) return;
+            if (verified.stage === 'superseded' || verified.superseded) return;
             const verifiedActiveDomains = activePatternDomains(
               verified.mode,
               verified.whitelistDomains,
               verified.blacklistDomains,
             );
-            set({
-              whitelistDomains: verified.whitelistDomains,
-              blacklistDomains: verified.blacklistDomains,
-              domainList: verifiedActiveDomains.join('\n'),
-            });
             const tr = get().language === 'tr';
             const modeKey = (verified.mode || 'all') as 'all' | 'whitelist' | 'blacklist';
             const modeText = tr
               ? ({ all: 'tüm siteler', whitelist: 'yalnızca beyaz liste', blacklist: 'kara liste hariç' } as const)[modeKey]
               : ({ all: 'all sites', whitelist: 'whitelist only', blacklist: 'except blacklist' } as const)[modeKey];
+            if (verified.stage === 'rolled_back' || verified.rollbackPerformed) {
+              set({
+                bypassMode: verified.mode,
+                whitelistDomains: verified.whitelistDomains,
+                blacklistDomains: verified.blacklistDomains,
+                domainList: verifiedActiveDomains.join('\n'),
+              });
+              get().appendLog(
+                tr
+                  ? `[ERROR] Yapılandırma #${verified.configRevision} başlatılamadı ve önceki ayara geri alındı (${modeText}; ${verified.domainCount} alan adı).`
+                  : `[ERROR] Configuration #${verified.configRevision} failed to start and was rolled back (${modeText}; ${verified.domainCount} domains).`,
+                'error',
+              );
+              return;
+            }
+            set({
+              whitelistDomains: verified.whitelistDomains,
+              blacklistDomains: verified.blacklistDomains,
+              domainList: verifiedActiveDomains.join('\n'),
+            });
             const applyText = verified.stage === 'process_started'
               ? (tr ? 'Yeni kurallarla motor prosesi başlatıldı; trafik sağlığı ayrıca izlenecek.' : 'The engine process started with the new rules; traffic health is monitored separately.')
               : (tr ? 'Kural motora hazırlandı ve bir sonraki başlangıçta kullanılacak.' : 'The rule was prepared for the engine and will be used on its next start.');
@@ -574,7 +600,7 @@ export const useEngineStore = create<EngineStore>()(
             killSwitch: current.killSwitch,
             whitelistDomains: wl,
             blacklistDomains: bl,
-            activePresetId: current.activePresetId,
+            activePresetId: current.activePresetId || 'default',
           });
           await invoke<DnsConfigStatus>('sync_dns_settings', {
             protocol: current.dnsProtocol,
