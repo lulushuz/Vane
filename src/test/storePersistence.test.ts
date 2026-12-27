@@ -137,10 +137,13 @@ describe('Test Group K — Hydration and Persisted State Characterization', () =
     });
   });
 
-  it('K-03: verifies session fields are omitted from persistent storage (partialize test)', () => {
-    const partialize = (useEngineStore.persist as any).getOptions().partialize;
-    const partialState = partialize(useEngineStore.getState());
+  it('K-03: verifies session fields and dnsForwarderEnabled are omitted from persistent storage while schema version is persisted', () => {
+    const persistOpts = (useEngineStore.persist as any).getOptions();
+    const partialState = persistOpts.partialize(useEngineStore.getState());
 
+    expect(persistOpts.version).toBe(2);
+    expect(partialState.advancedConfigSchemaVersion).toBe(2);
+    expect(partialState.dnsForwarderEnabled).toBeUndefined();
     expect(partialState.status).toBeUndefined();
     expect(partialState.logs).toBeUndefined();
     expect(partialState.activeTab).toBeUndefined();
@@ -167,12 +170,24 @@ describe('Test Group K — Hydration and Persisted State Characterization', () =
     );
   });
 
-  it('K-06: protects against wrong field types in persisted settings', () => {
+  it('K-06: drops stale dnsForwarderEnabled regardless of type and resets it on rehydrate', async () => {
     const migrated = migratePersistedEngineState({
       dnsForwarderEnabled: 'true' as any,
       killSwitch: 1 as any,
     });
-    expect(migrated.dnsForwarderEnabled).toBe(false);
+    expect(migrated.dnsForwarderEnabled).toBeUndefined();
+
+    const onRehydrateStorage = (useEngineStore.persist as any).getOptions().onRehydrateStorage;
+    const rehydrated = {
+      ...useEngineStore.getState(),
+      dnsForwarderEnabled: true,
+    };
+    onRehydrateStorage()(rehydrated, undefined);
+    expect(rehydrated.dnsForwarderEnabled).toBe(false);
+
+    useEngineStore.setState({ dnsForwarderEnabled: false, killSwitch: false });
+    await useEngineStore.getState().startEngine('default');
+    expect(mockIpc.getCommandNames()).not.toContain('start_doh_forwarder');
   });
 
   it('K-07: characterizes legacy domainList handling when whitelistDomains is absent', () => {

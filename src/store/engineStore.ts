@@ -11,7 +11,13 @@ import {
   type BypassConfigStatus,
   type DnsConfigStatus,
 } from '../types/ipc';
-import { activePatternDomains, migratePersistedEngineState } from './persistence';
+import {
+  PERSIST_SCHEMA_VERSION,
+  activePatternDomains,
+  maskProxyCredentialsInText,
+  maskProxyForLog,
+  migratePersistedEngineState,
+} from './persistence';
 
 export { DEFAULT_ADVANCED_CONFIG } from '../types/advanced';
 export type { AdvancedConfig } from '../types/advanced';
@@ -74,6 +80,7 @@ interface EngineStore {
   dnsCustomPrimary: string;
   dnsCustomSecondary: string;
   advancedConfig: AdvancedConfig;
+  advancedConfigSchemaVersion: number;
   healthCheckTargets: string[];
   bypassMode: 'all' | 'whitelist' | 'blacklist';
   domainList: string;
@@ -169,6 +176,7 @@ export const useEngineStore = create<EngineStore>()(
       dnsCustomPrimary: '',
       dnsCustomSecondary: '',
       advancedConfig: DEFAULT_ADVANCED_CONFIG,
+      advancedConfigSchemaVersion: PERSIST_SCHEMA_VERSION,
       bypassMode: 'all',
       domainList: '',
       whitelistDomains: [],
@@ -300,15 +308,17 @@ export const useEngineStore = create<EngineStore>()(
               activePresetId: state.activePresetId || 'default',
             });
             set({ proxySocks5 });
+            const maskedProxy = maskProxyForLog(proxySocks5);
             get().appendLog(
               get().language === 'tr'
-                ? `[DNS] SOCKS5H proxy iki çalışma katmanında doğrulandı: ${proxySocks5 || 'doğrudan bağlantı'}.`
-                : `[DNS] SOCKS5H proxy was verified in both runtime layers: ${proxySocks5 || 'direct connection'}.`,
+                ? `[DNS] SOCKS5H proxy iki çalışma katmanında doğrulandı: ${maskedProxy || 'doğrudan bağlantı'}.`
+                : `[DNS] SOCKS5H proxy was verified in both runtime layers: ${maskedProxy || 'direct connection'}.`,
               'info',
             );
             return true;
           } catch (error) {
             const ipcError = normalizeIpcError(error);
+            const safeMessage = maskProxyCredentialsInText(ipcError.message);
             try {
               await invoke('sync_dns_settings', {
                 protocol: state.dnsProtocol,
@@ -331,8 +341,8 @@ export const useEngineStore = create<EngineStore>()(
             } catch { /* backend logs contain rollback details */ }
             get().appendLog(
               get().language === 'tr'
-                ? `[ERROR] SOCKS5 proxy doğrulanamadı; önceki ayar korundu: ${ipcError.message} (${ipcError.code})`
-                : `[ERROR] SOCKS5 proxy could not be verified; the previous setting was preserved: ${ipcError.message} (${ipcError.code})`,
+                ? `[ERROR] SOCKS5 proxy doğrulanamadı; önceki ayar korundu: ${safeMessage} (${ipcError.code})`
+                : `[ERROR] SOCKS5 proxy could not be verified; the previous setting was preserved: ${safeMessage} (${ipcError.code})`,
               'error',
             );
             return false;
@@ -701,7 +711,7 @@ export const useEngineStore = create<EngineStore>()(
     {
       name: 'vane-settings',           // Rust settings repository key
       storage: createJSONStorage(createTauriStorage), // Atomic Rust persistence adapter
-      version: 1,
+      version: PERSIST_SCHEMA_VERSION,
       migrate: (persistedState: unknown) =>
         migratePersistedEngineState(persistedState) as unknown as EngineStore,
       onRehydrateStorage: () => (state, error) => {
@@ -738,18 +748,21 @@ export const useEngineStore = create<EngineStore>()(
             state.blacklistDomains = bl;
           }
 
+          // Ephemeral session flag: never auto-start the local DNS forwarder from persisted state.
+          state.dnsForwarderEnabled = false;
           state.setHasHydrated(true);
           state.syncBypassToBackend();
           state.syncDnsToBackend();
         }
       },
-      // Sadece bu alanlar diske yazılır; session verileri (logs, status vb.) yazılmaz.
+      // Sadece bu alanlar diske yazılır; session verileri (logs, status, dnsForwarderEnabled vb.) yazılmaz.
       partialize: (state) => ({
         activePresetId: state.activePresetId,
         selectedDnsId: state.selectedDnsId,
         dnsCustomPrimary: state.dnsCustomPrimary,
         dnsCustomSecondary: state.dnsCustomSecondary,
         advancedConfig: state.advancedConfig,
+        advancedConfigSchemaVersion: state.advancedConfigSchemaVersion,
         healthCheckTargets: state.healthCheckTargets,
         bypassMode: state.bypassMode,
         domainList: state.domainList,
@@ -761,7 +774,6 @@ export const useEngineStore = create<EngineStore>()(
         proxySocks5: state.proxySocks5,
         killSwitch: state.killSwitch,
         watchdog: state.watchdog,
-        dnsForwarderEnabled: state.dnsForwarderEnabled,
         language: state.language,
       }),
     }

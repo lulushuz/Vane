@@ -28,7 +28,7 @@ export function PayloadsCard({ config: c, update }: Props) {
           <input 
             type="text" 
             className={styles.textInput} 
-            value={c.fakeTlsSni} 
+            value={c.fakeTlsSni ?? ''} 
             onChange={(e) => update('fakeTlsSni', e.target.value)} 
             placeholder="e.g. google.com"
             maxLength={253}
@@ -45,7 +45,7 @@ export function PayloadsCard({ config: c, update }: Props) {
           <input 
             type="text" 
             className={styles.textInput} 
-            value={c.fakeHttpPayload} 
+            value={c.fakeHttpPayload ?? ''} 
             onChange={(e) => update('fakeHttpPayload', e.target.value)} 
             placeholder="e.g. fake_http.bin"
             disabled
@@ -61,7 +61,7 @@ export function PayloadsCard({ config: c, update }: Props) {
           <input 
             type="text" 
             className={styles.textInput} 
-            value={c.fakeTlsPayload} 
+            value={c.fakeTlsPayload ?? ''} 
             onChange={(e) => update('fakeTlsPayload', e.target.value)} 
             placeholder="e.g. fake_tls.bin"
             disabled
@@ -77,7 +77,7 @@ export function PayloadsCard({ config: c, update }: Props) {
           <input 
             type="text" 
             className={styles.textInput} 
-            value={c.fakeQuicPayload} 
+            value={c.fakeQuicPayload ?? ''} 
             onChange={(e) => update('fakeQuicPayload', e.target.value)} 
             placeholder="e.g. fake_quic.bin"
             disabled
