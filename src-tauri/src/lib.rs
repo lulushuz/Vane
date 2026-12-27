@@ -317,7 +317,21 @@ pub fn run() {
             match tauri::async_runtime::block_on(
                 state.dns_transaction_manager.recover_stale_snapshot(app.handle()),
             ) {
-                Ok(true) => tracing::warn!("A previous DNS forwarder shutdown was incomplete; the saved system DNS configuration was restored and verified."),
+                Ok(true) => {
+                    tracing::warn!(
+                        structured = true,
+                        "A previous DNS forwarder shutdown was incomplete; the saved system DNS configuration was restored and verified."
+                    );
+                    crate::ipc::emit_structured_log(
+                        app.handle(),
+                        crate::ipc::StructuredLogEvent::new(
+                            crate::ipc::StructuredLogCode::DnsStartupRecoveryRestored,
+                            crate::ipc::LogCategory::Dns,
+                            crate::ipc::LogLevel::Warn,
+                            std::collections::BTreeMap::new(),
+                        ),
+                    );
+                }
                 Ok(false) => {}
                 Err(error) => tracing::error!("Startup DNS recovery needs attention: {error}"),
             }

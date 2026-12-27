@@ -128,7 +128,18 @@ pub(crate) fn load_with_recovery(
     if !primary.exists() && backup.exists() {
         let store = parse_store(backup)?;
         if !store.is_empty() {
-            tracing::error!("Settings primary was missing; using the last-known-good backup.");
+            tracing::error!(
+                structured = true,
+                "Settings primary was missing; using the last-known-good backup."
+            );
+            let mut params = std::collections::BTreeMap::new();
+            params.insert("reason".into(), "missing".into());
+            crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
+                crate::ipc::StructuredLogCode::SettingsBackupRecovered,
+                crate::ipc::LogCategory::System,
+                crate::ipc::LogLevel::Error,
+                params,
+            ));
             return Ok(store);
         }
     }
@@ -136,7 +147,18 @@ pub(crate) fn load_with_recovery(
         Ok(store) => Ok(store),
         Err(primary_error) => match parse_store(backup) {
             Ok(store) if !store.is_empty() => {
-                tracing::error!("Settings primary was damaged; using the last-known-good backup: {primary_error}");
+                tracing::error!(
+                    structured = true,
+                    "Settings primary was damaged; using the last-known-good backup: {primary_error}"
+                );
+                let mut params = std::collections::BTreeMap::new();
+                params.insert("reason".into(), "damaged".into());
+                crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
+                    crate::ipc::StructuredLogCode::SettingsBackupRecovered,
+                    crate::ipc::LogCategory::System,
+                    crate::ipc::LogLevel::Error,
+                    params,
+                ));
                 Ok(store)
             }
             Ok(_) => Err(primary_error),

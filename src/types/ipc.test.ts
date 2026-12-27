@@ -6,8 +6,12 @@ import {
   DNS_APPLY_STAGES,
   DNS_FORWARDER_STATES,
   DNS_WATCHDOG_ROLLBACK_CODE,
+  IPC_EVENTS,
+  LOG_CATEGORIES,
+  STRUCTURED_LOG_CODES,
   normalizeIpcError,
 } from './ipc';
+import { formatStructuredLog } from '../utils/logFormatter';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
@@ -83,5 +87,65 @@ describe('M4.1 — Rust <-> TypeScript IPC contract parity', () => {
     expect(settingsCap.permissions).toContain('dialog:default');
     expect(settingsCap.permissions).toContain('core:window:allow-minimize');
     expect(settingsCap.permissions).toContain('core:window:allow-toggle-maximize');
+  });
+});
+
+describe('M6.2 — Structured log events & i18n formatting parity', () => {
+  it('matches Rust LogCategory, StructuredLogCode, and EVENT_LOG_STRUCTURED 1:1', () => {
+    const ipcRs = fs.readFileSync(path.join(REPO_ROOT, 'src-tauri/src/ipc.rs'), 'utf8');
+    expect(ipcRs).toContain(`pub const EVENT_LOG_STRUCTURED: &str = "${IPC_EVENTS.LOG_STRUCTURED}"`);
+    expect([...LOG_CATEGORIES]).toEqual(
+      extractSnakeCaseEnumVariants('src-tauri/src/ipc.rs', 'LogCategory').map((v) => v.toUpperCase()),
+    );
+    expect([...STRUCTURED_LOG_CODES]).toEqual(
+      extractSnakeCaseEnumVariants('src-tauri/src/ipc.rs', 'StructuredLogCode').map((v) => v.toUpperCase()),
+    );
+  });
+
+  it('formats every StructuredLogCode in tr and en without unresolved placeholders', () => {
+    const sampleParams: Record<string, string> = {
+      preset: 'default',
+      pid: '4242',
+      error: 'permission denied',
+      protocol: 'DOH',
+      target: 'example.com',
+      attempt: '2',
+      reason: 'damaged',
+      mode: 'whitelist',
+      count: '5',
+      restarted: 'true',
+      cache: 'true',
+      adblock: 'false',
+      proxy: 'direct',
+    };
+
+    for (const code of STRUCTURED_LOG_CODES) {
+      const trEntry = formatStructuredLog(
+        { code, category: 'ENGINE', level: 'info', timestampMs: 1, params: sampleParams },
+        'tr',
+      );
+      const enEntry = formatStructuredLog(
+        { code, category: 'ENGINE', level: 'info', timestampMs: 1, params: sampleParams },
+        'en',
+      );
+      expect(trEntry.content).toMatch(/^\[ENGINE\] .+/);
+      expect(enEntry.content).toMatch(/^\[ENGINE\] .+/);
+      expect(trEntry.content).not.toMatch(/\{[a-zA-Z0-9_]+\}/);
+      expect(enEntry.content).not.toMatch(/\{[a-zA-Z0-9_]+\}/);
+      expect(trEntry.content).not.toBe(enEntry.content);
+    }
+  });
+
+  it('removes makeUnderstandable regex parser and raw Turkish log_batch emits in commands.rs', () => {
+    const listenersTs = fs.readFileSync(path.join(REPO_ROOT, 'src/hooks/useEventListeners.ts'), 'utf8');
+    const commandsRs = fs.readFileSync(path.join(REPO_ROOT, 'src-tauri/src/commands.rs'), 'utf8');
+
+    expect(listenersTs).not.toContain('makeUnderstandable');
+    expect(listenersTs).toContain('IPC_EVENTS.LOG_STRUCTURED');
+    expect(listenersTs).toContain('formatStructuredLog');
+    expect(commandsRs).not.toContain('app.emit(\n                    "log_batch"');
+    expect(commandsRs).not.toContain('DPI Bypass motoru başarıyla aktifleştirildi');
+    expect(commandsRs).not.toContain('ISS varsayılan DNS engellemesi tespit edildi');
+    expect(commandsRs).not.toContain("Sistem DNS'i otomatik ayarlanamadı");
   });
 });

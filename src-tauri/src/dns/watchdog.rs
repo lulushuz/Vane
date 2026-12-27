@@ -57,16 +57,42 @@ pub fn spawn_dns_watchdog(
                 false => {
                     fail_count += 1;
                     tracing::warn!(
+                        structured = true,
                         "DNS watchdog: {} upstream could not resolve '{}' (failure {}/3).",
                         protocol.to_uppercase(),
                         health_check_target,
                         fail_count
                     );
+                    let mut params = std::collections::BTreeMap::new();
+                    params.insert("protocol".into(), protocol.to_uppercase());
+                    params.insert("target".into(), health_check_target.clone());
+                    params.insert("attempt".into(), fail_count.to_string());
+                    crate::ipc::emit_structured_log(
+                        &app_handle,
+                        crate::ipc::StructuredLogEvent::new(
+                            crate::ipc::StructuredLogCode::DnsWatchdogProbeFailed,
+                            crate::ipc::LogCategory::Dns,
+                            crate::ipc::LogLevel::Warn,
+                            params,
+                        ),
+                    );
                 }
             }
 
             if fail_count >= 3 {
-                tracing::error!("CRITICAL: DNS upstream failed three real resolution checks. Reverting system DNS to DHCP!");
+                tracing::error!(
+                    structured = true,
+                    "CRITICAL: DNS upstream failed three real resolution checks. Reverting system DNS to DHCP!"
+                );
+                crate::ipc::emit_structured_log(
+                    &app_handle,
+                    crate::ipc::StructuredLogEvent::new(
+                        crate::ipc::StructuredLogCode::DnsWatchdogRollbackTriggered,
+                        crate::ipc::LogCategory::Dns,
+                        crate::ipc::LogLevel::Error,
+                        std::collections::BTreeMap::new(),
+                    ),
+                );
                 shutdown.store(true, Ordering::SeqCst);
                 tracing::error!(
                     "DNS watchdog recovery requires the authoritative DnsTransactionManager"
@@ -93,6 +119,15 @@ pub fn spawn_dns_watchdog(
                     None => false,
                 };
                 if recovered {
+                    crate::ipc::emit_structured_log(
+                        &app_handle,
+                        crate::ipc::StructuredLogEvent::new(
+                            crate::ipc::StructuredLogCode::DnsWatchdogRollbackCompleted,
+                            crate::ipc::LogCategory::Dns,
+                            crate::ipc::LogLevel::Warn,
+                            std::collections::BTreeMap::new(),
+                        ),
+                    );
                     let _ = app_handle.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
                     let _ = app_handle.emit(
                         crate::ipc::EVENT_DNS_AUTO_APPLIED,

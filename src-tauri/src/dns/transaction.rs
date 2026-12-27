@@ -512,7 +512,17 @@ impl DnsTransactionManager {
                     }
                 }
                 tracing::info!(
+                    structured = true,
                     "DNS settings were already active; no forwarder restart was needed."
+                );
+                crate::ipc::emit_structured_log(
+                    app,
+                    crate::ipc::StructuredLogEvent::new(
+                        crate::ipc::StructuredLogCode::DnsForwarderAlreadyActive,
+                        crate::ipc::LogCategory::Dns,
+                        crate::ipc::LogLevel::Info,
+                        std::collections::BTreeMap::new(),
+                    ),
                 );
                 return Ok(DnsTransactionOutcome {
                     stage: DnsApplyStage::Applied,
@@ -649,6 +659,27 @@ impl DnsTransactionManager {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clear_applied();
+
+            crate::ipc::emit_structured_log(
+                app,
+                crate::ipc::StructuredLogEvent::new(
+                    crate::ipc::StructuredLogCode::DnsForwarderStopped,
+                    crate::ipc::LogCategory::Dns,
+                    crate::ipc::LogLevel::Info,
+                    std::collections::BTreeMap::new(),
+                ),
+            );
+            if previous_ks_ownership.is_some() {
+                crate::ipc::emit_structured_log(
+                    app,
+                    crate::ipc::StructuredLogEvent::new(
+                        crate::ipc::StructuredLogCode::DnsKillSwitchCleanupCompleted,
+                        crate::ipc::LogCategory::Security,
+                        crate::ipc::LogLevel::Info,
+                        std::collections::BTreeMap::new(),
+                    ),
+                );
+            }
 
             return Ok(DnsTransactionOutcome {
                 stage: DnsApplyStage::Disabled,
@@ -854,6 +885,47 @@ impl DnsTransactionManager {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .commit_applied(applied_config.clone());
+
+                let mut log_params = std::collections::BTreeMap::new();
+                log_params.insert("protocol".into(), verified.protocol.as_str().to_uppercase());
+                log_params.insert("cache".into(), verified.cache_enabled.to_string());
+                log_params.insert("adblock".into(), verified.adblock.to_string());
+                log_params.insert(
+                    "proxy".into(),
+                    if verified.socks5.is_some() {
+                        "socks5h".to_string()
+                    } else {
+                        "direct".to_string()
+                    },
+                );
+                log_params.insert(
+                    "target".into(),
+                    verified
+                        .health_check_targets
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "example.com".to_string()),
+                );
+                crate::ipc::emit_structured_log(
+                    app,
+                    crate::ipc::StructuredLogEvent::new(
+                        crate::ipc::StructuredLogCode::DnsForwarderVerified,
+                        crate::ipc::LogCategory::Dns,
+                        crate::ipc::LogLevel::Info,
+                        log_params,
+                    ),
+                );
+                if verified.kill_switch {
+                    crate::ipc::emit_structured_log(
+                        app,
+                        crate::ipc::StructuredLogEvent::new(
+                            crate::ipc::StructuredLogCode::DnsKillSwitchApplied,
+                            crate::ipc::LogCategory::Security,
+                            crate::ipc::LogLevel::Info,
+                            std::collections::BTreeMap::new(),
+                        ),
+                    );
+                }
 
                 Ok(DnsTransactionOutcome {
                     stage: DnsApplyStage::Applied,

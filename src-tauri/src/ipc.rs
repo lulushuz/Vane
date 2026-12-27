@@ -1,8 +1,103 @@
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::Emitter;
+
 pub const EVENT_DNS_AUTO_APPLIED: &str = "dns_auto_applied";
 pub const EVENT_DNS_STATUS_CHANGED: &str = "dns_status_changed";
 pub const EVENT_BYPASS_CONFIG_SYNCED: &str = "bypass_config_synced";
 pub const EVENT_DNS_CONFIG_SYNCED: &str = "dns_config_synced";
+pub const EVENT_LOG_STRUCTURED: &str = "log_structured";
 pub const DNS_WATCHDOG_ROLLBACK_CODE: &str = "DNS_WATCHDOG_TRANSACTION_ROLLBACK_COMPLETED";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LogCategory {
+    Engine,
+    Dns,
+    Pattern,
+    Security,
+    System,
+    Adblock,
+    Update,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum StructuredLogCode {
+    EngineStarted,
+    EngineStopped,
+    EngineAlreadyRunning,
+    EngineStartFailedKillSwitchRollback,
+    EngineStopKillSwitchCleanupFailed,
+    DnsAutoGuardApplied,
+    DnsAutoGuardFailed,
+    DnsForwarderVerified,
+    DnsForwarderStopped,
+    DnsForwarderAlreadyActive,
+    DnsForwarderRestarted,
+    DnsForwarderStartedForKillSwitch,
+    DnsStartupRecoveryRestored,
+    DnsWatchdogEnabled,
+    DnsWatchdogDisabled,
+    DnsWatchdogProbeFailed,
+    DnsWatchdogRollbackTriggered,
+    DnsWatchdogRollbackCompleted,
+    DnsCacheEnabled,
+    DnsCacheDisabled,
+    DnsSocks5hVerified,
+    DnsKillSwitchApplied,
+    DnsKillSwitchCleanupCompleted,
+    PatternVerifiedAll,
+    PatternVerifiedWhitelist,
+    PatternVerifiedBlacklist,
+    PatternSaved,
+    PatternRestartingEngine,
+    SettingsBackupRecovered,
+    NetworkChanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredLogEvent {
+    pub code: StructuredLogCode,
+    pub category: LogCategory,
+    pub level: LogLevel,
+    pub timestamp_ms: u64,
+    pub params: BTreeMap<String, String>,
+}
+
+impl StructuredLogEvent {
+    pub fn new(
+        code: StructuredLogCode,
+        category: LogCategory,
+        level: LogLevel,
+        params: BTreeMap<String, String>,
+    ) -> Self {
+        let timestamp_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        Self {
+            code,
+            category,
+            level,
+            timestamp_ms,
+            params,
+        }
+    }
+}
+
+pub fn emit_structured_log(app: &tauri::AppHandle, event: StructuredLogEvent) {
+    let _ = app.emit(EVENT_LOG_STRUCTURED, event);
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,5 +161,26 @@ mod tests {
                 "retryable": false
             })
         );
+    }
+
+    #[test]
+    fn structured_log_event_serializes_with_stable_codes_and_params() {
+        let mut params = BTreeMap::new();
+        params.insert("preset".into(), "default".into());
+        params.insert("pid".into(), "4242".into());
+
+        let event = StructuredLogEvent::new(
+            StructuredLogCode::EngineStarted,
+            LogCategory::Engine,
+            LogLevel::Info,
+            params,
+        );
+        let json = serde_json::to_value(&event).expect("serialize structured log");
+        assert_eq!(json["code"], "ENGINE_STARTED");
+        assert_eq!(json["category"], "ENGINE");
+        assert_eq!(json["level"], "info");
+        assert_eq!(json["params"]["preset"], "default");
+        assert_eq!(json["params"]["pid"], "4242");
+        assert!(json["timestampMs"].is_number());
     }
 }
