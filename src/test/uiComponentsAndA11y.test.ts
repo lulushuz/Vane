@@ -41,7 +41,7 @@ import { Toggle } from '../components/advanced/ui/Toggle';
 import { SafetyCard } from '../components/advanced/cards/SafetyCard';
 import { EvasionFoolingCard } from '../components/advanced/cards/EvasionFoolingCard';
 import { HomeView } from '../views/HomeView';
-import { DEFAULT_ADVANCED_CONFIG } from '../types/advanced';
+import { DEFAULT_ADVANCED_CANDIDATE } from '../types/advanced';
 
 const SRC_ROOT = path.resolve(__dirname, '..');
 
@@ -168,7 +168,8 @@ describe('M5.2 — UI Component Bugs, Accessibility, Exit Animations & i18n Pari
 
     const foolingHtml = renderToStaticMarkup(
       createElement(EvasionFoolingCard, {
-        config: { ...DEFAULT_ADVANCED_CONFIG, desyncFooling: ['badseq'] },
+        config: { ...DEFAULT_ADVANCED_CANDIDATE, fooling: ['badseq'] },
+        capabilities: null,
         update: () => {},
       }),
     );

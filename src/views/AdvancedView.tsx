@@ -8,13 +8,12 @@ import styles from './AdvancedView.module.css';
 
 import {
   useEngineStore,
-  type AdvancedConfig,
-  DEFAULT_ADVANCED_CONFIG,
+  type AdvancedConfigCandidate,
+  DEFAULT_ADVANCED_CANDIDATE,
 } from '../store/engineStore';
-import { parseAdvancedArguments } from '../utils/argsParser';
+import { parseAdvancedArguments, verifiedAdvancedConfigToCandidate } from '../utils/argsParser';
 import { serializeVerifiedAdvancedConfig } from '../utils/advancedSerializer';
 import { validateAdvancedCandidate } from '../utils/advancedValidator';
-import { uiConfigToAdvancedCandidate, verifiedAdvancedConfigToUi } from '../utils/advancedUiContract';
 import type { AdvancedCapabilities, VerifiedAdvancedConfig } from '../types/advanced';
 import { prepareImportedPreset, resolveSafeCustomPresetId } from '../utils/presetHelpers';
 import type { Preset } from '../types/engine';
@@ -30,8 +29,6 @@ import { ProtocolPortsCard } from '../components/advanced/cards/ProtocolPortsCar
 import { SafetyCard } from '../components/advanced/cards/SafetyCard';
 import { ProxyCard } from '../components/advanced/cards/ProxyCard';
 import { EvasionFoolingCard } from '../components/advanced/cards/EvasionFoolingCard';
-import { PayloadsCard } from '../components/advanced/cards/PayloadsCard';
-import { TProxyCard } from '../components/advanced/cards/TProxyCard';
 
 export function AdvancedView() {
   const {
@@ -77,7 +74,7 @@ export function AdvancedView() {
   const [isReset, setIsReset] = useState(false);
   const [profileName, setProfileName] = useState(language === 'tr' ? 'Özel Profilim' : 'My Custom Preset');
 
-  const [snapshot, setSnapshot] = useState<AdvancedConfig>(advancedConfig);
+  const [snapshot, setSnapshot] = useState<AdvancedConfigCandidate>(advancedConfig);
   const [capabilities, setCapabilities] = useState<AdvancedCapabilities | null>(null);
   const [pendingDeletePreset, setPendingDeletePreset] = useState<Preset | null>(null);
   const [toast, setToast] = useState<{ message: string | null; type: 'error' | 'success' | 'warning' }>({
@@ -85,7 +82,7 @@ export function AdvancedView() {
     type: 'error',
   });
 
-  const activePreset = presets.find(p => p.id === activePresetId);
+  const activePreset = presets.find((p) => p.id === activePresetId);
 
   useEffect(() => {
     invoke<AdvancedCapabilities>('get_advanced_capabilities')
@@ -111,7 +108,7 @@ export function AdvancedView() {
 
   useEffect(() => {
     if (!activePresetId || !capabilities) return;
-    const preset = presets.find(p => p.id === activePresetId);
+    const preset = presets.find((p) => p.id === activePresetId);
     if (!preset?.args) return;
 
     const parseResult = parseAdvancedArguments(preset.args, capabilities);
@@ -120,26 +117,24 @@ export function AdvancedView() {
       appendLog(`[ADVANCED] Preset validation failed: ${validation.errors.map((issue) => issue.message).join('; ')}`, 'error');
       return;
     }
-    const parsed = {
-      ...verifiedAdvancedConfigToUi(validation.config),
-      invalidArgs: parseResult.diagnostics.map((diagnostic) => diagnostic.argument),
-    };
-    if (parsed.invalidArgs.length > 0) {
+    const candidate = verifiedAdvancedConfigToCandidate(validation.config);
+    const invalidArgs = parseResult.diagnostics.map((diagnostic) => diagnostic.argument);
+    if (invalidArgs.length > 0) {
       appendLog(
         language === 'tr'
-          ? `[ADVANCED] ${parsed.invalidArgs.length} geçersiz veya desteklenmeyen argüman güvenlik için uygulanmadı: ${parsed.invalidArgs.join(', ')}`
-          : `[ADVANCED] ${parsed.invalidArgs.length} invalid or unsupported argument(s) were not applied for safety: ${parsed.invalidArgs.join(', ')}`,
+          ? `[ADVANCED] ${invalidArgs.length} geçersiz veya desteklenmeyen argüman güvenlik için uygulanmadı: ${invalidArgs.join(', ')}`
+          : `[ADVANCED] ${invalidArgs.length} invalid or unsupported argument(s) were not applied for safety: ${invalidArgs.join(', ')}`,
         'warn',
       );
     }
-    setAdvancedConfig(parsed);
-    setSnapshot(parsed);
+    setAdvancedConfig(candidate);
+    setSnapshot(candidate);
     setIsDirty(false);
     setProfileName(preset.isCustom ? preset.label : 'My Custom Preset');
   }, [activePresetId, presets, setAdvancedConfig, appendLog, language, capabilities]);
 
-  const update = <K extends keyof AdvancedConfig>(key: K, value: AdvancedConfig[K]) => {
-    setAdvancedConfig({ [key]: value } as Partial<AdvancedConfig>);
+  const update = <K extends keyof AdvancedConfigCandidate>(key: K, value: AdvancedConfigCandidate[K]) => {
+    setAdvancedConfig({ [key]: value } as Partial<AdvancedConfigCandidate>);
     if (!isDirty) {
       setIsDirty(true);
       if (!activePreset?.isCustom) setProfileName('My Custom Preset');
@@ -149,7 +144,7 @@ export function AdvancedView() {
 
   const handleReset = () => {
     resetAdvancedConfig();
-    setSnapshot(DEFAULT_ADVANCED_CONFIG);
+    setSnapshot(DEFAULT_ADVANCED_CANDIDATE);
     setIsDirty(true);
     setIsReset(true);
     setProfileName('Default');
@@ -163,7 +158,7 @@ export function AdvancedView() {
 
   const validateCurrentConfig = (): VerifiedAdvancedConfig => {
     if (!capabilities) throw new Error('Advanced capabilities are not available');
-    const result = validateAdvancedCandidate(uiConfigToAdvancedCandidate(advancedConfig), capabilities);
+    const result = validateAdvancedCandidate(advancedConfig, capabilities);
     if (!result.valid) throw new Error(result.errors.map((issue) => issue.message).join('; '));
     return result.config;
   };
@@ -233,16 +228,16 @@ export function AdvancedView() {
     if (!profileName.trim()) return;
     const preset = buildPreset(profileName.trim());
     const jsonStr = JSON.stringify(preset, null, 2);
-    
+
     try {
       const filePath = await save({
         filters: [{
           name: 'Vane Preset',
-          extensions: ['vane']
+          extensions: ['vane'],
         }],
-        defaultPath: `${preset.id}.vane`
+        defaultPath: `${preset.id}.vane`,
       });
-      
+
       if (filePath) {
         let finalPath = filePath;
         if (!finalPath.toLowerCase().endsWith('.vane')) {
@@ -256,7 +251,6 @@ export function AdvancedView() {
       console.error('Export error:', e);
     }
   };
-
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -288,11 +282,11 @@ export function AdvancedView() {
 
         // Persist sanitized canonical args FIRST; mutate UI state only after backend succeeds.
         await invoke('save_custom_preset', { preset: prepared.preset });
-        setAdvancedConfig(prepared.uiConfig);
+        setAdvancedConfig(prepared.candidate);
         setProfileName(prepared.preset.label);
         upsertPreset(prepared.preset);
         setActivePreset(prepared.preset.id);
-        setSnapshot(prepared.uiConfig);
+        setSnapshot(prepared.candidate);
         setIsDirty(false);
         setToast({
           message: language === 'tr'
@@ -329,18 +323,20 @@ export function AdvancedView() {
         </div>
         <div className={styles.headerControls}>
           <div className={styles.leftActions}>
-            <button 
-              className={styles.actionBtn} 
-              onClick={() => fileInputRef.current?.click()} 
+            <button
+              type="button"
+              className={styles.actionBtn}
+              onClick={() => fileInputRef.current?.click()}
               title={language === 'tr' ? 'Profil İçe Aktar' : 'Import Profile'}
             >
               <HardDriveUpload size={16} />
               <span>{language === 'tr' ? 'İçe Aktar' : 'Import'}</span>
             </button>
-            
-            <button 
-              className={styles.actionBtn} 
-              onClick={handleExport} 
+
+            <button
+              type="button"
+              className={styles.actionBtn}
+              onClick={handleExport}
               disabled={!profileName.trim() || !capabilities}
               title={language === 'tr' ? 'Profili Dışa Aktar' : 'Export Profile'}
             >
@@ -349,27 +345,31 @@ export function AdvancedView() {
             </button>
           </div>
 
-          <input 
-            type="file" 
-            accept=".vane,.json" 
-            ref={fileInputRef} 
-
-            style={{ display: 'none' }} 
+          <input
+            type="file"
+            accept=".vane,.json"
+            ref={fileInputRef}
+            style={{ display: 'none' }}
             onChange={(e) => {
               handleFileChange(e);
               if (fileInputRef.current) fileInputRef.current.value = '';
-            }} 
+            }}
           />
 
           <div className={styles.rightActions}>
-            {isApplying && <RefreshCw size={18} className={styles.spin} color="#5c7cfa" />}
+            {isApplying && <RefreshCw size={18} className={styles.spin} color="var(--color-accent)" />}
             <PresetDropdown activePresetId={activePresetId} presets={presets} onSelect={handlePresetSelect} />
             {activePreset?.isCustom && activePreset.id !== 'default' && !isDirty && (
-              <button className={styles.actionBtn} onClick={handleDelete} title={language === 'tr' ? 'Bu profili sil' : 'Delete this profile'} style={{ color: '#ff6b6b', borderColor: 'rgba(255, 107, 107, 0.2)' }}>
+              <button
+                type="button"
+                className={`${styles.actionBtn} ${styles.danger}`}
+                onClick={handleDelete}
+                title={language === 'tr' ? 'Bu profili sil' : 'Delete this profile'}
+              >
                 <Trash2 size={16} />
               </button>
             )}
-            <button className={styles.actionBtn} onClick={handleReset} title={t.resetDefault}>
+            <button type="button" className={styles.actionBtn} onClick={handleReset} title={t.resetDefault}>
               <RotateCcw size={16} />
             </button>
           </div>
@@ -377,24 +377,22 @@ export function AdvancedView() {
       </div>
 
       <div className={styles.groups}>
-        <DpiDesyncCard config={c} update={update} />
-        <PacketTrafficCard config={c} update={update} />
-        <ProtocolPortsCard config={c} update={update} />
-        <EvasionFoolingCard config={c} update={update} />
-        <PayloadsCard config={c} update={update} />
-        <TProxyCard config={c} update={update} />
+        <DpiDesyncCard config={c} capabilities={capabilities} update={update} />
+        <PacketTrafficCard config={c} capabilities={capabilities} update={update} />
+        <ProtocolPortsCard config={c} capabilities={capabilities} update={update} />
+        <EvasionFoolingCard config={c} capabilities={capabilities} update={update} />
         <SafetyCard />
         <ProxyCard />
       </div>
 
-      <UnsavedBanner 
-        isDirty={isDirty} 
-        isReset={isReset} 
+      <UnsavedBanner
+        isDirty={isDirty}
+        isReset={isReset}
         isApplying={isApplying || !capabilities}
-        profileName={profileName} 
-        setProfileName={setProfileName} 
-        onCancel={handleCancel} 
-        onSave={handleSave} 
+        profileName={profileName}
+        setProfileName={setProfileName}
+        onCancel={handleCancel}
+        onSave={handleSave}
       />
 
       <ConfirmDialog

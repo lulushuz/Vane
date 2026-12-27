@@ -1,8 +1,47 @@
-import { describe, expect, it } from 'vitest';
+if (typeof window === 'undefined') {
+  (globalThis as any).window = globalThis;
+}
+if (!(globalThis as any).window.__TAURI_INTERNALS__) {
+  (globalThis as any).window.__TAURI_INTERNALS__ = {
+    invoke: () => Promise.resolve(null),
+    plugins: {},
+  };
+}
+
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+vi.mock('framer-motion', () => ({
+  motion: new Proxy(
+    {},
+    {
+      get: (_target, tag: string) =>
+        ({
+          children,
+          layout: _l,
+          transition: _t,
+          ...props
+        }: { children?: ReactNode; [k: string]: unknown }) =>
+          createElement(tag, props, children),
+    },
+  ),
+}));
+
 import { parseAdvancedArguments } from '../utils/argsParser';
 import { formatPortRanges, parsePortRanges, validateAdvancedConfig } from '../utils/advancedValidator';
 import { serializeVerifiedAdvancedConfig } from '../utils/advancedSerializer';
-import type { AdvancedCapabilities, AdvancedConfigCandidate } from '../types/advanced';
+import {
+  DEFAULT_ADVANCED_CANDIDATE,
+  type AdvancedCapabilities,
+  type AdvancedConfigCandidate,
+} from '../types/advanced';
+import { DpiDesyncCard } from '../components/advanced/cards/DpiDesyncCard';
+import { PacketTrafficCard } from '../components/advanced/cards/PacketTrafficCard';
+import { ProtocolPortsCard } from '../components/advanced/cards/ProtocolPortsCard';
+import { EvasionFoolingCard } from '../components/advanced/cards/EvasionFoolingCard';
 
 const mockCapabilities: AdvancedCapabilities = {
   platform: 'windows',
@@ -136,5 +175,82 @@ describe('P09 Typed Advanced Configuration Contract & BR-06 Resolution', () => {
       const output = serializeVerifiedAdvancedConfig(validated.config);
       expect(output).toEqual(tr1);
     }
+  });
+});
+
+describe('M6.1 — Capability-Driven Advanced UI & Legacy Contract Removal (ARCH-03)', () => {
+  it('removes legacy dual config files and phantom cards from the repository', () => {
+    const repoRoot = path.resolve(__dirname, '../..');
+    expect(fs.existsSync(path.join(repoRoot, 'src/utils/advancedUiContract.ts'))).toBe(false);
+    expect(fs.existsSync(path.join(repoRoot, 'src/components/advanced/cards/PayloadsCard.tsx'))).toBe(false);
+    expect(fs.existsSync(path.join(repoRoot, 'src/components/advanced/cards/TProxyCard.tsx'))).toBe(false);
+
+    const argsParserSrc = fs.readFileSync(path.join(repoRoot, 'src/utils/argsParser.ts'), 'utf8');
+    expect(argsParserSrc).not.toContain('parseArgsToConfig');
+    expect(argsParserSrc).not.toContain('serializeConfigToArgs');
+
+    const advancedTypesSrc = fs.readFileSync(path.join(repoRoot, 'src/types/advanced.ts'), 'utf8');
+    expect(advancedTypesSrc).not.toMatch(/export interface AdvancedConfig\s*\{/);
+  });
+
+  it('renders zero disabled phantom controls and hides unsupported options dynamically', () => {
+    const restrictedCaps: AdvancedCapabilities = {
+      ...mockCapabilities,
+      platform: 'linux',
+      traffic: {
+        tcpFiltering: { state: 'experimental', reason: 'Pending live acceptance' },
+        udpFiltering: { state: 'experimental', reason: 'Pending live acceptance' },
+        customTcpPorts: { state: 'experimental', reason: 'Pending live acceptance' },
+        customUdpPorts: { state: 'experimental', reason: 'Pending live acceptance' },
+      },
+      options: {
+        ...mockCapabilities.options,
+        splitPosition: { state: 'unsupported', reason: 'Disabled in test' },
+        repeats: { state: 'unsupported', reason: 'Disabled in test' },
+        fooling: { state: 'unsupported', reason: 'Disabled in test' },
+      },
+    };
+
+    const desyncHtml = renderToStaticMarkup(
+      createElement(DpiDesyncCard, {
+        config: DEFAULT_ADVANCED_CANDIDATE,
+        capabilities: restrictedCaps,
+        update: () => {},
+      }),
+    );
+    expect(desyncHtml).not.toContain('disabled=""');
+    expect(desyncHtml).not.toContain('--dpi-desync-split-pos');
+    expect(desyncHtml).not.toContain('HTTP Specific Strategy');
+
+    const packetHtml = renderToStaticMarkup(
+      createElement(PacketTrafficCard, {
+        config: DEFAULT_ADVANCED_CANDIDATE,
+        capabilities: restrictedCaps,
+        update: () => {},
+      }),
+    );
+    expect(packetHtml).not.toContain('disabled=""');
+    expect(packetHtml).not.toContain('--dpi-desync-repeats');
+    expect(packetHtml).not.toContain('--mss');
+
+    const portsHtml = renderToStaticMarkup(
+      createElement(ProtocolPortsCard, {
+        config: DEFAULT_ADVANCED_CANDIDATE,
+        capabilities: restrictedCaps,
+        update: () => {},
+      }),
+    );
+    expect(portsHtml).not.toContain('disabled=""');
+    expect(portsHtml).not.toContain('--bind-addr');
+    expect(portsHtml).toMatch(/Experimental|Deneysel/);
+
+    const foolingHtml = renderToStaticMarkup(
+      createElement(EvasionFoolingCard, {
+        config: DEFAULT_ADVANCED_CANDIDATE,
+        capabilities: restrictedCaps,
+        update: () => {},
+      }),
+    );
+    expect(foolingHtml).toBe('');
   });
 });

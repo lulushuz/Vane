@@ -1,4 +1,4 @@
-import type { AdvancedConfig } from '../types/advanced';
+import type { AdvancedConfigCandidate } from '../types/advanced';
 import type { EngineStatus, Preset } from '../types/engine';
 
 export interface LogLine {
@@ -75,7 +75,7 @@ export interface DnsSlice {
 
 export interface EngineSlice {
   activePresetId: string | null;
-  advancedConfig: AdvancedConfig;
+  advancedConfig: AdvancedConfigCandidate;
   advancedConfigSchemaVersion: number;
   status: EngineStatus;
   presets: Preset[];
@@ -84,7 +84,7 @@ export interface EngineSlice {
   setActivePreset: (presetId: string | null) => Promise<void>;
   setPresets: (presets: Preset[]) => void;
   upsertPreset: (preset: Preset) => void;
-  setAdvancedConfig: (config: Partial<AdvancedConfig>) => void;
+  setAdvancedConfig: (config: Partial<AdvancedConfigCandidate>) => void;
   resetAdvancedConfig: () => void;
   setAdvancedDirty: (dirty: boolean) => void;
   refreshPresets: () => Promise<void>;

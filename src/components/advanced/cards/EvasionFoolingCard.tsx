@@ -2,11 +2,12 @@ import { Ghost } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
 import { Toggle } from '../ui/Toggle';
 import { useEngineStore } from '../../../store/engineStore';
-import type { AdvancedConfig } from '../../../store/engineStore';
+import type { AdvancedCapabilities, AdvancedConfigCandidate } from '../../../types/advanced';
 
 interface Props {
-  config: AdvancedConfig;
-  update: <K extends keyof AdvancedConfig>(key: K, value: AdvancedConfig[K]) => void;
+  config: AdvancedConfigCandidate;
+  capabilities: AdvancedCapabilities | null;
+  update: <K extends keyof AdvancedConfigCandidate>(key: K, value: AdvancedConfigCandidate[K]) => void;
 }
 
 const FOOLING_FLAGS = [
@@ -35,18 +36,6 @@ const FOOLING_FLAGS = [
     descTr: 'ACK beklemeden veriyi doğrudan gönderir. (--dpi-desync-fooling=datanoack)',
   },
   {
-    value: 'hopbyhop',
-    label: 'HopByHop',
-    descEn: 'IPv6: Adds Hop-by-Hop options to bypass filtering. (--dpi-desync-fooling=hopbyhop)',
-    descTr: 'IPv6: Filtreyi aşmak için Hop-by-Hop seçeneklerini ekler. (--dpi-desync-fooling=hopbyhop)',
-  },
-  {
-    value: 'hopbyhop2',
-    label: 'HopByHop2',
-    descEn: 'IPv6: Uses the second Hop-by-Hop fooling variant. (--dpi-desync-fooling=hopbyhop2)',
-    descTr: 'IPv6: İkinci Hop-by-Hop yanıltma varyantını kullanır. (--dpi-desync-fooling=hopbyhop2)',
-  },
-  {
     value: 'ts',
     label: 'Timestamp',
     descEn: 'Applies TCP timestamp-based fooling. (--dpi-desync-fooling=ts)',
@@ -54,16 +43,20 @@ const FOOLING_FLAGS = [
   },
 ];
 
-export function EvasionFoolingCard({ config: c, update }: Props) {
+export function EvasionFoolingCard({ config: c, capabilities, update }: Props) {
   const language = useEngineStore((s) => s.language);
   const isTr = language === 'tr';
 
+  if (capabilities && capabilities.options.fooling.state === 'unsupported') {
+    return null;
+  }
+
   const handleToggleFlag = (flag: string) => {
-    const active = c.desyncFooling.includes(flag);
+    const active = c.fooling.includes(flag);
     const next = active
-      ? c.desyncFooling.filter((f: string) => f !== flag)
-      : [...c.desyncFooling, flag];
-    update('desyncFooling', next);
+      ? c.fooling.filter((f) => f !== flag)
+      : [...c.fooling, flag];
+    update('fooling', next);
   };
 
   return (
@@ -74,7 +67,7 @@ export function EvasionFoolingCard({ config: c, update }: Props) {
       </div>
       <div className={styles.settingsList}>
         {FOOLING_FLAGS.map((flag) => {
-          const isChecked = c.desyncFooling.includes(flag.value);
+          const isChecked = c.fooling.includes(flag.value);
           return (
             <div key={flag.value} className={styles.settingRow}>
               <div className={styles.settingInfo}>
