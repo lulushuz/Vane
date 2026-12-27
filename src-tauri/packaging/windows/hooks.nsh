@@ -2,11 +2,11 @@
 ; Uses only absolute $SYSDIR paths and removes strictly Vane-owned artifacts.
 
 !macro NSIS_HOOK_PREUNINSTALL
-  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM vane-dpi.exe'
-  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM winws.exe'
+  nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /T /IM vane-dpi.exe`
+  nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /T /IM winws.exe`
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /Delete /TN "Vane" /F'
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '\''Vane-DNS-*'\'' -or $_.DisplayName -eq '\''VaneDNSKillSwitch'\'' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue; Get-DnsClientServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses.Count -gt 0 -and -not ($_.ServerAddresses | Where-Object { $_ -ne '\''127.0.0.1'\'' -and $_ -ne '\''::1'\'' }) } | ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $_.InterfaceIndex -ResetServerAddresses -ErrorAction SilentlyContinue }"'
+  nsExec::ExecToLog `"$SYSDIR\schtasks.exe" /Delete /TN "Vane" /F`
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $$_.DisplayName -like 'Vane-DNS-*' -or $$_.DisplayName -eq 'VaneDNSKillSwitch' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue; Get-DnsClientServerAddress -ErrorAction SilentlyContinue | Where-Object { $$_.ServerAddresses.Count -gt 0 -and -not ($$_.ServerAddresses | Where-Object { $$_ -ne '127.0.0.1' -and $$_ -ne '::1' }) } | ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $$_.InterfaceIndex -ResetServerAddresses -ErrorAction SilentlyContinue }"`
 !macroend

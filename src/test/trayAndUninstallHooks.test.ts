@@ -114,17 +114,27 @@ describe('M6.3 — Tray-only low-RAM mode & platform uninstall hooks', () => {
     }
   });
 
-  it('audits Windows NSIS hooks.nsh for absolute $SYSDIR paths and Vane-only scoping', () => {
+  it('audits Windows NSIS hooks.nsh for absolute $SYSDIR paths, NSIS escaping, and Vane-only scoping', () => {
     const hooks = fs.readFileSync(path.join(TAURI_DIR, 'packaging/windows/hooks.nsh'), 'utf8');
+    const releasesYml = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/releases.yml'), 'utf8');
+
     expect(hooks).toContain('!macro NSIS_HOOK_PREUNINSTALL');
     expect(hooks).toContain('!macro NSIS_HOOK_POSTUNINSTALL');
     expect(hooks).toContain('$SYSDIR\\taskkill.exe');
     expect(hooks).toContain('$SYSDIR\\schtasks.exe');
     expect(hooks).toContain('$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe');
+    expect(hooks).toContain('nsExec::ExecToLog `');
+    expect(hooks).not.toContain("'\\''");
+    expect(hooks).not.toMatch(/(?<!\$)\$_/);
+    expect(hooks).toContain('$$_.DisplayName');
+    expect(hooks).toContain('$$_.ServerAddresses');
     expect(hooks).toContain('Vane-DNS-*');
     expect(hooks).toContain('VaneDNSKillSwitch');
     expect(hooks).toContain('127.0.0.1');
     expect(hooks).toContain('::1');
+
+    expect(releasesYml).toContain('sh -n src-tauri/packaging/linux/deb-postrm.sh');
+    expect(releasesYml).toContain('sh -n src-tauri/packaging/linux/rpm-postun.sh');
   });
 
   it('wires tray-only low-RAM lifecycle across lib.rs, tray.rs, and WidgetView.tsx', () => {

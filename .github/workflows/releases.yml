@@ -55,6 +55,8 @@ jobs:
         shell: bash
         run: |
           sh -n src-tauri/src/platform/linux/assets/vane-net-helper.sh
+          sh -n src-tauri/packaging/linux/deb-postrm.sh
+          sh -n src-tauri/packaging/linux/rpm-postun.sh
           bash -n scripts/acceptance/linux/run-all.sh
 
       - name: Frontend dependency audit
