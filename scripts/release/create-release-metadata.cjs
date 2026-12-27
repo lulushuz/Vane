@@ -3,7 +3,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const repoRoot = path.resolve(__dirname, '../..');
-const evidenceDir = path.join(repoRoot, 'artifacts', 'evidence');
+const defaultEvidenceDir = path.join(repoRoot, 'artifacts', 'evidence');
 const requiredGates = [
   'frontend-tests', 'frontend-build', 'npm-audit', 'rust-lib-tests',
   'rust-all-targets', 'rust-all-features', 'cargo-fmt', 'clippy',
@@ -12,38 +12,54 @@ const requiredGates = [
 ];
 
 function sourceCommit() {
-  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
+  return (
+    process.env.GITHUB_SHA ||
+    execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim()
+  );
 }
 
-function readGate(gate, commit, completedGates) {
+function readGate(gate, commit, evidenceDir = defaultEvidenceDir) {
   const file = path.join(evidenceDir, `${gate}.json`);
   if (!fs.existsSync(file)) {
-    return completedGates.has(gate)
-      ? { gate, status: 'passed', evidence: `github-actions:${gate}` }
-      : { gate, status: 'not-executed' };
+    return { gate, status: 'not-executed' };
   }
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (value.schemaVersion !== 1 || value.gate !== gate || typeof value.exitCode !== 'number'
-      || typeof value.command !== 'string' || typeof value.completedAt !== 'string') {
-      return completedGates.has(gate)
-        ? { gate, status: 'passed', evidence: `github-actions:${gate}` }
-        : { gate, status: 'invalid' };
+    if (
+      value.schemaVersion !== 1 ||
+      value.gate !== gate ||
+      typeof value.exitCode !== 'number' ||
+      typeof value.command !== 'string' ||
+      typeof value.completedAt !== 'string' ||
+      typeof value.commit !== 'string'
+    ) {
+      return { gate, status: 'invalid' };
     }
     if (value.commit !== commit) return { gate, status: 'stale' };
     if (value.exitCode !== 0 || value.status !== 'passed') return { gate, status: 'failed' };
-    return { gate, status: 'passed', evidence: path.relative(repoRoot, file).replaceAll('\\', '/'), ...(value.artifactSha256 ? { artifactSha256: value.artifactSha256 } : {}) };
+    return {
+      gate,
+      status: 'passed',
+      evidence: path.relative(repoRoot, file).replace(/\\/g, '/'),
+      ...(value.artifactSha256 ? { artifactSha256: value.artifactSha256 } : {}),
+    };
   } catch {
     return { gate, status: 'invalid' };
   }
 }
 
+function evaluateReleaseReadiness({ commit, evidenceDir = defaultEvidenceDir } = {}) {
+  const expectedCommit = commit || sourceCommit();
+  const gates = Object.fromEntries(
+    requiredGates.map((gate) => [gate, readGate(gate, expectedCommit, evidenceDir)]),
+  );
+  const unsignedReady = Object.values(gates).every((gate) => gate.status === 'passed');
+  return { gates, unsignedReady, commit: expectedCommit };
+}
+
 function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-  const commit = sourceCommit();
-  const completedGates = new Set((process.env.COMPLETED_GATES || '').split(',').filter(Boolean));
-  const gates = Object.fromEntries(requiredGates.map((gate) => [gate, readGate(gate, commit, completedGates)]));
-  const unsignedReady = Object.values(gates).every((gate) => gate.status === 'passed');
+  const { gates, unsignedReady, commit } = evaluateReleaseReadiness();
   const manifest = {
     schemaVersion: 2,
     version: pkg.version,
@@ -66,4 +82,13 @@ function main() {
   if (!unsignedReady) process.exitCode = 1;
 }
 
-main();
+module.exports = {
+  requiredGates,
+  sourceCommit,
+  readGate,
+  evaluateReleaseReadiness,
+};
+
+if (require.main === module) {
+  main();
+}
