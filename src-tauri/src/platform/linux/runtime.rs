@@ -10,6 +10,7 @@ pub struct LinuxFilterGuard {
     plan: LinuxFilterPlan,
     executor: Arc<dyn LinuxFirewallExecutor>,
     committed: bool,
+    drop_cleanup_skipped: bool,
 }
 
 fn compensate_metadata_failure(
@@ -50,12 +51,13 @@ impl LinuxFilterGuard {
         revision: u64,
         fingerprint: &str,
     ) -> Result<Self, LinuxPlatformError> {
-        let executor: Arc<dyn LinuxFirewallExecutor> =
-            Arc::new(SystemLinuxFirewallExecutor::default());
-        let capabilities = executor.probe()?;
+        let capabilities = crate::platform::linux::probe_linux_capabilities()?;
         if !capabilities.has_required_privileges {
             crate::platform::linux::capabilities::ensure_linux_capabilities(app)?;
         }
+        // Construct executor after helper bootstrap so first-run launches immediately use batched typed helper mode.
+        let executor: Arc<dyn LinuxFirewallExecutor> =
+            Arc::new(SystemLinuxFirewallExecutor::for_runtime());
         if !capabilities.nfqueue_available {
             return Err(LinuxPlatformError::MissingNfqueue);
         }
@@ -90,6 +92,7 @@ impl LinuxFilterGuard {
             plan,
             executor,
             committed: true,
+            drop_cleanup_skipped: false,
         })
     }
 
@@ -109,10 +112,18 @@ impl LinuxFilterGuard {
             || crate::platform::linux::clear_linux_filter_metadata(&self.app),
         )
     }
+
+    pub fn remove_for_shutdown(mut self) -> Result<(), LinuxPlatformError> {
+        self.drop_cleanup_skipped = true;
+        self.remove()
+    }
 }
 
 impl Drop for LinuxFilterGuard {
     fn drop(&mut self) {
+        if self.drop_cleanup_skipped {
+            return;
+        }
         if let Err(error) = self.remove() {
             tracing::error!(
                 "Linux filter guard cleanup failed; owned metadata was preserved: {error}"

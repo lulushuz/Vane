@@ -725,9 +725,8 @@ async fn spawn_and_run_prepared(
     ),
     EngineError,
 > {
-    let _winws_initial_path = EngineManager::resolve_binary_path(app)?;
     #[cfg(target_os = "windows")]
-    let winws_path = _winws_initial_path;
+    let winws_path = EngineManager::resolve_binary_path(app)?;
     #[cfg(target_os = "windows")]
     let working_dir = winws_path.parent().ok_or_else(|| {
         EngineError::BinaryNotFound(format!(
@@ -761,6 +760,10 @@ async fn spawn_and_run_prepared(
 
     #[cfg(target_os = "linux")]
     {
+        async fn drop_guard_blocking(guard: crate::platform::linux::LinuxFilterGuard) {
+            let _ = tokio::task::spawn_blocking(move || drop(guard)).await;
+        }
+
         let installation_id = crate::dns::get_or_create_installation_id(app);
         let instance_id = format!(
             "engine-{}-{}",
@@ -780,21 +783,66 @@ async fn spawn_and_run_prepared(
                 .as_deref(),
             crate::platform::linux::LinuxHostlistMode::from(prepared.verified.bypass.mode),
         );
-        let filter_guard = crate::platform::linux::LinuxFilterGuard::apply(
-            app,
-            intent,
-            &installation_id,
-            &instance_id,
-            _generation,
-            prepared.verified.revision.get(),
-            &prepared.verified.fingerprint.to_string(),
-        )
-        .map_err(|error| EngineError::AuthorizationFailed(error.to_string()))?;
+        let app_for_filter = app.clone();
+        let fingerprint = prepared.verified.fingerprint.to_string();
+        let revision = prepared.verified.revision.get();
+        let mut apply_task = tokio::task::spawn_blocking(move || {
+            crate::platform::linux::LinuxFilterGuard::apply(
+                &app_for_filter,
+                intent,
+                &installation_id,
+                &instance_id,
+                _generation,
+                revision,
+                &fingerprint,
+            )
+        });
+        let filter_guard = tokio::select! {
+            result = &mut apply_task => result
+                .map_err(|error| EngineError::IoError(format!("Linux filter apply task failed: {error}")))?
+                .map_err(|error| EngineError::AuthorizationFailed(error.to_string()))?,
+            _ = &mut cancel_rx => {
+                // Ensure any in-flight guard created after cancellation is cleaned up on a blocking thread.
+                tokio::spawn(async move {
+                    if let Ok(Ok(guard)) = apply_task.await {
+                        drop_guard_blocking(guard).await;
+                    }
+                });
+                return Err(EngineError::NotRunning);
+            }
+        };
+        if cancel_rx.try_recv().is_ok() {
+            drop_guard_blocking(filter_guard).await;
+            return Err(EngineError::NotRunning);
+        }
         if !filter_guard.verify_owned() {
+            drop_guard_blocking(filter_guard).await;
             return Err(EngineError::AuthorizationFailed(
                 "Linux filter ownership verification failed".into(),
             ));
         }
+
+        // Resolve and hash-verify the engine binary strictly AFTER helper bootstrap & nfqws staging
+        // so first-run and post-upgrade launches spawn the staged capability-bearing binary.
+        let app_for_resolve = app.clone();
+        let winws_path = match tokio::task::spawn_blocking(move || {
+            EngineManager::resolve_binary_path(&app_for_resolve)
+        })
+        .await
+        {
+            Ok(Ok(path)) => path,
+            Ok(Err(error)) => {
+                drop_guard_blocking(filter_guard).await;
+                return Err(error);
+            }
+            Err(error) => {
+                drop_guard_blocking(filter_guard).await;
+                return Err(EngineError::IoError(format!(
+                    "Linux binary resolution task failed: {error}"
+                )));
+            }
+        };
+
         let mut args: Vec<String> = prepared_args
             .iter()
             .filter(|arg| {
@@ -816,42 +864,65 @@ async fn spawn_and_run_prepared(
             args.push("--dpi-desync-fwmark=0x40000000".to_string());
         }
 
-        let winws_path = EngineManager::resolve_binary_path(app)?;
+        // Note: PR_SET_PDEATHSIG is intentionally not relied upon for staged nfqws because Linux
+        // clears pdeath_signal across AT_SECURE=1 file-capability execve transitions. Owned
+        // ProcessHandle termination and startup orphan recovery own cleanup instead.
         let mut command = tokio::process::Command::new(&winws_path);
         command
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .map_err(|error| EngineError::SpawnFailed(error.to_string()))?;
-        let pid = child
-            .id()
-            .ok_or_else(|| EngineError::SpawnFailed("Linux engine PID unavailable".into()))?;
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                drop_guard_blocking(filter_guard).await;
+                return Err(EngineError::SpawnFailed(error.to_string()));
+            }
+        };
+        let Some(pid) = child.id() else {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            drop_guard_blocking(filter_guard).await;
+            return Err(EngineError::SpawnFailed(
+                "Linux engine PID unavailable".into(),
+            ));
+        };
         tokio::select! {
             _ = tokio::time::sleep(crate::engine::lifecycle::ENGINE_STARTUP_GRACE_PERIOD) => {}
             _ = &mut cancel_rx => {
                 let _ = child.start_kill();
+                let _ = child.wait().await;
+                drop_guard_blocking(filter_guard).await;
                 return Err(EngineError::NotRunning);
             }
         }
-        if child
-            .try_wait()
-            .map_err(|error| EngineError::IoError(error.to_string()))?
-            .is_some()
-        {
-            return Err(EngineError::SpawnFailed(
-                "Linux engine exited before readiness".into(),
-            ));
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                drop_guard_blocking(filter_guard).await;
+                return Err(EngineError::SpawnFailed(
+                    "Linux engine exited before readiness".into(),
+                ));
+            }
+            Err(error) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                drop_guard_blocking(filter_guard).await;
+                return Err(EngineError::IoError(error.to_string()));
+            }
         }
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| EngineError::IoError("stdout pipe unavailable".into()))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| EngineError::IoError("stderr pipe unavailable".into()))?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            drop_guard_blocking(filter_guard).await;
+            return Err(EngineError::IoError("stdout pipe unavailable".into()));
+        };
+        let Some(stderr) = child.stderr.take() else {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            drop_guard_blocking(filter_guard).await;
+            return Err(EngineError::IoError("stderr pipe unavailable".into()));
+        };
         crate::engine::logger::spawn_log_reader(stdout, app.clone(), None);
         crate::engine::logger::spawn_log_reader(stderr, app.clone(), Some("ERROR: "));
         let handle = ProcessHandle::new(child, pid, None, Some(filter_guard));

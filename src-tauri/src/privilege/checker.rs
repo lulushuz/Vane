@@ -35,7 +35,7 @@ pub fn is_elevated() -> bool {
 
 #[cfg(not(target_os = "windows"))]
 pub fn is_elevated() -> bool {
-    if unsafe { libc::getuid() == 0 } {
+    if unsafe { libc::geteuid() == 0 } {
         return true;
     }
     #[cfg(target_os = "linux")]

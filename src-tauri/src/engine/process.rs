@@ -18,7 +18,7 @@ pub struct ProcessHandle {
     #[cfg(target_os = "linux")]
     _route_guard: Option<crate::network::router::NetworkRouteGuard>,
     #[cfg(target_os = "linux")]
-    _filter_guard: Option<crate::platform::linux::LinuxFilterGuard>,
+    filter_guard: Option<crate::platform::linux::LinuxFilterGuard>,
 }
 
 impl std::fmt::Debug for ProcessHandle {
@@ -45,8 +45,21 @@ impl ProcessHandle {
             #[cfg(target_os = "linux")]
             _route_guard: route_guard,
             #[cfg(target_os = "linux")]
-            _filter_guard: filter_guard,
+            filter_guard,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn cleanup_linux_filter_guard(&mut self) -> Result<(), EngineError> {
+        let Some(guard) = self.filter_guard.take() else {
+            return Ok(());
+        };
+        tokio::task::spawn_blocking(move || guard.remove_for_shutdown())
+            .await
+            .map_err(|error| {
+                EngineError::IoError(format!("Linux filter cleanup task failed: {error}"))
+            })?
+            .map_err(|error| EngineError::IoError(format!("Linux filter cleanup failed: {error}")))
     }
 
     /// Requests a clean process exit, waits to a deadline, then escalates to a
@@ -54,6 +67,9 @@ impl ProcessHandle {
     /// blocked by polling sleeps.
     pub async fn terminate(&mut self) -> Result<(), EngineError> {
         let Some(mut child) = self.child.take() else {
+            #[cfg(target_os = "linux")]
+            return self.cleanup_linux_filter_guard().await;
+            #[cfg(not(target_os = "linux"))]
             return Ok(());
         };
 
@@ -90,6 +106,9 @@ impl ProcessHandle {
         match tokio::time::timeout(graceful_timeout, child.wait()).await {
             Ok(Ok(status)) => {
                 tracing::info!(pid = self.pid, ?status, "Engine process exited cleanly.");
+                #[cfg(target_os = "linux")]
+                return self.cleanup_linux_filter_guard().await;
+                #[cfg(not(target_os = "linux"))]
                 return Ok(());
             }
             Ok(Err(error)) => {
@@ -111,7 +130,10 @@ impl ProcessHandle {
                     ?status,
                     "Engine process force-kill completed."
                 );
-                Ok(())
+                #[cfg(target_os = "linux")]
+                return self.cleanup_linux_filter_guard().await;
+                #[cfg(not(target_os = "linux"))]
+                return Ok(());
             }
             Ok(Err(error)) => Err(EngineError::IoError(format!(
                 "Engine process exit could not be observed after force-kill: {error}"

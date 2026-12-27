@@ -51,19 +51,20 @@ pub enum LinuxPlatformError {
     RecoveryFailed(String),
 }
 
+pub fn derive_ipv6_available(
+    nftables_available: bool,
+    ip6tables_available: bool,
+    ipv6_kernel_enabled: bool,
+) -> bool {
+    (nftables_available || ip6tables_available) && ipv6_kernel_enabled
+}
+
 pub fn probe_linux_capabilities() -> Result<LinuxPlatformCapabilities, LinuxPlatformError> {
     #[cfg(target_os = "linux")]
     {
         use std::process::Command;
 
-        let uid_output = Command::new("id").arg("-u").output();
-        let effective_uid = match uid_output {
-            Ok(out) => {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                s.parse::<u32>().unwrap_or(1000)
-            }
-            _ => 1000,
-        };
+        let effective_uid = unsafe { libc::geteuid() };
 
         let nftables_available = Command::new("nft")
             .arg("--version")
@@ -89,7 +90,18 @@ pub fn probe_linux_capabilities() -> Result<LinuxPlatformCapabilities, LinuxPlat
             || std::path::Path::new("/usr/sbin/ip6tables").exists()
             || std::path::Path::new("/sbin/ip6tables").exists();
 
+        let ipv6_kernel_enabled =
+            std::fs::read_to_string("/proc/sys/net/ipv6/conf/all/disable_ipv6")
+                .map(|content| content.trim() == "0")
+                .unwrap_or(false);
+        let ipv6_available =
+            derive_ipv6_available(nftables_available, ip6tables_available, ipv6_kernel_enabled);
+
+        let helper_ready = crate::platform::linux::helper::is_any_verified_net_helper_installed()
+            && is_staged_nfqws_verified_and_capable();
+
         let has_required_privileges = effective_uid == 0
+            || helper_ready
             || Command::new("iptables")
                 .args(["-t", "mangle", "-L"])
                 .output()
@@ -108,7 +120,7 @@ pub fn probe_linux_capabilities() -> Result<LinuxPlatformCapabilities, LinuxPlat
             ip6tables_available,
             nfqueue_available: true,
             comment_match_available: true,
-            ipv6_available: ip6tables_available,
+            ipv6_available,
             effective_uid,
             has_required_privileges,
         })
@@ -343,7 +355,7 @@ pub fn ensure_linux_capabilities(_app: &tauri::AppHandle) -> Result<(), LinuxPla
 
 #[cfg(test)]
 mod tests {
-    use super::parse_getcap_has_ep_without_inheritable;
+    use super::{derive_ipv6_available, parse_getcap_has_ep_without_inheritable};
 
     #[test]
     fn getcap_parser_accepts_ep_and_rejects_inheritable() {
@@ -362,5 +374,14 @@ mod tests {
         assert!(!parse_getcap_has_ep_without_inheritable(
             "/var/lib/vane/nfqws cap_net_admin=ep\n"
         ));
+    }
+
+    #[test]
+    fn ipv6_detection_supports_pure_nftables_and_respects_kernel_toggle() {
+        assert!(derive_ipv6_available(true, false, true));
+        assert!(!derive_ipv6_available(true, false, false));
+        assert!(derive_ipv6_available(false, true, true));
+        assert!(!derive_ipv6_available(false, true, false));
+        assert!(!derive_ipv6_available(false, false, true));
     }
 }
