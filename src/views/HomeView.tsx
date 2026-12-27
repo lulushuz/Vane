@@ -10,6 +10,14 @@ import { DEFAULT_HEALTH_CHECK_TARGET } from '../types/ipc';
 
 type UnlistenFn = () => void;
 
+export function canManageAutostartFor(os: string, isElevated: boolean): boolean {
+  return os !== '' && (os !== 'windows' || isElevated);
+}
+
+export function shouldShowAutostartAdminWarning(os: string, isElevated: boolean): boolean {
+  return os === 'windows' && !isElevated;
+}
+
 export function HomeView() {
   const {
     status,
@@ -50,7 +58,7 @@ export function HomeView() {
 
   // Güncelleme bildirim state'i
   const [updateInfo, setUpdateInfo] = useState<{ version: string; body: string | null } | null>(null);
-  const [sysInfo, setSysInfo] = useState({ device_model: 'Windows Desktop', os: 'windows' });
+  const [sysInfo, setSysInfo] = useState({ device_model: '', os: '' });
   const [showIp, setShowIp] = useState(false);
 
   // Auto-Start state
@@ -160,7 +168,8 @@ export function HomeView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const canManageAutostart = sysInfo.os !== 'windows' || isElevated;
+  const canManageAutostart = canManageAutostartFor(sysInfo.os, isElevated);
+  const showAdminWarning = shouldShowAutostartAdminWarning(sysInfo.os, isElevated);
 
   const handleAutostartToggle = async () => {
     if (!canManageAutostart || autostartLoading) return;
@@ -169,6 +178,7 @@ export function HomeView() {
     try {
       await invoke('set_autostart', { enabled: !autostartEnabled });
       setAutostartEnabled(!autostartEnabled);
+      invoke<boolean>('check_is_elevated').then(setIsElevated).catch(() => { });
     } catch (e) {
       setAutostartError(String(e));
     } finally {
@@ -311,7 +321,7 @@ export function HomeView() {
         </div>
         <div className={styles.infoRow}>
           <span>{language === 'tr' ? 'İşletim Sistemi:' : 'OS:'}</span>
-          <span style={{ textTransform: 'capitalize' }}>{sysInfo.os}</span>
+          <span style={{ textTransform: 'capitalize' }}>{sysInfo.os || '...'}</span>
         </div>
         <div className={styles.divider} />
       </motion.div>
@@ -327,7 +337,7 @@ export function HomeView() {
 
         <div className={styles.infoRow} style={{ justifyContent: 'space-between' }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-            {!canManageAutostart && <Shield size={12} style={{ color: '#f59e0b' }} />}
+            {showAdminWarning && <Shield size={12} style={{ color: '#f59e0b' }} />}
             {t.launchAtStartup}
           </span>
           <button
@@ -347,13 +357,13 @@ export function HomeView() {
               transition: 'all 0.15s',
               opacity: !canManageAutostart ? 0.5 : 1,
             }}
-            title={!canManageAutostart ? (language === 'tr' ? 'Yönetici yetkileri gerektirir' : 'Requires administrator privileges') : undefined}
+            title={showAdminWarning ? (language === 'tr' ? 'Yönetici yetkileri gerektirir' : 'Requires administrator privileges') : undefined}
           >
             {autostartLoading ? '...' : autostartEnabled ? (language === 'tr' ? 'Etkin' : 'Enabled') : (language === 'tr' ? 'Devre Dışı' : 'Disabled')}
           </button>
         </div>
 
-        {!canManageAutostart && (
+        {showAdminWarning && (
           <p style={{ fontSize: 10, color: '#f59e0b', margin: '4px 0 0', lineHeight: 1.4 }}>
             {t.requiresAdmin}
           </p>

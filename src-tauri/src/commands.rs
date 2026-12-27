@@ -501,7 +501,8 @@ pub fn check_is_elevated() -> bool {
 }
 
 #[tauri::command]
-pub fn set_autostart(enabled: bool, _app: AppHandle) -> Result<(), String> {
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub async fn set_autostart(enabled: bool, app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     if !is_elevated() {
         return Err(
@@ -509,16 +510,39 @@ pub fn set_autostart(enabled: bool, _app: AppHandle) -> Result<(), String> {
         );
     }
 
-    if enabled {
-        let exe_path = std::env::current_exe()
-            .map_err(|e| format!("Could not get application path: {}", e))?;
-        let exe_str = exe_path
-            .to_str()
-            .ok_or("Application path contains invalid unicode.")?;
+    #[cfg(target_os = "linux")]
+    {
+        tokio::task::spawn_blocking(move || {
+            if enabled {
+                crate::platform::linux::capabilities::ensure_linux_capabilities(&app).map_err(
+                    |e| format!("Failed to configure privileged network helper for autostart: {e}"),
+                )?;
+                let exe_str = crate::autostart::resolve_current_autostart_executable()?;
+                crate::autostart::enable_autostart(&exe_str)
+            } else {
+                crate::autostart::disable_autostart()
+            }
+        })
+        .await
+        .map_err(|e| format!("Autostart task failed: {e}"))?
+    }
 
-        crate::autostart::enable_autostart(exe_str)
-    } else {
-        crate::autostart::disable_autostart()
+    #[cfg(not(target_os = "linux"))]
+    {
+        tokio::task::spawn_blocking(move || {
+            if enabled {
+                let exe_path = std::env::current_exe()
+                    .map_err(|e| format!("Could not get application path: {}", e))?;
+                let exe_str = exe_path
+                    .to_str()
+                    .ok_or("Application path contains invalid unicode.")?;
+                crate::autostart::enable_autostart(exe_str)
+            } else {
+                crate::autostart::disable_autostart()
+            }
+        })
+        .await
+        .map_err(|e| format!("Autostart task failed: {e}"))?
     }
 }
 
