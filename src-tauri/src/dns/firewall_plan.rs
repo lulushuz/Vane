@@ -25,14 +25,7 @@ pub struct KillSwitchOwnership {
 }
 
 pub fn kill_switch_linux_table_name(ownership: &KillSwitchOwnership) -> String {
-    let inst: String = ownership
-        .installation_id
-        .bytes()
-        .filter(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-')
-        .take(6)
-        .map(char::from)
-        .collect();
-    let base = if inst.is_empty() { "v".into() } else { inst };
+    let base = crate::dns::kill_switch::installation_short_prefix(&ownership.installation_id, 6);
     let rev_part = format!("_r{}", ownership.revision.get());
     let max_base = 20usize.saturating_sub(rev_part.len()).max(1);
     let trimmed_base: String = base.chars().take(max_base).collect();
@@ -78,8 +71,8 @@ pub fn build_kill_switch_plan(
     platform: FirewallPlatform,
     enabled: bool,
 ) -> KillSwitchPlan {
-    let inst_prefix = &installation_id[..installation_id.len().min(8)];
-    let instance_prefix = &instance_id[..instance_id.len().min(8)];
+    let inst_prefix = crate::dns::kill_switch::installation_short_prefix(installation_id, 8);
+    let instance_prefix = crate::dns::kill_switch::safe_identifier_prefix(instance_id, 8);
     let rev_num = revision.get();
     let names = [
         format!("Vane-DNS-{inst_prefix}-{instance_prefix}-r{rev_num}-AllowUDP"),

@@ -85,12 +85,23 @@ async fn resolve_doh_inner(
         return Err(format!("DoH HTTP {}", response.status()));
     }
 
-    let bytes = response
-        .bytes()
+    let bytes = crate::dns::forwarder::read_bounded_dns_response(response, 65_535)
         .await
-        .map_err(|e| format!("DoH yanıt okunamadı: {}", e))?;
+        .map_err(|error| match error {
+            crate::dns::forwarder::BoundedResponseError::TooLarge => {
+                "DoH response exceeded the 65535-byte protocol limit.".to_string()
+            }
+            crate::dns::forwarder::BoundedResponseError::Body(msg) => {
+                format!("DoH response could not be read: {msg}")
+            }
+        })?;
 
-    let reply = Message::from_bytes(&bytes).map_err(|e| format!("DNS decode hatası: {}", e))?;
+    let reply = Message::from_bytes(&bytes).map_err(|e| format!("DNS decode error: {e}"))?;
+    if reply.metadata.message_type != MessageType::Response
+        || reply.metadata.id != message.metadata.id
+    {
+        return Err("DoH response failed message type or transaction ID verification.".into());
+    }
 
     let addresses: Vec<String> = reply
         .answers

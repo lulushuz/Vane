@@ -18,7 +18,7 @@ use tokio::net::{TcpListener, UdpSocket};
 use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::{DnsError, NetError};
-use hickory_resolver::proto::op::{Message, ResponseCode};
+use hickory_resolver::proto::op::{Message, MessageType, ResponseCode};
 use hickory_resolver::proto::rr::{rdata::A, Name, RData, Record, RecordType};
 use hickory_resolver::proto::serialize::binary::{BinDecodable, BinEncodable};
 use hickory_resolver::TokioResolver;
@@ -260,25 +260,49 @@ impl DoHEndpoint {
 // ─── ADBLOCK (HOSTS FILTERING) ───
 static ADBLOCK_LIST: RwLock<Option<HashSet<String>>> = RwLock::new(None);
 
+fn is_valid_adblock_hostname(domain: &str) -> bool {
+    if domain.is_empty() || domain.len() > 253 || !domain.contains('.') {
+        return false;
+    }
+    if matches!(
+        domain,
+        "localhost" | "localhost.localdomain" | "local" | "broadcasthost"
+    ) {
+        return false;
+    }
+    let mut labels = domain.split('.');
+    let mut last_label = "";
+    for label in &mut labels {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return false;
+        }
+        last_label = label;
+    }
+    // Reject bare numeric IP literals (e.g. 0.0.0.0) as hostnames; punycode TLDs contain ASCII letters.
+    last_label.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
 pub fn parse_hosts_file(content: &str) -> HashSet<String> {
     let mut set = HashSet::new();
-    for line in content.lines() {
-        let line = line.trim();
-        if line.starts_with('#') || line.is_empty() {
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
             continue;
         }
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 2 {
             let ip = parts[0];
-            if ip == "0.0.0.0" || ip == "127.0.0.1" {
+            if ip == "0.0.0.0" || ip == "127.0.0.1" || ip == "::" {
                 for domain in &parts[1..] {
-                    let domain = domain.to_lowercase();
-                    if domain != "localhost"
-                        && domain.len() <= 253
-                        && domain
-                            .split('.')
-                            .all(|label| !label.is_empty() && label.len() <= 63)
-                    {
+                    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+                    if is_valid_adblock_hostname(&domain) {
                         set.insert(domain);
                     }
                 }
@@ -405,6 +429,22 @@ pub async fn update_adblock_list(app_handle: AppHandle) {
     }
 }
 
+fn is_domain_blocked_in_set(set: &HashSet<String>, domain: &str) -> bool {
+    let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
+    if set.contains(&normalized) {
+        return true;
+    }
+    // Check parent subdomains without ever matching a bare TLD.
+    let parts: Vec<&str> = normalized.split('.').collect();
+    for i in 1..parts.len().saturating_sub(1) {
+        let parent = parts[i..].join(".");
+        if set.contains(&parent) {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_domain_blocked(domain: &str) -> bool {
     let guard = match ADBLOCK_LIST.read() {
         Ok(g) => g,
@@ -413,18 +453,73 @@ fn is_domain_blocked(domain: &str) -> bool {
     let Some(ref set) = *guard else {
         return false;
     };
-    if set.contains(domain) {
-        return true;
-    }
-    // Check wildcard subdomains
-    let parts: Vec<&str> = domain.split('.').collect();
-    for i in 1..parts.len() {
-        let parent = parts[i..].join(".");
-        if set.contains(&parent) {
-            return true;
+    is_domain_blocked_in_set(set, domain)
+}
+
+fn is_private_lan_dns_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private(),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return mapped.is_private();
+            }
+            let seg0 = v6.segments()[0];
+            // ULA fc00::/7 or link-local fe80::/10
+            (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
         }
     }
-    false
+}
+
+fn select_private_lan_fallback_dns(
+    adapters: &[crate::dns::NetworkAdapter],
+) -> Option<std::net::IpAddr> {
+    adapters.iter().find_map(|adapter| {
+        [
+            adapter.current_primary_dns.as_deref(),
+            adapter.current_secondary_dns.as_deref(),
+            adapter.current_primary_dns_v6.as_deref(),
+            adapter.current_secondary_dns_v6.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|raw| raw.parse::<std::net::IpAddr>().ok())
+        .find(|&ip| is_private_lan_dns_ip(ip))
+    })
+}
+
+fn should_cache_dns_response(message: &Message) -> bool {
+    matches!(
+        message.metadata.response_code,
+        ResponseCode::NoError | ResponseCode::NXDomain
+    )
+}
+
+#[derive(Debug)]
+pub(crate) enum BoundedResponseError {
+    TooLarge,
+    Body(String),
+}
+
+pub(crate) async fn read_bounded_dns_response(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<bytes::Bytes, BoundedResponseError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(BoundedResponseError::TooLarge);
+    }
+    let mut stream = response.bytes_stream();
+    let mut data = Vec::new();
+    while let Some(chunk_result) = stream.next().await {
+        let chunk = chunk_result.map_err(|error| BoundedResponseError::Body(error.to_string()))?;
+        if chunk.len() > max_bytes.saturating_sub(data.len()) {
+            return Err(BoundedResponseError::TooLarge);
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(bytes::Bytes::from(data))
 }
 
 // ─── DNS CACHE ───
@@ -788,16 +883,7 @@ pub async fn spawn_doh_forwarder(
     };
 
     let previous_dns = crate::dns::get_active_adapters();
-    let mut fallback_dns = previous_dns
-        .iter()
-        .cloned()
-        .into_iter()
-        .find_map(|a| a.current_primary_dns)
-        .unwrap_or_else(|| "1.1.1.1".to_string());
-
-    if fallback_dns == "127.0.0.1" || fallback_dns == "localhost" || fallback_dns.is_empty() {
-        fallback_dns = "1.1.1.1".to_string();
-    }
+    let fallback_dns = select_private_lan_fallback_dns(&previous_dns);
 
     // Initialize optional DNS tools only when the saved runtime enables them.
     let startup_settings = read_dns_settings(&app);
@@ -807,7 +893,7 @@ pub async fn spawn_doh_forwarder(
     init_dns_cache();
 
     tracing::info!(
-        "DNS Forwarder başlatıldı: {} (Fallback DNS: {})",
+        "DNS Forwarder started: {} (Private LAN Fallback DNS: {:?})",
         addr,
         fallback_dns
     );
@@ -820,7 +906,6 @@ pub async fn spawn_doh_forwarder(
     let task = tokio::spawn(async move {
         let tcp_app = app_clone.clone();
         let tcp_client = client.clone();
-        let tcp_fallback = fallback_dns.clone();
         let tcp_shutdown = Arc::clone(&shutdown_clone);
         #[cfg(target_os = "linux")]
         if let Some(BoundForwarderSockets {
@@ -830,11 +915,9 @@ pub async fn spawn_doh_forwarder(
         {
             let udp6_app = app_clone.clone();
             let udp6_client = client.clone();
-            let udp6_fallback = fallback_dns.clone();
             let udp6_shutdown = Arc::clone(&shutdown_clone);
             let tcp6_app = app_clone.clone();
             let tcp6_client = client.clone();
-            let tcp6_fallback = fallback_dns.clone();
             let tcp6_shutdown = Arc::clone(&shutdown_clone);
             tokio::join!(
                 run_forwarder_loop(app_clone, socket, client, fallback_dns, shutdown_clone),
@@ -842,17 +925,17 @@ pub async fn spawn_doh_forwarder(
                     tcp_app,
                     tcp_listener,
                     tcp_client,
-                    tcp_fallback,
+                    fallback_dns,
                     tcp_shutdown
                 ),
                 run_forwarder_loop(
                     udp6_app,
                     Arc::new(udp6),
                     udp6_client,
-                    udp6_fallback,
+                    fallback_dns,
                     udp6_shutdown
                 ),
-                run_tcp_forwarder_loop(tcp6_app, tcp6, tcp6_client, tcp6_fallback, tcp6_shutdown),
+                run_tcp_forwarder_loop(tcp6_app, tcp6, tcp6_client, fallback_dns, tcp6_shutdown),
             );
             return;
         }
@@ -862,7 +945,7 @@ pub async fn spawn_doh_forwarder(
                 tcp_app,
                 tcp_listener,
                 tcp_client,
-                tcp_fallback,
+                fallback_dns,
                 tcp_shutdown
             ),
         );
@@ -884,9 +967,10 @@ async fn run_tcp_forwarder_loop(
     app: AppHandle,
     listener: TcpListener,
     client: DohUpstreamClient,
-    fallback_dns: String,
+    fallback_dns: Option<std::net::IpAddr>,
     shutdown: Arc<AtomicBool>,
 ) {
+    const TCP_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
     let semaphore = Arc::new(tokio::sync::Semaphore::new(100));
     while !shutdown.load(Ordering::SeqCst) {
         let accepted =
@@ -905,16 +989,18 @@ async fn run_tcp_forwarder_loop(
         };
         let app = app.clone();
         let client = client.clone();
-        let fallback_dns = fallback_dns.clone();
         tokio::spawn(async move {
             let _permit = permit;
             loop {
-                let length = match stream.read_u16().await {
-                    Ok(length) if length > 0 => length as usize,
+                let length = match tokio::time::timeout(TCP_IO_TIMEOUT, stream.read_u16()).await {
+                    Ok(Ok(length)) if length > 0 => length as usize,
                     _ => break,
                 };
                 let mut query = vec![0u8; length];
-                if stream.read_exact(&mut query).await.is_err() {
+                if !matches!(
+                    tokio::time::timeout(TCP_IO_TIMEOUT, stream.read_exact(&mut query)).await,
+                    Ok(Ok(_))
+                ) {
                     break;
                 }
                 let parsed = match Message::from_bytes(&query) {
@@ -927,7 +1013,7 @@ async fn run_tcp_forwarder_loop(
                 let response = match proxy_dns_query(
                     app.clone(),
                     &client,
-                    &fallback_dns,
+                    fallback_dns,
                     bytes::Bytes::from(query),
                 )
                 .await
@@ -942,8 +1028,18 @@ async fn run_tcp_forwarder_loop(
                     }
                 };
                 if response.len() > u16::MAX as usize
-                    || stream.write_u16(response.len() as u16).await.is_err()
-                    || stream.write_all(&response).await.is_err()
+                    || !matches!(
+                        tokio::time::timeout(
+                            TCP_IO_TIMEOUT,
+                            stream.write_u16(response.len() as u16)
+                        )
+                        .await,
+                        Ok(Ok(()))
+                    )
+                    || !matches!(
+                        tokio::time::timeout(TCP_IO_TIMEOUT, stream.write_all(&response)).await,
+                        Ok(Ok(()))
+                    )
                 {
                     break;
                 }
@@ -1011,7 +1107,7 @@ async fn run_forwarder_loop(
     app: AppHandle,
     socket: Arc<UdpSocket>,
     client: DohUpstreamClient,
-    fallback_dns: String,
+    fallback_dns: Option<std::net::IpAddr>,
     shutdown: Arc<AtomicBool>,
 ) {
     let mut buf = vec![0u8; 65_535];
@@ -1042,7 +1138,6 @@ async fn run_forwarder_loop(
         let socket_clone = Arc::clone(&socket);
         let client_clone = client.clone();
         let semaphore_clone = Arc::clone(&semaphore);
-        let fallback_dns_clone = fallback_dns.clone();
         let app_clone = app.clone();
 
         let Ok(permit) = semaphore_clone.try_acquire_owned() else {
@@ -1065,7 +1160,7 @@ async fn run_forwarder_loop(
             let response = match proxy_dns_query(
                 app_clone,
                 &client_clone,
-                &fallback_dns_clone,
+                fallback_dns,
                 query_bytes,
             )
             .await
@@ -1086,22 +1181,43 @@ async fn run_forwarder_loop(
     }
 }
 
-async fn query_fallback_dns(fallback_dns: &str, query_bytes: &[u8]) -> Option<bytes::Bytes> {
-    let socket = UdpSocket::bind("0.0.0.0:0").await.ok()?;
-    let target = format!("{}:53", fallback_dns);
-    socket.send_to(query_bytes, &target).await.ok()?;
+async fn query_fallback_dns_addr(target: SocketAddr, query_bytes: &[u8]) -> Option<bytes::Bytes> {
+    let expected_tx_id = Message::from_bytes(query_bytes).ok()?.metadata.id;
+    let bind_addr = match target {
+        SocketAddr::V4(_) => "0.0.0.0:0",
+        SocketAddr::V6(_) => "[::]:0",
+    };
+    let socket = UdpSocket::bind(bind_addr).await.ok()?;
+    socket.connect(target).await.ok()?;
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    match tokio::time::timeout_at(deadline, socket.send(query_bytes)).await {
+        Ok(Ok(_)) => {}
+        _ => return None,
+    }
 
     let mut buf = vec![0u8; 65_535];
-    let recv_result = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        socket.recv_from(&mut buf),
-    )
-    .await;
-
-    match recv_result {
-        Ok(Ok((len, _))) => Some(bytes::Bytes::copy_from_slice(&buf[..len])),
-        _ => None,
+    loop {
+        let len = match tokio::time::timeout_at(deadline, socket.recv(&mut buf)).await {
+            Ok(Ok(len)) => len,
+            _ => return None,
+        };
+        let packet = &buf[..len];
+        if let Ok(reply) = Message::from_bytes(packet) {
+            if reply.metadata.message_type == MessageType::Response
+                && reply.metadata.id == expected_tx_id
+            {
+                return Some(bytes::Bytes::copy_from_slice(packet));
+            }
+        }
     }
+}
+
+async fn query_fallback_dns(
+    fallback_ip: std::net::IpAddr,
+    query_bytes: &[u8],
+) -> Option<bytes::Bytes> {
+    query_fallback_dns_addr(SocketAddr::new(fallback_ip, 53), query_bytes).await
 }
 
 fn build_blocked_response(
@@ -1143,7 +1259,7 @@ fn build_servfail_response(query: &Message) -> Result<bytes::Bytes, String> {
 async fn proxy_dns_query(
     app: AppHandle,
     client: &DohUpstreamClient,
-    fallback_dns: &str,
+    fallback_dns: Option<std::net::IpAddr>,
     query_bytes: bytes::Bytes,
 ) -> Result<bytes::Bytes, DnsForwardError> {
     let parsed = Message::from_bytes(&query_bytes)
@@ -1161,8 +1277,10 @@ async fn proxy_dns_query(
     });
 
     if is_local && !crate::engine::manager::kill_switch_enabled() {
-        if let Some(resp) = query_fallback_dns(fallback_dns, &query_bytes).await {
-            return Ok(resp);
+        if let Some(fallback_ip) = fallback_dns {
+            if let Some(resp) = query_fallback_dns(fallback_ip, &query_bytes).await {
+                return Ok(resp);
+            }
         }
     }
 
@@ -1274,47 +1392,47 @@ async fn proxy_dns_query(
             if !valid_content_type {
                 return Err(DnsForwardError::UpstreamContentType);
             }
-            if response
-                .content_length()
-                .is_some_and(|length| length > 65_535)
-            {
-                tracing::error!("DNS upstream response exceeded the 65535-byte protocol limit.");
-                return Err(DnsForwardError::UpstreamResponseTooLarge);
-            }
-            let bytes = response
-                .bytes()
+            let bytes = read_bounded_dns_response(response, 65_535)
                 .await
-                .map_err(|error| DnsForwardError::UpstreamBody(error.to_string()))?;
-            if bytes.len() > 65_535 {
-                tracing::error!("DNS upstream response exceeded the 65535-byte protocol limit.");
-                return Err(DnsForwardError::UpstreamResponseTooLarge);
-            }
+                .map_err(|error| match error {
+                    BoundedResponseError::TooLarge => {
+                        tracing::error!(
+                            "DNS upstream response exceeded the 65535-byte protocol limit."
+                        );
+                        DnsForwardError::UpstreamResponseTooLarge
+                    }
+                    BoundedResponseError::Body(message) => DnsForwardError::UpstreamBody(message),
+                })?;
             let upstream = Message::from_bytes(&bytes)
                 .map_err(|error| DnsForwardError::UpstreamMalformedDns(error.to_string()))?;
-            if upstream.metadata.id != parsed.metadata.id {
+            if upstream.metadata.message_type != MessageType::Response
+                || upstream.metadata.id != parsed.metadata.id
+            {
                 return Err(DnsForwardError::UpstreamMalformedDns(
-                    "transaction ID mismatch".into(),
+                    "invalid message type or transaction ID mismatch".into(),
                 ));
             }
             bytes.to_vec()
         };
 
-        // Cache response if active
+        // Cache only positive/NXDOMAIN responses; never cache SERVFAIL/REFUSED/transient errors.
         if settings.cache {
             if let Ok(resp_msg) = Message::from_bytes(&response_bytes) {
-                let ttl = resp_msg
-                    .answers
-                    .iter()
-                    .chain(resp_msg.authorities.iter())
-                    .map(|record: &Record| record.ttl)
-                    .min()
-                    .unwrap_or(30)
-                    .clamp(1, 86_400);
-                set_cached_dns(
-                    cache_key,
-                    bytes::Bytes::copy_from_slice(&response_bytes),
-                    ttl,
-                );
+                if should_cache_dns_response(&resp_msg) {
+                    let ttl = resp_msg
+                        .answers
+                        .iter()
+                        .chain(resp_msg.authorities.iter())
+                        .map(|record: &Record| record.ttl)
+                        .min()
+                        .unwrap_or(30)
+                        .clamp(1, 86_400);
+                    set_cached_dns(
+                        cache_key,
+                        bytes::Bytes::copy_from_slice(&response_bytes),
+                        ttl,
+                    );
+                }
             }
         }
 
@@ -1696,5 +1814,124 @@ mod bootstrap_and_error_response_tests {
         assert!(normalize_socks5_proxy("user:pass@127.0.0.1:1080").is_err());
         assert!(normalize_socks5_proxy("127.0.0.1:0").is_err());
         assert!(normalize_socks5_proxy("not a valid proxy").is_err());
+    }
+
+    #[test]
+    fn adblock_hosts_parser_strips_inline_comments_accepts_ipv6_and_guards_tlds() {
+        let hosts = "
+            # header comment
+            0.0.0.0 ads.example.com # inline comment
+            127.0.0.1 tracker.example.org
+            :: telemetry.example.net # ipv6 sinkhole
+            0.0.0.0 com # bare TLD must be ignored
+            0.0.0.0 localhost
+            0.0.0.0 bad_host.example.com
+            0.0.0.0 192.168.1.1
+        ";
+        let set = parse_hosts_file(hosts);
+        assert!(set.contains("ads.example.com"));
+        assert!(set.contains("tracker.example.org"));
+        assert!(set.contains("telemetry.example.net"));
+        assert!(!set.contains("com"));
+        assert!(!set.contains("localhost"));
+        assert!(!set.contains("bad_host.example.com"));
+        assert!(!set.contains("192.168.1.1"));
+
+        // Even if a bare TLD were injected directly into the set, parent walk must never match it.
+        let mut with_tld = set.clone();
+        with_tld.insert("com".into());
+        assert!(is_domain_blocked_in_set(&with_tld, "sub.ads.example.com"));
+        assert!(!is_domain_blocked_in_set(&with_tld, "safe.example.com"));
+    }
+
+    #[test]
+    fn private_lan_fallback_ip_validation_rejects_public_and_loopback() {
+        use std::net::IpAddr;
+        assert!(is_private_lan_dns_ip(
+            "192.168.1.1".parse::<IpAddr>().unwrap()
+        ));
+        assert!(is_private_lan_dns_ip("10.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(is_private_lan_dns_ip(
+            "172.16.0.1".parse::<IpAddr>().unwrap()
+        ));
+        assert!(is_private_lan_dns_ip("fd00::1".parse::<IpAddr>().unwrap()));
+        assert!(is_private_lan_dns_ip("fe80::1".parse::<IpAddr>().unwrap()));
+        assert!(is_private_lan_dns_ip(
+            "::ffff:192.168.1.1".parse::<IpAddr>().unwrap()
+        ));
+
+        assert!(!is_private_lan_dns_ip(
+            "127.0.0.1".parse::<IpAddr>().unwrap()
+        ));
+        assert!(!is_private_lan_dns_ip("::1".parse::<IpAddr>().unwrap()));
+        assert!(!is_private_lan_dns_ip("1.1.1.1".parse::<IpAddr>().unwrap()));
+        assert!(!is_private_lan_dns_ip("8.8.8.8".parse::<IpAddr>().unwrap()));
+        assert!(!is_private_lan_dns_ip(
+            "169.254.1.1".parse::<IpAddr>().unwrap()
+        ));
+        assert!(!is_private_lan_dns_ip(
+            "2606:4700:4700::1111".parse::<IpAddr>().unwrap()
+        ));
+
+        let public_only = vec![crate::dns::NetworkAdapter {
+            name: "eth0".into(),
+            current_primary_dns: Some("1.1.1.1".into()),
+            current_secondary_dns: Some("127.0.0.1".into()),
+            is_dhcp: false,
+            current_primary_dns_v6: Some("2606:4700:4700::1111".into()),
+            current_secondary_dns_v6: None,
+            is_dhcp_v6: false,
+            device: Some("eth0".into()),
+        }];
+        assert_eq!(select_private_lan_fallback_dns(&public_only), None);
+    }
+
+    #[tokio::test]
+    async fn fallback_dns_drops_wrong_txid_and_accepts_matching_response() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = server.local_addr().unwrap();
+        let query_msg = query();
+        let query_bytes = query_msg.to_bytes().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            let (len, peer) = server.recv_from(&mut buf).await.unwrap();
+            let req = Message::from_bytes(&buf[..len]).unwrap();
+            let mut wrong =
+                Message::response(req.metadata.id.wrapping_add(1), req.metadata.op_code);
+            wrong.metadata.response_code = ResponseCode::NoError;
+            server
+                .send_to(&wrong.to_bytes().unwrap(), peer)
+                .await
+                .unwrap();
+
+            let mut valid = Message::response(req.metadata.id, req.metadata.op_code);
+            valid.metadata.response_code = ResponseCode::NoError;
+            server
+                .send_to(&valid.to_bytes().unwrap(), peer)
+                .await
+                .unwrap();
+        });
+
+        let response = query_fallback_dns_addr(target, &query_bytes)
+            .await
+            .expect("expected matching DNS response");
+        server_task.await.unwrap();
+        let parsed = Message::from_bytes(&response).unwrap();
+        assert_eq!(parsed.metadata.message_type, MessageType::Response);
+        assert_eq!(parsed.metadata.id, query_msg.metadata.id);
+    }
+
+    #[test]
+    fn dns_cache_only_stores_noerror_and_nxdomain() {
+        let mut msg = Message::response(1, OpCode::Query);
+        msg.metadata.response_code = ResponseCode::NoError;
+        assert!(should_cache_dns_response(&msg));
+        msg.metadata.response_code = ResponseCode::NXDomain;
+        assert!(should_cache_dns_response(&msg));
+        msg.metadata.response_code = ResponseCode::ServFail;
+        assert!(!should_cache_dns_response(&msg));
+        msg.metadata.response_code = ResponseCode::Refused;
+        assert!(!should_cache_dns_response(&msg));
     }
 }

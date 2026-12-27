@@ -62,11 +62,8 @@ pub fn build_linux_filter_plan(
         LinuxFirewallBackend::Iptables
     };
 
-    let inst_pref = if ownership.installation_id.len() >= 8 {
-        &ownership.installation_id[..8]
-    } else {
-        &ownership.installation_id
-    };
+    let inst_pref =
+        crate::dns::kill_switch::installation_short_prefix(&ownership.installation_id, 8);
 
     let comment = format!(
         "Vane DPI inst={} rev={}",
