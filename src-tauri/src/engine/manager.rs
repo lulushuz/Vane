@@ -14,6 +14,8 @@ use crate::engine::job::JobObjectGuard;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+#[cfg(target_os = "windows")]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
 const AUTOMATIC_RESTART_ENABLED: bool = false;
 
 // Enum representing engine status.
@@ -333,10 +335,17 @@ impl EngineManager {
         let handle_res = spawn_and_run_prepared(&prepared, generation, &app_handle, rx).await;
 
         match handle_res {
-            Ok((mut handle, applied)) => {
+            Ok((mut handle, applied, mut cancel_rx)) => {
                 let pid = handle.pid();
                 self.set_status(EngineStatus::WaitingForReadiness { pid }, &dispatcher_clone);
-                tokio::time::sleep(crate::engine::lifecycle::ENGINE_STARTUP_GRACE_PERIOD).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(crate::engine::lifecycle::ENGINE_STARTUP_GRACE_PERIOD) => {}
+                    _ = &mut cancel_rx => {
+                        let _ = handle.terminate().await;
+                        tracing::info!(generation, pid, "Engine start cancelled during startup grace period.");
+                        return Err(EngineError::NotRunning);
+                    }
+                }
                 let config_matches = applied.verified.revision == prepared.verified.revision
                     && applied.verified.fingerprint == prepared.verified.fingerprint;
                 if !is_process_alive(pid) || !config_matches {
@@ -354,8 +363,15 @@ impl EngineManager {
                     );
                     return Err(error);
                 }
-                if !set_state_running_if_starting(&state_clone, generation, handle) {
-                    tracing::info!(generation, pid, "Stale engine start result was discarded.");
+                if let Err(mut stale_handle) =
+                    set_state_running_if_starting(&state_clone, generation, handle)
+                {
+                    let _ = stale_handle.terminate().await;
+                    tracing::info!(
+                        generation,
+                        pid,
+                        "Stale engine start result was terminated and discarded."
+                    );
                     return Err(EngineError::NotRunning);
                 }
 
@@ -758,6 +774,7 @@ async fn spawn_and_run_prepared(
     (
         ProcessHandle,
         crate::engine::runtime_config::AppliedRuntimeConfig,
+        tokio::sync::oneshot::Receiver<()>,
     ),
     EngineError,
 > {
@@ -966,7 +983,7 @@ async fn spawn_and_run_prepared(
             prepared.verified.clone(),
             pid,
         );
-        Ok((handle, applied))
+        Ok((handle, applied, cancel_rx))
     }
 
     #[cfg(target_os = "windows")]
@@ -979,7 +996,7 @@ async fn spawn_and_run_prepared(
             .stderr(Stdio::piped());
 
         use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
 
         let mut child = tokio::process::Command::from(command)
             .spawn()
@@ -1008,14 +1025,16 @@ async fn spawn_and_run_prepared(
             }
         };
 
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| EngineError::IoError("stdout pipe oluşturulamadı".into()))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| EngineError::IoError("stderr pipe oluşturulamadı".into()))?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(EngineError::IoError("stdout pipe unavailable".into()));
+        };
+        let Some(stderr) = child.stderr.take() else {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(EngineError::IoError("stderr pipe unavailable".into()));
+        };
 
         crate::engine::logger::spawn_log_reader(stdout, app.clone(), None);
         crate::engine::logger::spawn_log_reader(stderr, app.clone(), Some("HATA: "));
@@ -1025,7 +1044,7 @@ async fn spawn_and_run_prepared(
             prepared.verified.clone(),
             pid,
         );
-        Ok((handle, applied))
+        Ok((handle, applied, _cancel_rx))
     }
 }
 
@@ -1128,13 +1147,16 @@ fn watch_process(
                     };
 
                     match spawn_res {
-                        Ok((new_handle, _applied)) => {
+                        Ok((new_handle, _applied, _cancel_rx)) => {
                             let new_pid = new_handle.pid();
-                            if !set_state_running_if_starting(&state, generation, new_handle) {
+                            if let Err(mut stale_handle) =
+                                set_state_running_if_starting(&state, generation, new_handle)
+                            {
+                                let _ = stale_handle.terminate().await;
                                 tracing::info!(
                                     generation,
                                     new_pid,
-                                    "Stale automatic restart result was discarded."
+                                    "Stale automatic restart result was terminated and discarded."
                                 );
                                 break 'monitor;
                             }
@@ -1206,18 +1228,18 @@ fn set_state_running_if_starting(
     state: &Mutex<EngineState>,
     generation: u64,
     handle: ProcessHandle,
-) -> bool {
+) -> Result<(), Box<ProcessHandle>> {
     let Ok(mut state) = state.lock() else {
-        return false;
+        return Err(Box::new(handle));
     };
     if !matches!(&*state, EngineState::Starting { generation: active, .. } if *active == generation)
     {
-        return false;
+        return Err(Box::new(handle));
     }
     *state = EngineState::Running {
         handle: Box::new(handle),
     };
-    true
+    Ok(())
 }
 
 fn is_state_starting_generation(state: &Mutex<EngineState>, generation: u64) -> bool {
@@ -1311,11 +1333,28 @@ fn is_process_alive(pid: u32) -> bool {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn is_linux_proc_stat_zombie(stat: &str) -> bool {
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    matches!(rest.trim_start().chars().next(), Some('Z' | 'X'))
+}
+
 #[cfg(not(target_os = "windows"))]
 fn is_process_alive(pid: u32) -> bool {
     if let Ok(safe_pid) = libc::pid_t::try_from(pid) {
         if safe_pid > 0 {
-            return unsafe { libc::kill(safe_pid, 0) == 0 };
+            if unsafe { libc::kill(safe_pid, 0) != 0 } {
+                return false;
+            }
+            #[cfg(target_os = "linux")]
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{safe_pid}/stat")) {
+                if is_linux_proc_stat_zombie(&stat) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
     false
@@ -1391,5 +1430,15 @@ mod lifecycle_tests {
 
         assert!(!replace_start_cancel_if_starting(&state, 4, stale_cancel));
         assert!(is_state_starting_generation(&state, 5));
+    }
+
+    #[test]
+    fn linux_proc_stat_zombie_parser_handles_states_and_nested_parens() {
+        assert!(!is_linux_proc_stat_zombie("1234 (nfqws) S 1 1234 1234 0"));
+        assert!(is_linux_proc_stat_zombie("1234 (nfqws) Z 1 1234 1234 0"));
+        assert!(is_linux_proc_stat_zombie("1234 (nfqws) X 1 1234 1234 0"));
+        assert!(is_linux_proc_stat_zombie(
+            "1234 (my (proc)) Z 1 1234 1234 0"
+        ));
     }
 }
