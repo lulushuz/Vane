@@ -9,7 +9,9 @@ if (!(globalThis as any).window.__TAURI_INTERNALS__) {
 }
 
 import { vi } from 'vitest';
-import { useEngineStore } from '../store/engineStore';
+import { ipcSyncCoordinator } from '../services/ipcSyncCoordinator';
+import { applyExternalStoreSync } from '../store/engineStore';
+import { resetStorageAdapterCache } from '../store/storageAdapter';
 import { DEFAULT_ADVANCED_CONFIG } from '../types/advanced';
 import { DEFAULT_HEALTH_CHECK_TARGET } from '../types/ipc';
 
@@ -132,7 +134,9 @@ class MockIpcController {
 export const mockIpc = new MockIpcController();
 
 export function resetStoreToDefaults() {
-  useEngineStore.setState({
+  ipcSyncCoordinator.reset();
+  resetStorageAdapterCache();
+  applyExternalStoreSync({
     activePresetId: 'default',
     selectedDnsId: '',
     dnsCustomPrimary: '',
@@ -161,6 +165,7 @@ export function resetStoreToDefaults() {
     hasHydrated: true,
     persistenceError: null,
   });
+  resetStorageAdapterCache();
 }
 
 vi.mock('@tauri-apps/api/core', () => ({

@@ -7,7 +7,7 @@ import styles from './FeedbackView.module.css';
 const openUrl = (url: string) => invoke('open_url', { url });
 
 export function FeedbackView() {
-  const { language } = useEngineStore();
+  const language = useEngineStore((s) => s.language);
 
   return (
     <motion.div

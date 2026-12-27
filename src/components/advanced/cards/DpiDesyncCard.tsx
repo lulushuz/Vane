@@ -11,7 +11,7 @@ interface Props {
 }
 
 export function DpiDesyncCard({ config: c, update }: Props) {
-  const { language } = useEngineStore();
+  const language = useEngineStore((s) => s.language);
 
   const isTr = language === 'tr';
   const noneLabel = isTr ? 'Yok' : 'None';

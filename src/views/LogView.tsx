@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { LogViewer } from '../components/LogViewer/LogViewer';
+import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
@@ -9,7 +10,13 @@ import { motion } from 'framer-motion';
 import styles from './LogView.module.css';
 
 export function LogView() {
-  const { logs, clearLogs, language } = useEngineStore();
+  const { logs, clearLogs, language } = useEngineStore(
+    useShallow((s) => ({
+      logs: s.logs,
+      clearLogs: s.clearLogs,
+      language: s.language,
+    })),
+  );
   const t = translations[language];
 
   // DNS Activity Graph State

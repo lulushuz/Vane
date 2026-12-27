@@ -1,5 +1,6 @@
 import { motion } from 'framer-motion';
 import { useState, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useEngineStore } from '../store/engineStore';
@@ -30,7 +31,20 @@ export function HomeView() {
     setHealthCheckTargets,
     language,
     setLanguage,
-  } = useEngineStore();
+  } = useEngineStore(
+    useShallow((s) => ({
+      status: s.status,
+      refreshPresets: s.refreshPresets,
+      presets: s.presets,
+      activePresetId: s.activePresetId,
+      dnsProviders: s.dnsProviders,
+      selectedDnsId: s.selectedDnsId,
+      healthCheckTargets: s.healthCheckTargets,
+      setHealthCheckTargets: s.setHealthCheckTargets,
+      language: s.language,
+      setLanguage: s.setLanguage,
+    })),
+  );
 
   const isRunning = status.variant === 'ready';
   const t = translations[language];

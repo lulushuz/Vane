@@ -11,7 +11,7 @@ interface Props {
 }
 
 export function PacketTrafficCard({ config: c, update }: Props) {
-  const { language } = useEngineStore();
+  const language = useEngineStore((s) => s.language);
   const isTr = language === 'tr';
 
   return (

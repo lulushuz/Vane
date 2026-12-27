@@ -23,7 +23,7 @@ export function UnsavedBanner({
   onCancel,
   onSave,
 }: UnsavedBannerProps) {
-  const { language } = useEngineStore();
+  const language = useEngineStore((s) => s.language);
   const t = translations[language];
 
   return (

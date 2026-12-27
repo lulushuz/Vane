@@ -10,7 +10,7 @@ interface Props {
 }
 
 export function TProxyCard(_props: Props) {
-  const { language } = useEngineStore();
+  const language = useEngineStore((s) => s.language);
   const isTr = language === 'tr';
 
   return (
