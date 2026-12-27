@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "binaries/nfqws-x86_64-unknown-linux-gnu": "binaries/nfqws-x86_64-unknown-linux-gnu"
+    }
+  }
+}

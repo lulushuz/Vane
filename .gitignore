@@ -36,6 +36,13 @@ artifacts/packages/
 artifacts/release-candidate/
 artifacts/acceptance/
 artifacts/temp/
+artifacts/evidence/
+artifacts/baseline/
+artifacts/remediation/
+artifacts/test-inventory/
+artifacts/release-readiness.json
+artifacts/SHA256SUMS
+artifacts/sbom-*.spdx.json
 
 # Editor & OS Metadata
 .vscode/*

@@ -3,6 +3,7 @@ name = "vane-dpi"
 version = "0.2.0"
 description = "Vane — Minimal DPI Bypass Application"
 authors = ["Archey Inc"]
+license = "GPL-3.0-only"
 edition = "2021"
 
 [lib]
@@ -13,7 +14,7 @@ crate-type = ["lib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "test"] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
 tauri-plugin-opener = "2"
 tauri-plugin-log = "2"
@@ -28,7 +29,6 @@ futures = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 hickory-resolver = { version = "0.26.1", default-features = false, features = ["tokio", "tls-ring", "webpki-roots"] }
-windows = { version = "0.58", features = ["Win32_UI_WindowsAndMessaging"] }
 minisign-verify = "0.2.5"
 tauri-plugin-dialog = "2.7.0"
 bytes = "1.11.1"
@@ -65,3 +65,4 @@ libc = "0.2"
 
 [dev-dependencies]
 proptest = "1.6"
+tauri = { version = "2", features = ["tray-icon", "test"] }
