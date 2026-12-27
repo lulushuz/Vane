@@ -60,7 +60,7 @@ pub fn create_diagnostics_bundle(
         secret_scanner_passed: false,
     };
 
-    while serde_json::to_vec(&bundle)
+    while serde_json::to_vec_pretty(&bundle)
         .map(|bytes| bytes.len() > MAX_BUNDLE_SIZE_BYTES)
         .unwrap_or(true)
         && !bundle.events.is_empty()
@@ -96,40 +96,85 @@ pub fn export_bundle_to_file(bundle: &DiagnosticsBundle, target_path: &Path) -> 
         return Err("Serialized diagnostics bundle exceeds the 5 MiB limit".into());
     }
 
+    static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let file_name = target_path
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("bundle.vane-diag.json");
-    let nonce: u64 = std::time::SystemTime::now()
+    let nonce: u128 = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
+        .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let temp_path =
-        target_path.with_file_name(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
+    let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp_path = target_path.with_file_name(format!(
+        ".{file_name}.tmp-{}-{nonce}-{seq}",
+        std::process::id()
+    ));
     {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
             .open(&temp_path)
             .map_err(|e| format!("Failed to create temporary bundle file: {e}"))?;
-        file.write_all(&json_bytes)
-            .map_err(|e| format!("Failed to write bundle file: {e}"))?;
-        file.sync_all()
-            .map_err(|e| format!("Failed to sync bundle file: {e}"))?;
+        if let Err(error) = file.write_all(&json_bytes).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(format!("Failed to write bundle file: {error}"));
+        }
     }
 
-    let rename_res = std::fs::rename(&temp_path, target_path);
-    if rename_res.is_err() {
+    // Atomic commit without overwriting an existing file.
+    #[cfg(unix)]
+    let commit_res = {
+        let link_res = std::fs::hard_link(&temp_path, target_path);
         let _ = std::fs::remove_file(&temp_path);
-    }
-    rename_res.map_err(|e| format!("Failed to rename temporary bundle file: {e}"))?;
+        link_res.map_err(|e| format!("Failed to commit diagnostics bundle without overwrite: {e}"))
+    };
+    #[cfg(target_os = "windows")]
+    let commit_res = {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+        let source: Vec<u16> = temp_path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dest: Vec<u16> = target_path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let res = unsafe {
+            MoveFileExW(
+                PCWSTR(source.as_ptr()),
+                PCWSTR(dest.as_ptr()),
+                MOVEFILE_WRITE_THROUGH,
+            )
+            .map_err(|e| format!("Failed to commit diagnostics bundle without overwrite: {e}"))
+        };
+        if res.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+        }
+        res
+    };
+    #[cfg(not(any(unix, target_os = "windows")))]
+    let commit_res = {
+        let res = std::fs::rename(&temp_path, target_path)
+            .map_err(|e| format!("Failed to rename temporary bundle file: {e}"));
+        if res.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+        }
+        res
+    };
+    commit_res?;
 
     Ok(())
 }
 
 fn final_privacy_scan(bundle: &DiagnosticsBundle) -> Result<(), String> {
-    let bytes = serde_json::to_vec(bundle)
+    let bytes = serde_json::to_vec_pretty(bundle)
         .map_err(|error| format!("Failed to serialize diagnostics bundle for scanning: {error}"))?;
     if bytes.len() > MAX_BUNDLE_SIZE_BYTES {
         return Err("Serialized diagnostics bundle exceeds the 5 MiB limit".into());
@@ -164,8 +209,9 @@ fn final_privacy_scan(bundle: &DiagnosticsBundle) -> Result<(), String> {
     static IPV4: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").expect("valid IPv4 scanner")
     });
-    static IPV6: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b[0-9a-f]{0,4}:[0-9a-f:]{2,}\b").expect("valid IPv6 scanner")
+    static IPV6_CANDIDATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\[?[0-9a-f:]*:[0-9a-f:]*(?:%[a-z0-9_.-]+)?\]?")
+            .expect("valid IPv6 candidate scanner")
     });
     static DOMAIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
@@ -173,8 +219,70 @@ fn final_privacy_scan(bundle: &DiagnosticsBundle) -> Result<(), String> {
         )
         .expect("valid domain scanner")
     });
-    if IPV4.is_match(&text) || IPV6.is_match(&text) || DOMAIN.is_match(&text) {
+    let has_ipv6 = IPV6_CANDIDATE
+        .find_iter(&text)
+        .any(|m| crate::diagnostics::redaction::is_valid_ipv6_token(m.as_str()));
+    if IPV4.is_match(&text) || has_ipv6 || DOMAIN.is_match(&text) {
         return Err("Diagnostics privacy scan rejected network identifier".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::{
+        DiagnosticComponent, DiagnosticEventCode, DiagnosticSeverity, HealthState,
+        SafeDiagnosticValue, SubsystemHealth, SystemHealthSnapshot,
+    };
+
+    fn sample_snapshot() -> SystemHealthSnapshot {
+        SystemHealthSnapshot {
+            overall: HealthState::Healthy,
+            subsystems: vec![SubsystemHealth {
+                name: "storage".into(),
+                state: HealthState::Healthy,
+                message: "ok".into(),
+                last_checked_ms: 1,
+            }],
+            timestamp_ms: 1,
+        }
+    }
+
+    #[test]
+    fn redactor_and_privacy_scan_allow_redacted_secrets_and_timestamps_but_reject_ipv6() {
+        let evt = DiagnosticEvent::new(
+            DiagnosticComponent::System,
+            DiagnosticEventCode::HealthCheckLocal,
+            DiagnosticSeverity::Info,
+        )
+        .with_field(
+            "detail",
+            SafeDiagnosticValue::Text("at 12:34:56 login password=secret123 failed".into()),
+        );
+        let bundle = create_diagnostics_bundle(sample_snapshot(), vec![evt], 0);
+        assert!(bundle.secret_scanner_passed);
+        assert!(final_privacy_scan(&bundle).is_ok());
+
+        for ipv6 in [
+            "2001:db8::1",
+            "fe80::1",
+            "::1",
+            "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+        ] {
+            let mut raw = bundle.clone();
+            raw.events.push(
+                DiagnosticEvent::new(
+                    DiagnosticComponent::System,
+                    DiagnosticEventCode::HealthCheckLocal,
+                    DiagnosticSeverity::Info,
+                )
+                .with_field("raw_ip", SafeDiagnosticValue::Text(ipv6.into())),
+            );
+            assert!(
+                final_privacy_scan(&raw).is_err(),
+                "privacy scan failed to reject IPv6 {ipv6}"
+            );
+        }
+    }
 }

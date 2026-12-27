@@ -73,15 +73,36 @@ impl TrafficProbeRunner {
             return Err("Traffic probe already running".to_string());
         }
 
+        struct RunningGuard<'a>(tokio::sync::MutexGuard<'a, bool>);
+        impl Drop for RunningGuard<'_> {
+            fn drop(&mut self) {
+                *self.0 = false;
+            }
+        }
+
         *running_guard = true;
+        let _active = RunningGuard(running_guard);
         self.cancel_flag.store(false, Ordering::SeqCst);
 
         let registry = crate::optimizer::targets::default_measurement_targets();
-        let requested = if targets.is_empty() {
+        let raw_requested = if targets.is_empty() {
             vec!["youtube".into(), "discord".into(), "x".into()]
         } else {
             targets.to_vec()
         };
+        let mut requested = Vec::new();
+        for target_id in raw_requested {
+            if !requested.contains(&target_id) {
+                requested.push(target_id);
+            }
+        }
+        const MAX_PROBE_TARGETS: usize = 16;
+        if requested.len() > MAX_PROBE_TARGETS {
+            return Err(format!(
+                "Too many traffic probe targets ({} > max {MAX_PROBE_TARGETS})",
+                requested.len()
+            ));
+        }
         let mut resolved_targets = Vec::new();
         for target_id in requested {
             let target = registry
@@ -93,7 +114,7 @@ impl TrafficProbeRunner {
 
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(3000))
-            .redirect(reqwest::redirect::Policy::limited(3))
+            .redirect(reqwest::redirect::Policy::none())
             .danger_accept_invalid_certs(false) // Strict TLS verification enforced
             .build()
             .map_err(|e| format!("Failed to create reqwest client: {e}"))?;
@@ -103,7 +124,6 @@ impl TrafficProbeRunner {
 
         for (target_id, host) in resolved_targets {
             if self.cancel_flag.load(Ordering::SeqCst) {
-                *running_guard = false;
                 return Err("Traffic probe cancelled by user".to_string());
             }
 
@@ -140,8 +160,6 @@ impl TrafficProbeRunner {
             }
         }
 
-        *running_guard = false;
-
         let total = results.len();
         let succeeded = results.iter().filter(|r| r.success).count();
         let success_ratio = if total > 0 {
@@ -169,5 +187,21 @@ impl TrafficProbeRunner {
             assessment: DpiBypassAssessment::Inconclusive, // STRICT RULE: Never report confirmed DPI bypass
             timestamp_ms: now_ms,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn run_probes_resets_running_flag_on_error_and_caps_targets() {
+        let runner = TrafficProbeRunner::new();
+        assert!(runner.run_probes(&["unknown-target".into()]).await.is_err());
+        assert!(!runner.is_running());
+
+        let too_many: Vec<String> = (0..17).map(|i| format!("t{i}")).collect();
+        assert!(runner.run_probes(&too_many).await.is_err());
+        assert!(!runner.is_running());
     }
 }

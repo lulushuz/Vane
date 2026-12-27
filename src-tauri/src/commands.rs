@@ -382,14 +382,46 @@ pub fn get_system_info() -> serde_json::Value {
     })
 }
 
+pub(crate) fn reject_unsafe_export_prefix(raw_path: &str) -> Result<(), String> {
+    if raw_path.is_empty() {
+        return Err("Export path cannot be empty.".into());
+    }
+    if raw_path.contains('\0') {
+        return Err("Export path contains a null byte.".into());
+    }
+    if raw_path.contains("..") {
+        return Err("Path traversal detected in export path.".into());
+    }
+    // Block UNC, verbatim, and device-namespace paths BEFORE calling canonicalize()
+    // so Windows cannot initiate outbound SMB connections (NTLMv2 leak / SSRF).
+    if raw_path.starts_with(r"\\")
+        || raw_path.starts_with("//")
+        || raw_path.starts_with(r"\\?\")
+        || raw_path.starts_with(r"\\.\")
+    {
+        return Err("Network/UNC/device export paths are forbidden.".into());
+    }
+    for component in std::path::Path::new(raw_path).components() {
+        if let std::path::Component::Prefix(prefix) = component {
+            match prefix.kind() {
+                std::path::Prefix::UNC(..)
+                | std::path::Prefix::VerbatimUNC(..)
+                | std::path::Prefix::DeviceNS(..) => {
+                    return Err("Network/UNC/device export paths are forbidden.".into());
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn resolve_safe_export_path<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     raw_path: &str,
     allowed_ext: &str,
 ) -> Result<std::path::PathBuf, String> {
-    if raw_path.contains("..") {
-        return Err("Path traversal detected in export path.".into());
-    }
+    reject_unsafe_export_prefix(raw_path)?;
 
     let input_path = std::path::Path::new(raw_path);
 
@@ -418,7 +450,7 @@ pub fn resolve_safe_export_path<R: tauri::Runtime>(
         let base_dir = app
             .path()
             .download_dir()
-            .or_else(|_| app.path().app_data_dir())
+            .or_else(|_| app.path().document_dir())
             .unwrap_or_else(|_| std::env::temp_dir());
         return Ok(base_dir.join(file_name));
     }
@@ -438,9 +470,6 @@ pub fn resolve_safe_export_path<R: tauri::Runtime>(
     if let Ok(p) = app.path().desktop_dir() {
         safe_roots.push(p);
     }
-    if let Ok(p) = app.path().app_data_dir() {
-        safe_roots.push(p);
-    }
     safe_roots.push(std::env::temp_dir());
 
     let is_safe = safe_roots.iter().any(|root| {
@@ -452,7 +481,7 @@ pub fn resolve_safe_export_path<R: tauri::Runtime>(
     });
 
     if !is_safe {
-        return Err("Unauthorized export path: path must reside within user downloads, documents, desktop, app data, or temporary directories.".into());
+        return Err("Unauthorized export path: path must reside within user downloads, documents, desktop, or temporary directories.".into());
     }
 
     Ok(target_parent_canonical.join(file_name))
@@ -1130,6 +1159,9 @@ pub async fn sync_bypass_config(
         ));
     }
 
+    let proxy = crate::dns::forwarder::normalize_socks5_proxy(&proxy)
+        .map_err(|error| IpcError::validation(OPERATION, "INVALID_PROXY", error))?;
+
     let canonical_whitelist = crate::config::domain::canonicalize_domain_rules(&whitelist_domains)
         .map_err(|error| {
             IpcError::validation(
@@ -1779,5 +1811,23 @@ mod tests {
         let safe_temp =
             resolve_safe_export_path(handle, temp_file.to_str().unwrap(), "vane").unwrap();
         assert_eq!(safe_temp.file_name().unwrap(), "safe-test.vane");
+    }
+
+    #[test]
+    fn reject_unsafe_export_prefix_blocks_unc_and_device_paths() {
+        for bad in [
+            r"\\attacker\share\x.vane",
+            "//attacker/share/x.vane",
+            r"\\?\UNC\attacker\share\x.vane",
+            r"\\.\pipe\vane.vane",
+            "../x.vane",
+            "",
+        ] {
+            assert!(
+                reject_unsafe_export_prefix(bad).is_err(),
+                "unsafe export prefix was accepted: {bad}"
+            );
+        }
+        assert!(reject_unsafe_export_prefix("my-preset.vane").is_ok());
     }
 }
