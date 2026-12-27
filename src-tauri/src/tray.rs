@@ -54,12 +54,11 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), tauri::Error> {
                     if let Some(window) = app.get_webview_window("main") {
                         let is_visible = window.is_visible().unwrap_or(false);
                         if is_visible {
-                            let _ = window.hide();
-                        } else {
-                            let _ = window.show();
-                            let _ = window.set_focus();
+                            let _ = window.close();
+                            return;
                         }
                     }
+                    crate::show_or_create_main_window(app);
                 }
                 "update" => {
                     tracing::info!("Update check requested from tray menu.");
@@ -88,12 +87,11 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), tauri::Error> {
                     if let Some(window) = app_handle.get_webview_window("main") {
                         let is_visible = window.is_visible().unwrap_or(false);
                         if is_visible {
-                            let _ = window.hide();
-                        } else {
-                            let _ = window.show();
-                            let _ = window.set_focus();
+                            let _ = window.close();
+                            return;
                         }
                     }
+                    crate::show_or_create_main_window(app_handle);
                 }
             })
             .build(app)?;
