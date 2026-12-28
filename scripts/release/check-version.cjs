@@ -21,19 +21,31 @@ function getCargoVersion() {
   return match[1];
 }
 
+function getCargoLockVersion() {
+  const lockPath = path.join(repoRoot, 'src-tauri/Cargo.lock');
+  const content = fs.readFileSync(lockPath, 'utf8');
+  const match = content.match(/name\s*=\s*"vane-dpi"\s*\r?\nversion\s*=\s*"([^"]+)"/);
+  if (!match) {
+    throw new Error('Failed to parse vane-dpi version from src-tauri/Cargo.lock');
+  }
+  return match[1];
+}
+
 function checkVersionConsistency() {
   console.log('=== Checking Package & Engine Version Consistency ===');
   
   const pkgVersion = readJson('package.json').version;
   const tauriVersion = readJson('src-tauri/tauri.conf.json').version;
   const cargoVersion = getCargoVersion();
+  const cargoLockVersion = getCargoLockVersion();
 
   console.log(`package.json version:          ${pkgVersion}`);
   console.log(`src-tauri/tauri.conf.json:    ${tauriVersion}`);
   console.log(`src-tauri/Cargo.toml:          ${cargoVersion}`);
+  console.log(`src-tauri/Cargo.lock:          ${cargoLockVersion}`);
 
-  if (pkgVersion !== tauriVersion || pkgVersion !== cargoVersion) {
-    console.error(`❌ VERSION DRIFT DETECTED! package=${pkgVersion}, tauri=${tauriVersion}, cargo=${cargoVersion}`);
+  if (pkgVersion !== tauriVersion || pkgVersion !== cargoVersion || pkgVersion !== cargoLockVersion) {
+    console.error(`❌ VERSION DRIFT DETECTED! package=${pkgVersion}, tauri=${tauriVersion}, cargo=${cargoVersion}, cargoLock=${cargoLockVersion}`);
     process.exit(1);
   }
 

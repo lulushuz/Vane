@@ -20,7 +20,7 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({
 }));
 
 vi.mock('@tauri-apps/api/app', () => ({
-  getVersion: () => Promise.resolve('0.3.1'),
+  getVersion: () => Promise.resolve('0.4.0'),
 }));
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({
@@ -105,7 +105,7 @@ describe('WidgetView DOM interactions', () => {
     render(<WidgetView />);
 
     await waitFor(() => {
-      expect(screen.getByText('v0.3.1')).toBeTruthy();
+      expect(screen.getByText('v0.4.0')).toBeTruthy();
     });
 
     const toggleBtn = screen.getByRole('button', { name: translations.en.toggleEngineAriaLabel }) as HTMLButtonElement;

@@ -51,7 +51,7 @@ export function WidgetView() {
     let active = true;
     getVersion()
       .then((v) => { if (active) setVersion(v); })
-      .catch(() => { if (active) setVersion('0.3.0'); });
+      .catch(() => { if (active) setVersion('0.4.0'); });
     invoke<ArtifactIntegrityStatusDto>('get_artifact_integrity_status')
       .then((res) => {
         if (!active) return;

@@ -77,7 +77,7 @@ Vane is an open-source graphical desktop application that controls the [zapret](
 | Task | Manual Zapret Setup | With Vane |
 |------|---------------------|-----------|
 | **Binary Integrity** | Unchecked local files | SHA-256 manifest + pre-spawn TOCTOU verification |
-| **Engine Execution** | Long terminal commands with 20+ raw flags | One-click activation with visual state management |
+| **Engine Execution** | Long terminal commands with 20+ raw flags | One-click activation with `RuntimeCoordinator` state & bounded crash auto-restart |
 | **DNS Encryption** | Manual OS stub configuration | Built-in DoH / DoT encrypted DNS with transactional rollback |
 | **DNS Leak Protection** | External tools or unmanaged leaks | Dual-Stack (IPv4 + IPv6) Kill Switch |
 | **Firewall Setup** | Manual driver installation or iptables commands | Automated nftables / iptables / WinDivert rulesets |
@@ -153,6 +153,8 @@ Vane captures engine output and structured runtime events in real time using cat
 - `[ADBLOCK]`: AdBlock list status and filtering events.
 - `[ERROR]`: Errors and critical failures.
 
+Logs are selectable for manual copy, include one-click **Copy** and backend-synced **Clear** toolbar buttons, and can be exported with crash metadata via the redacted **Support Bundle** card in the Feedback tab. On Linux, DNS status detection includes a `systemd-resolved` (`resolvectl`) fallback when NetworkManager is unavailable.
+
 ### 2.8. Platform-Aware Auto-Start
 
 Vane adapts login startup integration to the host operating system:
@@ -176,7 +178,8 @@ Vane adapts login startup integration to the host operating system:
 |         |                                                                |
 |  [ Tauri IPC Bridge ] -- (Strict CSP, Path & SSRF Allowlisting)          |
 |         |                                                                |
-|  [ Rust Core: EngineManager, DnsTransactionManager, SettingsStore ]      |
+|  [ Rust Core: RuntimeCoordinator, EngineManager, DnsTransactionManager ] |
+|  [ Diagnostics: Panic Hook Crash Report, Redacted Support Bundle Export ]  |
 |         |                                                                |
 |   +-----+--------------------------------+                               |
 |   | (Windows)                            | (Linux)                       |
@@ -284,16 +287,16 @@ Active Linux firewall, DNS NAT, and Kill Switch ownership records are persisted 
 ### 6.2. Installation Packages
 
 Pre-compiled binaries are published on the [GitHub Releases](https://github.com/lulushuz/Vane/releases) page:
-- **Windows:** Download and execute `Vane_0.3.1_x64-setup.exe` (NSIS installer).
-- **Linux:** Download `vane_0.3.1_amd64.deb`, the `.rpm` package, or the portable `.AppImage` build.
+- **Windows:** Download and execute `Vane_0.4.0_x64-setup.exe` (NSIS installer).
+- **Linux:** Download `vane_0.4.0_amd64.deb`, the `.rpm` package, or the portable `.AppImage` build.
 
 ```bash
 # Debian / Ubuntu installation
-sudo dpkg -i vane_0.3.1_amd64.deb
+sudo dpkg -i vane_0.4.0_amd64.deb
 
 # AppImage execution
-chmod +x Vane_0.3.1_amd64.AppImage
-./Vane_0.3.1_amd64.AppImage
+chmod +x Vane_0.4.0_amd64.AppImage
+./Vane_0.4.0_amd64.AppImage
 ```
 
 ### 6.3. Compilation Steps

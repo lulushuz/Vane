@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-28
+
+### Added
+- **Single-Source Runtime Architecture (`RuntimeCoordinator`)**: Centralized runtime lifecycle and state ownership in Rust with monotonic `RuntimeSnapshot` projection (`runtime_state_changed`) and UI-only frontend persistence (`language`, `advancedConfigSchemaVersion`).
+- **Bounded Engine Crash Auto-Restart**: Added `CrashRestartTracker` (`MAX_CRASH_AUTO_RESTARTS = 3`, backoff `2s → 5s → 10s`, 120s window, 60s stable uptime reset), `EngineStatus::Recovering`, and interactive cancellation from `WidgetView`.
+- **Diagnostics & Supportability**: Added panic hook crash reporting (`<app_data_dir>/crash-reports/last-crash.json`, Unix `0600`), redacted JSON support bundle export (`export_support_bundle`) from `FeedbackView`, selectable log output, clipboard **Copy** button, and backend-synced log clearing (`clear_recent_logs`).
+- **Linux `systemd-resolved` Fallback**: Added `resolvectl` parsing/fallback in `dns/manager.rs`.
+- **Real Integration & DOM Test Suites**: Added `tauri::test` IPC command dispatch tests, live loopback DNS forwarder tests, P0 regression tests, `@testing-library/react` + `jsdom` DOM interaction suites, domain validation unit tests, and cross-language advanced capability fixture parity.
+
+### Changed
+- **Updater Hardening**: `install_update` now fails fast on non-AppImage Linux installs and downloads/verifies update signatures **before** stopping the engine or restoring DNS/Kill Switch.
+- **Modularized Backend**: Split `commands.rs` and `dns/forwarder.rs` into focused submodules and pruned unused `StructuredLogCode` variants and leftover dead code.
+- **CI Gates**: Added `npx tsc --noEmit`, POSIX `sh -n` checks on `vane-net-helper.sh`, `deb-postrm.sh`, and `rpm-postun.sh`, and `Cargo.lock` version drift verification in `scripts/release/check-version.cjs`.
+
+### Fixed
+- **Privacy Leak in Integrity Status**: Replaced raw `format!("{err:?}")` debug strings in `get_artifact_integrity_status` with stable path-free `errorCode` identifiers.
+- **Cross-Language Advanced Parsing**: Added `CONFLICTING_TTL` error diagnostic in `argsParser.ts` when `--dpi-desync-autottl` and `--dpi-desync-ttl=` are combined.
+
+---
+
+## [0.3.1] - 2026-12-28
+
+### Fixed
+- Resolved Kill Switch disable order, DoT port 853 exemption, DoT EDNS0 preservation, empty secondary custom DNS handling, `ProtocolPortsCard` hook order, stale `enabled` payload sync, `SettingsWindow` close flush, and `EngineState::Stopping` multi-waiter synchronization.
+- Added React `ErrorBoundary`, unified single-path Linux `vane-net-helper`, updated `SECURITY.md` and provenance notices, and refreshed documentation.
+
+---
+
+## [0.3.0] - 2026-12-15
+
+### Changed
+- Hardened supply-chain integrity checks, Linux orphan filter recovery, and Windows/Linux packaging scripts; trimmed unreachable frontend modules.
+
+---
+
 ## [0.1.1] - 2026-08-22
 
 ### Fixed

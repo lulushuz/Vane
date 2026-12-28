@@ -77,7 +77,7 @@ Vane, açık kaynaklı [zapret](https://github.com/bol-van/zapret) paket denetim
 | Görev | Manuel Zapret Kurulumu | Vane ile |
 |-------|------------------------|----------|
 | **İkili Bütünlüğü** | Kontrolsüz yerel dosyalar | SHA-256 bildirimi + çalıştırma öncesi TOCTOU doğrulaması |
-| **Motor Başlatma** | 20+ karmaşık CLI bayrağı | Tek tıkla görsel başlatma ve durum takibi |
+| **Motor Başlatma** | 20+ karmaşık CLI bayrağı | Tek tıkla `RuntimeCoordinator` durum yönetimi ve sınırlı otomatik yeniden başlatma |
 | **DNS Şifreleme** | Karmaşık yerel stub ayarları | Dahili DoH / DoT şifreli DNS ve işlemsel geri alma (rollback) |
 | **DNS Sızıntı Koruması** | Harici araçlar veya kontrolsüz sızıntı | Çift Yığın (IPv4 + IPv6) Kill Switch |
 | **Güvenlik Duvarı** | Manuel sürücü/iptables komutları | Otomatik nftables / iptables / WinDivert kural yönetimi |
@@ -152,6 +152,8 @@ Vane, motor çıktısını ve yapılandırılmış çalışma zamanı olayların
 - `[ADBLOCK]`: Reklam ve izleyici engelleme listesi bildirimleri.
 - `[ERROR]`: Hatalar ve kritik uyarılar.
 
+Log satırları seçilebilir durumdadır, tek tıkla **Kopyala** ve backend ile eşzamanlı **Temizle** düğmeleri içerir; Geri Bildirim sekmesindeki **Tanılama Paketi** kartından kişisel verileri gizlenmiş rapor dışa aktarılabilir. Linux'ta NetworkManager bulunmadığında `systemd-resolved` (`resolvectl`) yedek DNS algılaması desteklenir.
+
 ### 2.8. Platforma Duyarlı Otomatik Başlatma
 
 Vane, oturum başlangıcı entegrasyonunu işletim sistemine göre uyarlar:
@@ -175,7 +177,8 @@ Vane, oturum başlangıcı entegrasyonunu işletim sistemine göre uyarlar:
 |         |                                                                |
 |  [ Tauri IPC Köprüsü ] -- (Sıkı CSP, Yol & SSRF Beyaz Listesi)           |
 |         |                                                                |
-|  [ Rust Çekirdeği: EngineManager, DnsTransactionManager, SettingsStore ] |
+|  [ Rust Çekirdeği: RuntimeCoordinator, EngineManager, DnsTransaction ]   |
+|  [ Tanılama: Panic Hook Çökme Raporu, Maskelenmiş Tanılama Paketi ]      |
 |         |                                                                |
 |   +-----+--------------------------------+                               |
 |   | (Windows)                            | (Linux)                       |
@@ -282,16 +285,16 @@ Linux güvenlik duvarı, DNS NAT ve Kill Switch sahiplik kayıtları kurallar uy
 ### 6.2. Kurulum Paketleri
 
 Resmi derlemeleri [GitHub Releases](https://github.com/lulushuz/Vane/releases) sayfasından edinebilirsiniz:
-- **Windows:** `Vane_0.3.1_x64-setup.exe` (NSIS kurulum paketi).
-- **Linux:** `vane_0.3.1_amd64.deb`, `.rpm` paketi veya taşınabilir `.AppImage` dosyası.
+- **Windows:** `Vane_0.4.0_x64-setup.exe` (NSIS kurulum paketi).
+- **Linux:** `vane_0.4.0_amd64.deb`, `.rpm` paketi veya taşınabilir `.AppImage` dosyası.
 
 ```bash
 # Debian / Ubuntu kurulumu
-sudo dpkg -i vane_0.3.1_amd64.deb
+sudo dpkg -i vane_0.4.0_amd64.deb
 
 # AppImage çalıştırma
-chmod +x Vane_0.3.1_amd64.AppImage
-./Vane_0.3.1_amd64.AppImage
+chmod +x Vane_0.4.0_amd64.AppImage
+./Vane_0.4.0_amd64.AppImage
 ```
 
 ### 6.3. Derleme Adımları
