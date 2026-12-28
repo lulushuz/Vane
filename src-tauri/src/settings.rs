@@ -70,10 +70,28 @@ fn validate_ipc_payload(value: &str) -> Result<(), String> {
     }
     let payload: Value = serde_json::from_str(value)
         .map_err(|error| format!("Settings payload is not valid JSON: {error}"))?;
-    if !payload.get("state").is_some_and(Value::is_object) {
+    let Some(state) = payload.get("state").and_then(Value::as_object) else {
         return Err("Settings payload has no state object.".into());
+    };
+    if let Some(proxy) = state.get("proxySocks5").and_then(Value::as_str) {
+        if !proxy.trim().is_empty() {
+            crate::dns::forwarder::normalize_socks5_proxy(proxy)?;
+        }
     }
     Ok(())
+}
+
+fn values_semantically_equal(existing: &str, candidate: &str) -> bool {
+    if existing == candidate {
+        return true;
+    }
+    match (
+        serde_json::from_str::<Value>(existing),
+        serde_json::from_str::<Value>(candidate),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 fn lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
@@ -159,34 +177,16 @@ pub(crate) fn atomic_write(
     backup: &Path,
     store: &Map<String, Value>,
 ) -> Result<(), String> {
-    use std::io::Write;
-
     let bytes = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
-    let temp = primary.with_extension("json.tmp");
 
     if primary.exists() && parse_store(primary).is_ok() {
-        std::fs::copy(primary, backup)
+        let existing_bytes = std::fs::read(primary)
+            .map_err(|e| format!("Settings backup source could not be read: {e}"))?;
+        atomic_replace_bytes(backup, &existing_bytes)
             .map_err(|e| format!("Settings backup could not be written: {e}"))?;
-        std::fs::OpenOptions::new()
-            // Windows requires a write-capable handle for FlushFileBuffers, which backs
-            // File::sync_all. A read-only handle fails with ERROR_ACCESS_DENIED and used to
-            // make every second settings save fail on Windows.
-            .write(true)
-            .open(backup)
-            .and_then(|file| file.sync_all())
-            .map_err(|e| e.to_string())?;
     }
 
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&temp)
-        .map_err(|e| e.to_string())?;
-    file.write_all(&bytes).map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())?;
-    drop(file);
-    replace_file(&temp, primary)
+    atomic_replace_bytes(primary, &bytes)
 }
 
 fn validate_store_snapshot(snapshot: &SettingsStoreSnapshot) -> Result<(), String> {
@@ -259,19 +259,30 @@ pub fn atomic_replace_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
     let file_name = target
         .file_name()
         .and_then(|v| v.to_str())
         .unwrap_or("file");
-    let temp = target.with_file_name(format!(".{file_name}.tmp-{pid}-{seq}"));
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
+    let temp = target.with_file_name(format!(".{file_name}.tmp-{pid}-{nanos}-{seq}"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
         .open(&temp)
         .map_err(|e| format!("Failed to create temporary file {}: {e}", temp.display()))?;
-    file.write_all(bytes).map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())?;
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.to_string());
+    }
     drop(file);
     let res = replace_file(&temp, target);
     if res.is_err() {
@@ -299,7 +310,11 @@ pub fn set_value(app: &AppHandle, key: &str, value: String) -> Result<(), String
     } else {
         Map::new()
     };
-    if store.get(key).and_then(Value::as_str) == Some(value.as_str()) {
+    if store
+        .get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|current| values_semantically_equal(current, &value))
+    {
         return Ok(());
     }
     store.insert(key.to_string(), Value::String(value));
@@ -329,7 +344,11 @@ fn merge_window_state(
         (Some(current), Some(previous)) => merge_zustand_payload(current, previous, &incoming)?,
         _ => incoming.clone(),
     };
-    if store.get(key).and_then(Value::as_str) == Some(merged.as_str()) {
+    if store
+        .get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|current| values_semantically_equal(current, &merged))
+    {
         snapshots.insert(window_label.to_string(), incoming);
         return Ok(());
     }
@@ -727,5 +746,24 @@ mod tests {
         let (_directory, primary, _backup, _snapshot) =
             rollback_fixture(previous, candidate.clone());
         assert_eq!(parse_store(&primary).unwrap(), candidate);
+    }
+
+    #[test]
+    fn validate_ipc_payload_rejects_proxy_credentials() {
+        let bad = r#"{"state":{"proxySocks5":"user:pass@127.0.0.1:1080"}}"#;
+        assert!(validate_ipc_payload(bad).is_err());
+        let good = r#"{"state":{"proxySocks5":"127.0.0.1:1080"}}"#;
+        assert!(validate_ipc_payload(good).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_replace_bytes_enforces_mode_0600_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::characterization::TempTestDir::new("settings-0600");
+        let target = dir.path().join("secret.json");
+        super::atomic_replace_bytes(&target, b"{\"ok\":true}").unwrap();
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

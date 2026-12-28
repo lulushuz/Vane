@@ -1,17 +1,34 @@
 use regex::Regex;
 use std::sync::OnceLock;
 
-static IP_REGEX: OnceLock<Regex> = OnceLock::new();
+static IPV4_REGEX: OnceLock<Regex> = OnceLock::new();
+static IPV6_CANDIDATE_REGEX: OnceLock<Regex> = OnceLock::new();
 static PATH_REGEX: OnceLock<Regex> = OnceLock::new();
 static KEY_VALUE_SECRET_REGEX: OnceLock<Regex> = OnceLock::new();
 
-fn ip_regex() -> &'static Regex {
-    IP_REGEX.get_or_init(|| {
-        Regex::new(
-            r"\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:::[a-fA-F0-9]{1,4}|[a-fA-F0-9]{1,4}:[a-fA-F0-9:]+)\b",
-        )
-        .expect("IP regex compilation failed")
+fn ipv4_regex() -> &'static Regex {
+    IPV4_REGEX.get_or_init(|| {
+        Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").expect("IPv4 regex compilation failed")
     })
+}
+
+fn ipv6_candidate_regex() -> &'static Regex {
+    IPV6_CANDIDATE_REGEX.get_or_init(|| {
+        Regex::new(r"\[?[0-9a-fA-F:]*:[0-9a-fA-F:]*(?:%[a-zA-Z0-9_.-]+)?\]?")
+            .expect("IPv6 candidate regex compilation failed")
+    })
+}
+
+pub(crate) fn is_valid_ipv6_token(raw: &str) -> bool {
+    let trimmed = raw.trim_start_matches('[').trim_end_matches(']');
+    let without_zone = trimmed
+        .split_once('%')
+        .map(|(addr, _)| addr)
+        .unwrap_or(trimmed);
+    if without_zone.matches(':').count() < 2 {
+        return false;
+    }
+    without_zone.parse::<std::net::Ipv6Addr>().is_ok()
 }
 
 fn path_regex() -> &'static Regex {
@@ -36,16 +53,26 @@ impl DiagnosticRedactor {
             return String::new();
         }
 
-        // 1. Redact key-value secrets (e.g. password=xyz)
-        let step1 = key_value_secret_regex().replace_all(text, "$1=[REDACTED_SECRET]");
+        // 1. Redact key-value secrets cleanly without leaving "password=" behind.
+        let step1 = key_value_secret_regex().replace_all(text, "[REDACTED_SECRET]");
 
         // 2. Redact file paths
         let step2 = path_regex().replace_all(&step1, "[REDACTED_PATH]");
 
-        // 3. Redact IP addresses
-        let step3 = ip_regex().replace_all(&step2, "[REDACTED_IP]");
+        // 3. Redact IPv4 addresses
+        let step3 = ipv4_regex().replace_all(&step2, "[REDACTED_IP]");
 
-        step3.to_string()
+        // 4. Redact real IPv6 addresses while preserving HH:MM:SS timestamps
+        let step4 = ipv6_candidate_regex().replace_all(&step3, |caps: &regex::Captures<'_>| {
+            let token = caps.get(0).map(|m| m.as_str()).unwrap_or("");
+            if is_valid_ipv6_token(token) {
+                "[REDACTED_IP]".to_string()
+            } else {
+                token.to_string()
+            }
+        });
+
+        step4.to_string()
     }
 
     pub fn sanitize_domain_list(domains: &[String]) -> String {
