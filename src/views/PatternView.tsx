@@ -143,7 +143,7 @@ export function PatternView() {
                 placeholder="example.com"
                 onKeyDown={(e) => { if (e.key === 'Enter') addDomain(); }}
               />
-              <button className={styles.addBtn} onClick={addDomain} disabled={!newDomain.trim()}>
+              <button type="button" className={styles.addBtn} onClick={addDomain} disabled={!newDomain.trim()}>
                 <Plus size={16} />
                 <span>{language === 'tr' ? 'Ekle' : 'Add'}</span>
               </button>
@@ -174,7 +174,7 @@ export function PatternView() {
                         )}
                         <span className={styles.domainName}>{domain}</span>
                       </div>
-                      <button className={styles.removeBtn} onClick={() => removeDomain(idx)}>
+                      <button type="button" className={styles.removeBtn} onClick={() => removeDomain(idx)} aria-label={t.remove}>
                         <X size={14} />
                       </button>
                     </div>

@@ -34,14 +34,26 @@ export function SettingsWindow() {
       setShowCloseConfirm(true);
       return;
     }
-    await appWindow.close();
+    try {
+      await appWindow.close();
+    } catch (err) {
+      console.error('Failed to close settings window:', err);
+    }
   };
   const confirmCloseWindow = async () => {
     setShowCloseConfirm(false);
-    await appWindow.close();
+    try {
+      await appWindow.close();
+    } catch (err) {
+      console.error('Failed to close settings window:', err);
+    }
   };
-  const minimizeWindow = async () => await appWindow.minimize();
-  const toggleMaximize = async () => await appWindow.toggleMaximize();
+  const minimizeWindow = () => {
+    appWindow.minimize().catch((err) => console.error('Failed to minimize settings window:', err));
+  };
+  const toggleMaximize = () => {
+    appWindow.toggleMaximize().catch((err) => console.error('Failed to maximize settings window:', err));
+  };
 
   const t = translations[language];
 
@@ -77,26 +89,46 @@ export function SettingsWindow() {
   return (
     <div className={styles.container}>
       <header className={styles.header}>
-        <div 
-          className={styles.dragRegion} 
+        <div
+          className={styles.dragRegion}
           data-tauri-drag-region="true"
-          onPointerDown={() => appWindow.startDragging()}
+          onPointerDown={() => {
+            appWindow.startDragging().catch(() => {});
+          }}
         >
           <span className={styles.windowTitle}>{t.settingsTitle}</span>
         </div>
 
         <div className={styles.windowControls}>
-          <div className={styles.controlBtn} onClick={minimizeWindow}>
-            <svg width="10" height="1" viewBox="0 0 10 1"><rect width="10" height="1" fill="white" /></svg>
-          </div>
-          <div className={styles.controlBtn} onClick={toggleMaximize}>
-            <svg width="10" height="10" viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" stroke="white" fill="none" /></svg>
-          </div>
-          <div className={`${styles.controlBtn} ${styles.closeBtn}`} onClick={closeWindow}>
-            <svg width="10" height="10" viewBox="0 0 10 10">
+          <button
+            type="button"
+            className={styles.controlBtn}
+            onClick={minimizeWindow}
+            aria-label={t.minimize}
+            title={t.minimize}
+          >
+            <svg width="10" height="1" viewBox="0 0 10 1" aria-hidden="true"><rect width="10" height="1" fill="white" /></svg>
+          </button>
+          <button
+            type="button"
+            className={styles.controlBtn}
+            onClick={toggleMaximize}
+            aria-label={t.maximize}
+            title={t.maximize}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" stroke="white" fill="none" /></svg>
+          </button>
+          <button
+            type="button"
+            className={`${styles.controlBtn} ${styles.closeBtn}`}
+            onClick={() => void closeWindow()}
+            aria-label={t.close}
+            title={t.close}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
               <path d="M1 1L9 9M9 1L1 9" stroke="white" strokeWidth="1.2" />
             </svg>
-          </div>
+          </button>
         </div>
       </header>
 
@@ -108,8 +140,10 @@ export function SettingsWindow() {
             const isAdvanced = tab.id === 'advanced';
             return (
               <button
+                type="button"
                 key={tab.id}
                 className={`${styles.navItem} ${activeTab === tab.id ? styles.active : ''}`}
+                aria-current={activeTab === tab.id ? 'page' : undefined}
                 onClick={() => handleTabChange(tab.id as SettingsTab)}
               >
                 <div className={styles.activeIndicator} />
@@ -119,7 +153,7 @@ export function SettingsWindow() {
                     <div style={{
                       position: 'absolute', top: -3, right: -3,
                       width: 8, height: 8, borderRadius: '50%',
-                      background: '#f59e0b',
+                      background: 'var(--color-warning)',
                     }} />
                   )}
                 </div>
@@ -136,8 +170,10 @@ export function SettingsWindow() {
             const IconComponent = tab.icon;
             return (
               <button
+                type="button"
                 key={tab.id}
                 className={`${styles.navItem} ${activeTab === tab.id ? styles.active : ''}`}
+                aria-current={activeTab === tab.id ? 'page' : undefined}
                 onClick={() => handleTabChange(tab.id as SettingsTab)}
               >
                 <div className={styles.activeIndicator} />

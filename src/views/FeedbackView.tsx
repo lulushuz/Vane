@@ -4,7 +4,11 @@ import { MessageSquare, Server, Code, ExternalLink } from 'lucide-react';
 import { useEngineStore } from '../store/engineStore';
 import styles from './FeedbackView.module.css';
 
-const openUrl = (url: string) => invoke('open_url', { url });
+const openUrl = (url: string) => {
+  invoke('open_url', { url }).catch((err) => {
+    console.error('Failed to open external URL:', err);
+  });
+};
 
 export function FeedbackView() {
   const language = useEngineStore((s) => s.language);
@@ -38,6 +42,7 @@ export function FeedbackView() {
             </div>
           </div>
           <button
+            type="button"
             className={`${styles.actionBtn} ${styles.discordBtn}`}
             onClick={() => openUrl('https://discord.com/users/852103749228036136')}
           >
@@ -57,6 +62,7 @@ export function FeedbackView() {
             </div>
           </div>
           <button
+            type="button"
             className={`${styles.actionBtn} ${styles.serverBtn}`}
             onClick={() => openUrl('https://discord.gg/luppux')}
           >
@@ -76,6 +82,7 @@ export function FeedbackView() {
             </div>
           </div>
           <button
+            type="button"
             className={styles.actionBtn}
             onClick={() => openUrl('https://github.com/lulushuz/Vane')}
           >

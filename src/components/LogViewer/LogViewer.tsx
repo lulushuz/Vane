@@ -15,12 +15,13 @@ export function LogViewer({ logs, onClear }: LogViewerProps) {
   const t = translations[language];
   const outputRef = useRef<HTMLDivElement>(null);
 
-  // Yeni log gelince aşağı scroll
+  // Logs are prepended newest-first at index 0; scroll to top when the head entry changes.
+  const latestLogId = logs[0]?.id;
   useEffect(() => {
     const el = outputRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [logs.length]);
+    el.scrollTop = 0;
+  }, [latestLogId]);
 
   return (
     <div className={styles.viewer}>
@@ -29,6 +30,7 @@ export function LogViewer({ logs, onClear }: LogViewerProps) {
         <div className={styles.toolbarActions}>
           <span className={styles.logCount}>{logs.length} {t.lines}</span>
           <button
+            type="button"
             id="log-clear-btn"
             className={styles.toolbarBtn}
             onClick={onClear}

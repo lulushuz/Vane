@@ -231,3 +231,7 @@
   display: flex;
   justify-content: center;
 }
+
+.toastContainer > * {
+  pointer-events: auto;
+}

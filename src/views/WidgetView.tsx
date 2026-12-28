@@ -9,6 +9,7 @@ import { useEngineStore } from '../store/engineStore';
 import { UpdateBanner } from '../components/UpdateBanner';
 import { EngineHealthBadge } from '../components/EngineHealthBadge';
 import { Toast } from '../components/Toast/Toast';
+import { translations } from '../utils/translations';
 import styles from './WidgetView.module.css';
 import logoUrl from '../assets/logo.png';
 
@@ -17,13 +18,16 @@ export function WidgetView() {
     status,
     startEngine,
     stopEngine,
+    language,
   } = useEngineStore(
     useShallow((s) => ({
       status: s.status,
       startEngine: s.startEngine,
       stopEngine: s.stopEngine,
+      language: s.language,
     })),
   );
+  const t = translations[language];
 
   const [isActionLoading, setIsActionLoading] = useState(false);
   const isRunning = status.variant === 'ready';
@@ -31,39 +35,38 @@ export function WidgetView() {
   const isError = status.variant === 'error';
 
   const [authError, setAuthError] = useState<string | null>(null);
-  const [integrityError, setIntegrityError] = useState<string | null>(null);
+  const [hasIntegrityError, setHasIntegrityError] = useState(false);
   const [version, setVersion] = useState<string>('');
+  const integrityError = hasIntegrityError ? t.integrityFailedError : null;
 
   useEffect(() => {
-    getVersion().then(setVersion).catch(() => setVersion('0.1.1'));
+    let active = true;
+    getVersion()
+      .then((v) => { if (active) setVersion(v); })
+      .catch(() => { if (active) setVersion('0.2.0'); });
     invoke<{ status: string }>('get_artifact_integrity_status')
       .then((res) => {
-        if (res && res.status !== 'verified') {
-          setIntegrityError(
-            'Vane motor dosyalarının bütünlük doğrulaması başarısız oldu. Güvenlik nedeniyle motor başlatılmadı. Uygulamayı güvenilir kaynaktan yeniden kurmanız önerilir.'
-          );
-        } else {
-          setIntegrityError(null);
-        }
+        if (!active) return;
+        setHasIntegrityError(Boolean(res && res.status !== 'verified'));
       })
       .catch((err) => {
         console.warn('Artifact integrity check skipped or deferred:', err);
       });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
     if (status.variant === 'error' && status.code === 'AUTHORIZATION_FAILED') {
-      setAuthError('Redirection could not be started because authorization was not granted.');
+      setAuthError(t.authFailedError);
     } else {
       setAuthError(null);
     }
-  }, [status]);
+  }, [status, t.authFailedError]);
 
   const handleToggle = useCallback(async () => {
-    if (isStarting || isActionLoading) return;
-    if (integrityError) {
-      return;
-    }
+    if (isStarting || isActionLoading || hasIntegrityError) return;
     setIsActionLoading(true);
     try {
       if (isRunning) {
@@ -74,7 +77,7 @@ export function WidgetView() {
     } finally {
       setIsActionLoading(false);
     }
-  }, [isRunning, isStarting, isActionLoading, integrityError, startEngine, stopEngine]);
+  }, [isRunning, isStarting, isActionLoading, hasIntegrityError, startEngine, stopEngine]);
 
   const openSettings = async () => {
     try {
@@ -95,37 +98,52 @@ export function WidgetView() {
   useEffect(() => {
     let hasGainedFocus = false;
     let isGracePeriod = true;
+    let disposed = false;
 
     const timer = setTimeout(() => {
       isGracePeriod = false;
     }, 2000);
 
     const setupFocusListener = async () => {
-      const windowObj = getCurrentWebviewWindow();
-      const unlisten = await windowObj.onFocusChanged(({ payload: focused }) => {
-        if (focused) {
-          hasGainedFocus = true;
-        } else {
-          if (!isGracePeriod && hasGainedFocus) {
-            windowObj.hide();
+      try {
+        const windowObj = getCurrentWebviewWindow();
+        const unlisten = await windowObj.onFocusChanged(({ payload: focused }) => {
+          if (focused) {
+            hasGainedFocus = true;
+          } else if (!isGracePeriod && hasGainedFocus) {
+            windowObj.hide().catch((err) => console.error('Failed to hide window on blur:', err));
           }
+        });
+        if (disposed) {
+          unlisten();
+          return null;
         }
-      });
-      return unlisten;
+        return unlisten;
+      } catch (err) {
+        console.error('Failed to register focus listener:', err);
+        return null;
+      }
     };
 
-    let unlistenPromise = setupFocusListener();
+    const unlistenPromise = setupFocusListener();
 
     return () => {
+      disposed = true;
       clearTimeout(timer);
-      unlistenPromise.then((unlisten) => unlisten());
+      unlistenPromise
+        .then((unlisten) => {
+          if (unlisten) unlisten();
+        })
+        .catch(() => {});
     };
   }, []);
 
   const openGithub = () => {
-    invoke('open_url', { url: 'https://github.com/lulushuz/Vane' });
+    invoke('open_url', { url: 'https://github.com/lulushuz/Vane' }).catch((err) => {
+      console.error('Failed to open GitHub URL:', err);
+    });
   };
-  // Animated Radio SVG Variants
+
   const pathVariants: Variants = {
     off: { opacity: 1, pathLength: 1, scale: 1 },
     starting: { opacity: [1, 1, 1], transition: { repeat: Infinity, duration: 1.5 } },
@@ -158,13 +176,31 @@ export function WidgetView() {
         </div>
 
         <div className={styles.headerRight}>
-          <button className={styles.iconBtn} onClick={openGithub} title="Github">
+          <button
+            type="button"
+            className={styles.iconBtn}
+            onClick={openGithub}
+            title="GitHub"
+            aria-label="GitHub"
+          >
             <GitBranch size={14} />
           </button>
-          <button className={styles.iconBtn} onClick={openSettings} title="Advanced Settings">
+          <button
+            type="button"
+            className={styles.iconBtn}
+            onClick={() => void openSettings()}
+            title={t.advancedSettings}
+            aria-label={t.advancedSettings}
+          >
             <Settings size={14} />
           </button>
-          <button className={`${styles.iconBtn} ${styles.closeBtn}`} onClick={closeWindow} title="Close">
+          <button
+            type="button"
+            className={`${styles.iconBtn} ${styles.closeBtn}`}
+            onClick={() => void closeWindow()}
+            title={t.close}
+            aria-label={t.close}
+          >
             <X size={14} />
           </button>
         </div>
@@ -176,9 +212,12 @@ export function WidgetView() {
       {/* ─── Body ─── */}
       <div className={styles.content}>
         <button
+          type="button"
           className={`${styles.mainToggleBtn} ${isRunning ? styles.on : isStarting ? styles.starting : styles.off}`}
-          onClick={handleToggle}
+          onClick={() => void handleToggle()}
           disabled={isStarting || isActionLoading || Boolean(integrityError)}
+          aria-label={t.toggleEngineAriaLabel}
+          aria-pressed={isRunning}
           data-tauri-drag-region="false"
         >
           <motion.svg
@@ -219,25 +258,22 @@ export function WidgetView() {
           </div>
         )}
 
-
         <div className={`${styles.statusText} ${isRunning ? styles.textOn : isError ? styles.textError : styles.textOff}`}>
           {isStarting
-            ? 'Connecting...'
+            ? t.statusConnecting
             : isRunning
-              ? 'Connected'
+              ? t.statusConnected
               : isError
-                ? 'Error'
-                : 'Disconnected'}
+                ? t.statusError
+                : t.statusDisconnected}
         </div>
 
         <EngineHealthBadge />
       </div>
 
-      {/* ─── Toast Container ─── */}
+      {/* ─── Toast Container (Toast always mounted so AnimatePresence exit runs) ─── */}
       <div className={styles.toastContainer}>
-        {authError && (
-          <Toast message={authError} type="warning" onDismiss={() => setAuthError(null)} />
-        )}
+        <Toast message={authError} type="warning" onDismiss={() => setAuthError(null)} />
       </div>
     </div>
   );

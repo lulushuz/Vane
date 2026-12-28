@@ -48,12 +48,20 @@
   justify-content: center;
   width: 46px;
   height: 100%;
+  background: transparent;
+  border: none;
+  padding: 0;
   transition: background 0.1s;
   cursor: pointer;
 }
 
 .controlBtn:hover {
   background: rgba(255, 255, 255, 0.1);
+}
+
+.controlBtn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 .closeBtn:hover {

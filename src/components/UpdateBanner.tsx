@@ -1,7 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowUpCircle, X, Loader2 } from 'lucide-react';
+import { useEngineStore } from '../store/engineStore';
+import { translations } from '../utils/translations';
 import styles from './UpdateBanner.module.css';
 
 interface UpdateInfo {
@@ -14,16 +16,21 @@ interface UpdateInfo {
 /// Shows a dismissible banner if a new version is available.
 /// Uses session-level dismissal — reappears on next app launch.
 export function UpdateBanner() {
+  const language = useEngineStore((s) => s.language);
+  const t = translations[language];
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [isInstalling, setIsInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const installingRef = useRef(false);
 
   useEffect(() => {
+    mountedRef.current = true;
     const timer = setTimeout(async () => {
       try {
         const result = await invoke<UpdateInfo | null>('check_for_updates');
-        if (result) {
+        if (mountedRef.current && result) {
           setUpdate(result);
         }
       } catch (e) {
@@ -32,11 +39,15 @@ export function UpdateBanner() {
       }
     }, 5000);
 
-    return () => clearTimeout(timer);
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(timer);
+    };
   }, []);
 
   const handleInstall = async () => {
-    if (!update || isInstalling) return;
+    if (!update || installingRef.current) return;
+    installingRef.current = true;
     setIsInstalling(true);
     setError(null);
 
@@ -44,53 +55,61 @@ export function UpdateBanner() {
       await invoke('install_update');
       // install_update triggers app.restart() — this line won't be reached.
     } catch (e) {
-      setError(String(e));
-      setIsInstalling(false);
+      if (mountedRef.current) {
+        setError(String(e));
+        setIsInstalling(false);
+      }
+    } finally {
+      installingRef.current = false;
     }
   };
 
-  if (dismissed || !update) return null;
-
   return (
     <AnimatePresence>
-      <motion.div
-        className={styles.banner}
-        initial={{ opacity: 0, y: -10 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -10 }}
-        transition={{ duration: 0.25 }}
-      >
-        <div className={styles.left}>
-          <ArrowUpCircle size={15} className={styles.icon} />
-          <span className={styles.text}>
-            <strong>v{update.version}</strong> hazır
-          </span>
-        </div>
+      {!dismissed && update && (
+        <motion.div
+          key="update-banner"
+          className={styles.banner}
+          initial={{ opacity: 0, y: -10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -10 }}
+          transition={{ duration: 0.25 }}
+        >
+          <div className={styles.left}>
+            <ArrowUpCircle size={15} className={styles.icon} />
+            <span className={styles.text}>
+              <strong>v{update.version}</strong> {t.updateReady}
+            </span>
+          </div>
 
-        <div className={styles.actions}>
-          {error && <span className={styles.error}>{error}</span>}
+          <div className={styles.actions}>
+            {error && <span className={styles.error}>{error}</span>}
 
-          <button
-            className={styles.installBtn}
-            onClick={handleInstall}
-            disabled={isInstalling}
-          >
-            {isInstalling ? (
-              <Loader2 size={12} className={styles.spinner} />
-            ) : (
-              'Update'
-            )}
-          </button>
+            <button
+              type="button"
+              className={styles.installBtn}
+              onClick={() => void handleInstall()}
+              disabled={isInstalling}
+            >
+              {isInstalling ? (
+                <Loader2 size={12} className={styles.spinner} />
+              ) : (
+                t.update
+              )}
+            </button>
 
-          <button
-            className={styles.dismissBtn}
-            onClick={() => setDismissed(true)}
-            title="Close"
-          >
-            <X size={12} />
-          </button>
-        </div>
-      </motion.div>
+            <button
+              type="button"
+              className={styles.dismissBtn}
+              onClick={() => setDismissed(true)}
+              title={t.close}
+              aria-label={t.close}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </motion.div>
+      )}
     </AnimatePresence>
   );
 }
