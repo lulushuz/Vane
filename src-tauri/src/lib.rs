@@ -417,25 +417,17 @@ pub fn run() {
                 _ => {}
             }
         })
+        // Expose only commands actively invoked by the live WebView to minimize the IPC attack surface.
         .invoke_handler(tauri::generate_handler![
-            commands::start_engine,
             commands::stop_engine,
             commands::get_engine_status,
             commands::get_advanced_capabilities,
             commands::list_presets,
             commands::save_custom_preset,
             commands::delete_custom_preset,
-            http::check_url_health,
-            http::check_dns_block,
-            commands::start_auto_optimize,
-            commands::cancel_optimizer,
-            commands::apply_optimizer_recommendation,
-            commands::get_last_optimized_preset,
             commands::list_dns_providers,
             commands::get_network_adapters,
             commands::apply_dns_settings,
-            commands::reset_dns_settings,
-            commands::check_trusted_dns,
             commands::start_engine_with_dns_guard,
             commands::open_settings_window,
             commands::get_system_info,
@@ -448,8 +440,6 @@ pub fn run() {
             // Feature 4: Updater
             updater::check_for_updates,
             updater::install_update,
-            // Feature 6A: DoH
-            commands::resolve_via_doh,
             // Feature 8: DoH Forwarder
             commands::start_doh_forwarder,
             commands::stop_doh_forwarder,
@@ -466,13 +456,6 @@ pub fn run() {
             commands::sync_dns_settings,
             commands::sync_bypass_config,
             commands::get_artifact_integrity_status,
-            commands::run_local_diagnostics,
-            commands::run_traffic_diagnostics,
-            commands::cancel_traffic_diagnostics,
-            commands::export_diagnostics_bundle,
-            commands::get_recent_diagnostic_events,
-            commands::clear_diagnostic_events,
-            commands::get_diagnostic_event_stats,
             settings::settings_get,
             settings::settings_set,
             settings::settings_remove,
