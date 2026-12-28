@@ -6,7 +6,6 @@ mod tests {
     #[test]
     fn b01_allowed_exact_args() {
         let exacts = [
-            "--windivert",
             "--dpi-desync-any-protocol",
             "--dpi-desync-autottl",
             "--debug",
@@ -19,6 +18,7 @@ mod tests {
                 arg
             );
         }
+        assert!(validate_preset_args(&["--windivert".to_string()]).is_err());
     }
 
     #[test]
@@ -26,14 +26,8 @@ mod tests {
         let prefixed = [
             "--filter-tcp=80",
             "--filter-udp=443",
-            "--filter-raw=ip",
             "--wf-tcp=80,443",
             "--wf-udp=53",
-            "--wf-raw=ip",
-            "--windivert=filter",
-            "tcp.DstPort==443",
-            "udp.DstPort==443",
-            "icmp.Type==8",
             "--qnum=200",
             "--dpi-desync=fake",
             "--dpi-desync-split-pos=1",
@@ -52,6 +46,20 @@ mod tests {
                 validate_preset_args(&[arg.to_string()]).is_ok(),
                 "Prefixed arg failed: {}",
                 arg
+            );
+        }
+        for forbidden in [
+            "--filter-raw=ip",
+            "--wf-raw=ip",
+            "--wf-raw=@secret.txt",
+            "--windivert=filter",
+            "tcp.DstPort==443",
+            "udp.DstPort==443",
+            "icmp.Type==8",
+        ] {
+            assert!(
+                validate_preset_args(&[forbidden.to_string()]).is_err(),
+                "Forbidden raw/windivert arg passed: {forbidden}"
             );
         }
     }
@@ -196,15 +204,11 @@ mod tests {
     }
 
     #[test]
-    fn b13_documents_current_missing_phase_validation_for_fake_then_syndata() {
-        // Current behavior: Sanitizer accepts '--dpi-desync=fake,syndata' because both 'fake' and 'syndata' are in MODES list,
-        // even though 'fake' (Phase 1) comes before 'syndata' (Phase 0).
-        // Target phase: P08 (preset phase validation)
-        // Risk: R-08 / R-13
+    fn b13_sanitizer_rejects_out_of_order_phase_for_fake_then_syndata() {
         let args = vec!["--dpi-desync=fake,syndata".to_string()];
         assert!(
-            validate_preset_args(&args).is_ok(),
-            "Current sanitizer accepts out-of-order phase desync strategies without error"
+            validate_preset_args(&args).is_err(),
+            "Sanitizer must reject descending phase order"
         );
     }
 
@@ -229,18 +233,18 @@ mod tests {
     }
 
     #[test]
-    fn b16_hostlist_valid_app_paths_accepted() {
-        let valid_paths = [
+    fn b16_hostlist_args_are_rejected_in_presets() {
+        let preset_hostlist_paths = [
             "--hostlist=/home/user/.local/share/vane/whitelist.txt",
             "--hostlist-exclude=/home/user/.local/share/vane/exclude.txt",
             "--hostlist=C:\\Users\\app\\AppData\\Local\\Vane\\hostlist.txt",
             "--hostlist=/var/lib/vane/whitelist.txt",
             "--hostlist=whitelist.txt",
         ];
-        for arg in valid_paths {
+        for arg in preset_hostlist_paths {
             assert!(
-                validate_preset_args(&[arg.to_string()]).is_ok(),
-                "Valid hostlist path was rejected: {arg}"
+                validate_preset_args(&[arg.to_string()]).is_err(),
+                "Hostlist arg must be rejected in user/remote presets: {arg}"
             );
         }
     }

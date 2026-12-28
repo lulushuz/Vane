@@ -363,6 +363,11 @@ pub fn run() {
                         RemoteFetchOutcome::SignatureInvalid => {
                             tracing::error!("CRITICAL WARNING: Remote presets (Gist) does not have a valid minisign signature!");
                         }
+                        RemoteFetchOutcome::VersionDowngrade { incoming, floor } => {
+                            tracing::error!(
+                                "CRITICAL WARNING: Rejected remote presets downgrade v{incoming} < v{floor}"
+                            );
+                        }
                     }
                 });
             }

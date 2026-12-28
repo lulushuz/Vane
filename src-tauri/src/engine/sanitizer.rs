@@ -6,14 +6,8 @@ const MAX_ARG_LEN: usize = 128;
 const ALLOWED_PREFIXES: &[&str] = &[
     "--filter-tcp=",
     "--filter-udp=",
-    "--filter-raw=",
     "--wf-tcp=",
     "--wf-udp=",
-    "--wf-raw=",
-    "--windivert=",
-    "tcp.",
-    "udp.",
-    "icmp.",
     "--qnum=",
     "--dpi-desync=",
     "--dpi-desync-split-pos=",
@@ -27,12 +21,9 @@ const ALLOWED_PREFIXES: &[&str] = &[
     "--dpi-desync-badseq-increment=",
     "--dpi-desync-fwmark=",
     "--wssize=",
-    "--hostlist=",
-    "--hostlist-exclude=",
 ];
 
 const ALLOWED_EXACT_ARGS: &[&str] = &[
-    "--windivert",
     "--dpi-desync-any-protocol",
     "--dpi-desync-autottl",
     "--debug",
@@ -80,51 +71,55 @@ fn is_allowed_hostlist_path(path: &str) -> bool {
     is_bare_file || is_vane_app_path
 }
 
+#[allow(dead_code)]
+pub(crate) fn validate_internal_hostlist_path(path: &str) -> Result<(), EngineError> {
+    if path.len() > MAX_HOSTLIST_ARG_LEN {
+        return Err(EngineError::InvalidPreset(format!(
+            "Hostlist path too long ({} > {} limit)",
+            path.len(),
+            MAX_HOSTLIST_ARG_LEN
+        )));
+    }
+    if path.is_empty() {
+        return Err(EngineError::InvalidPreset(
+            "Hostlist file path cannot be empty.".into(),
+        ));
+    }
+    for &ch in FORBIDDEN_HOSTLIST_CHARS {
+        if path.contains(ch) {
+            return Err(EngineError::InvalidPreset(format!(
+                "Unsafe character '{:?}' detected in hostlist path: \"{}\"",
+                ch,
+                sanitize_for_log(path)
+            )));
+        }
+    }
+    if path.contains("..") {
+        return Err(EngineError::InvalidPreset(format!(
+            "Path traversal detected in hostlist path: \"{}\"",
+            sanitize_for_log(path)
+        )));
+    }
+    if !is_allowed_hostlist_path(path) {
+        return Err(EngineError::InvalidPreset(format!(
+            "Hostlist path must be a .txt file under the Vane application data directory: \"{}\"",
+            sanitize_for_log(path)
+        )));
+    }
+    Ok(())
+}
+
 fn validate_single_arg(arg: &str) -> Result<(), EngineError> {
     if arg.is_empty() {
         return Err(EngineError::InvalidPreset(
-            "Boş argüman kabul edilmiyor.".into(),
+            "Empty argument is not accepted.".into(),
         ));
     }
 
-    if let Some(path) = arg
-        .strip_prefix("--hostlist=")
-        .or_else(|| arg.strip_prefix("--hostlist-exclude="))
-    {
-        if arg.len() > MAX_HOSTLIST_ARG_LEN {
-            return Err(EngineError::InvalidPreset(format!(
-                "Hostlist argümanı çok uzun ({} > {} limit)",
-                arg.len(),
-                MAX_HOSTLIST_ARG_LEN
-            )));
-        }
-        if path.is_empty() {
-            return Err(EngineError::InvalidPreset(
-                "Hostlist dosya yolu boş olamaz.".into(),
-            ));
-        }
-        for &ch in FORBIDDEN_HOSTLIST_CHARS {
-            if path.contains(ch) {
-                return Err(EngineError::InvalidPreset(format!(
-                    "Güvenli olmayan karakter '{:?}' hostlist yolunda tespit edildi: \"{}\"",
-                    ch,
-                    sanitize_for_log(arg)
-                )));
-            }
-        }
-        if path.contains("..") {
-            return Err(EngineError::InvalidPreset(format!(
-                "Path traversal tespit edildi: \"{}\"",
-                sanitize_for_log(arg)
-            )));
-        }
-        if !is_allowed_hostlist_path(path) {
-            return Err(EngineError::InvalidPreset(format!(
-                "Yalnızca Vane uygulama veri klasörü altındaki .txt hostlist dosyalarına izin verilir: \"{}\"",
-                sanitize_for_log(arg)
-            )));
-        }
-        return Ok(());
+    if arg.starts_with("--hostlist=") || arg.starts_with("--hostlist-exclude=") {
+        return Err(EngineError::InvalidPreset(
+            "Hostlist path arguments are forbidden in presets and injected internally only.".into(),
+        ));
     }
 
     if arg.len() > MAX_ARG_LEN {
@@ -182,6 +177,10 @@ fn validate_single_arg(arg: &str) -> Result<(), EngineError> {
         validate_number(value, 1, 100, "repeat count")?;
     } else if let Some(value) = arg.strip_prefix("--dpi-desync-split-pos=") {
         validate_split_positions(value)?;
+    } else if let Some(value) = arg.strip_prefix("--dpi-desync-split-seqovl=") {
+        validate_number(value, 1, 65_535, "split seqovl")?;
+    } else if let Some(value) = arg.strip_prefix("--dpi-desync-badseq-increment=") {
+        validate_badseq_increment(value)?;
     } else if let Some(value) = arg.strip_prefix("--wssize=") {
         validate_number(value, 1, 16_777_216, "TCP window")?;
     } else if let Some(value) = arg.strip_prefix("--qnum=") {
@@ -190,6 +189,18 @@ fn validate_single_arg(arg: &str) -> Result<(), EngineError> {
         validate_fwmark(value)?;
     }
 
+    Ok(())
+}
+
+fn validate_badseq_increment(value: &str) -> Result<(), EngineError> {
+    let parsed = value.parse::<i32>().map_err(|_| {
+        EngineError::InvalidPreset("badseq-increment must be a non-zero integer.".into())
+    })?;
+    if parsed == 0 {
+        return Err(EngineError::InvalidPreset(
+            "badseq-increment cannot be zero.".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -312,35 +323,49 @@ fn validate_split_positions(value: &str) -> Result<(), EngineError> {
 }
 
 fn validate_strategy(value: &str) -> Result<(), EngineError> {
-    const MODES: &[&str] = &[
-        "synack",
-        "syndata",
-        "fake",
-        "fakeknown",
-        "rst",
-        "rstack",
-        "hopbyhop",
-        "destopt",
-        "ipfrag1",
-        "multisplit",
-        "multidisorder",
-        "fakedsplit",
-        "fakeddisorder",
-        "hostfakesplit",
-        "ipfrag2",
-        "udplen",
-        "tamper",
-        "split",
-        "split2",
-        "disorder",
-        "disorder2",
-        "oob",
-        "oob2",
-    ];
-    if value.is_empty() || value.split(',').any(|mode| !MODES.contains(&mode)) {
+    use crate::config::validator::{DesyncMethod, MAX_DESYNC_METHODS};
+    use std::collections::HashSet;
+
+    if value.is_empty() {
         return Err(EngineError::InvalidPreset(
-            "Desync strategy is not supported by the bundled engine.".into(),
+            "Desync strategy cannot be empty.".into(),
         ));
+    }
+    let raw_methods: Vec<&str> = value.split(',').map(str::trim).collect();
+    if raw_methods.len() > MAX_DESYNC_METHODS {
+        return Err(EngineError::InvalidPreset(format!(
+            "Too many desync methods ({} > {MAX_DESYNC_METHODS}).",
+            raw_methods.len()
+        )));
+    }
+    let mut parsed = Vec::with_capacity(raw_methods.len());
+    let mut seen = HashSet::new();
+    for raw in &raw_methods {
+        let method = DesyncMethod::parse(raw).ok_or_else(|| {
+            EngineError::InvalidPreset(format!(
+                "Desync strategy '{raw}' is not supported by the bundled engine."
+            ))
+        })?;
+        if method == DesyncMethod::NoneMethod && raw_methods.len() > 1 {
+            return Err(EngineError::InvalidPreset(
+                "Desync method 'none' cannot be combined with other methods.".into(),
+            ));
+        }
+        if !seen.insert(method.clone()) {
+            return Err(EngineError::InvalidPreset(format!(
+                "Duplicate desync method '{raw}'."
+            )));
+        }
+        parsed.push(method);
+    }
+    for i in 0..parsed.len().saturating_sub(1) {
+        if parsed[i].phase() > parsed[i + 1].phase() {
+            return Err(EngineError::InvalidPreset(format!(
+                "Invalid desync phase ordering: '{}' precedes '{}'.",
+                raw_methods[i],
+                raw_methods[i + 1]
+            )));
+        }
     }
     Ok(())
 }
@@ -393,9 +418,9 @@ mod tests {
             "--dpi-desync-autottl".to_string(),
             "--wssize=1300".to_string(),
             "--filter-tcp=80".to_string(),
-            "--windivert".to_string(),
-            "tcp.DstPort==443".to_string(),
             "--qnum=200".to_string(),
+            "--dpi-desync-split-seqovl=2".to_string(),
+            "--dpi-desync-badseq-increment=-1000".to_string(),
         ];
         assert!(validate_preset_args(&args).is_ok());
     }
@@ -499,21 +524,35 @@ mod tests {
 
         let blocked_system_hostlist = vec!["--hostlist=C:/Windows/win.ini".to_string()];
         assert!(validate_preset_args(&blocked_system_hostlist).is_err());
-        let valid_app_hostlist =
+        let preset_hostlist =
             vec!["--hostlist=/home/user/.local/share/vane/whitelist.txt".to_string()];
-        assert!(validate_preset_args(&valid_app_hostlist).is_ok());
+        assert!(validate_preset_args(&preset_hostlist).is_err());
+        assert!(
+            validate_internal_hostlist_path("/home/user/.local/share/vane/whitelist.txt").is_ok()
+        );
+        assert!(validate_internal_hostlist_path("../etc/passwd").is_err());
+        assert!(validate_internal_hostlist_path("C:/Windows/win.ini").is_err());
     }
 
     #[test]
-    fn test_windivert_args_pass() {
-        let args = vec![
-            "--windivert".to_string(),
-            "--windivert=filter".to_string(),
-            "tcp.DstPort==443".to_string(),
-            "udp.DstPort==443".to_string(),
-            "icmp.Type==8".to_string(),
-        ];
-        assert!(validate_preset_args(&args).is_ok());
+    fn raw_windivert_and_file_read_args_are_rejected() {
+        for arg in [
+            "--windivert",
+            "--windivert=filter",
+            "--wf-raw=@secret.txt",
+            "--filter-raw=@secret.txt",
+            "tcp.DstPort==443",
+            "udp.DstPort==443",
+            "icmp.Type==8",
+            "--dpi-desync-split-seqovl=0",
+            "--dpi-desync-badseq-increment=0",
+            "--dpi-desync-badseq-increment=@file",
+        ] {
+            assert!(
+                validate_preset_args(&[arg.to_string()]).is_err(),
+                "forbidden arg unexpectedly passed: {arg}"
+            );
+        }
     }
 
     #[test]

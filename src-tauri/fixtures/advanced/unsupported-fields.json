@@ -7,7 +7,7 @@
     "--mss=1400",
     "--ipset=blocklist"
   ],
-  "valid": true,
+  "valid": false,
   "expectedCanonicalArgs": [
     "--wf-tcp=443",
     "--dpi-desync=fake"
