@@ -63,6 +63,7 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
         activeVariant === 'ready'
         || activeVariant === 'starting'
         || activeVariant === 'waitingForReadiness'
+        || activeVariant === 'recovering'
         || activeVariant === 'running';
       if (get().activePresetId === presetId && isEngineActive) {
         await get().stopEngine();

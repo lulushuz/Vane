@@ -56,6 +56,7 @@ export const translations = {
 
     // WidgetView & EngineHealthBadge
     statusConnecting: 'Bağlanıyor...',
+    statusRecovering: 'Yeniden bağlanıyor ({attempt}/{max})...',
     statusConnected: 'Bağlı',
     statusError: 'Hata',
     statusDisconnected: 'Bağlı Değil',
@@ -193,6 +194,7 @@ export const translations = {
 
     // WidgetView & EngineHealthBadge
     statusConnecting: 'Connecting...',
+    statusRecovering: 'Reconnecting ({attempt}/{max})...',
     statusConnected: 'Connected',
     statusError: 'Error',
     statusDisconnected: 'Disconnected',
@@ -282,6 +284,9 @@ export const structuredLogTemplates: Record<Language, Record<import('../types/ip
     ENGINE_STARTED: 'DPI bypass etkin. “{preset}” profili başarıyla çalışıyor (işlem {pid}).',
     ENGINE_STOPPED: 'DPI bypass tamamen durduruldu.',
     ENGINE_ALREADY_RUNNING: 'Motor etkin yapılandırma ile zaten çalışıyor; mevcut durum korundu.',
+    ENGINE_CRASH_RESTART_SCHEDULED: 'Motor (işlem {pid}) beklenmedik biçimde kapandı; yeniden başlatma denemesi {attempt}/{maxAttempts} ({delaySecs} sn sonra).',
+    ENGINE_CRASH_RECOVERED: 'Motor “{preset}” profiliyle başarıyla kurtarıldı (deneme {attempt}/{maxAttempts}).',
+    ENGINE_CRASH_RESTART_EXHAUSTED: 'Motor otomatik yeniden başlatma sınırına ({maxAttempts} deneme) ulaştı; elle başlatma gerekiyor.',
     DNS_AUTO_GUARD_APPLIED: 'ISS varsayılan DNS engellemesi tespit edildi. Sistem DNS ayarı otomatik olarak Cloudflare (1.1.1.1) yapıldı.',
     DNS_AUTO_GUARD_FAILED: 'Sistem DNS ayarı otomatik olarak uygulanamadı: {error}',
     DNS_FORWARDER_VERIFIED: 'DNS yönlendiricisi çalışıyor ve doğrulandı: protokol {protocol}, önbellek {cache}, reklam/kötü amaçlı alan filtresi {adblock}, bağlantı {proxy}, sağlık testi {target}.',
@@ -307,6 +312,9 @@ export const structuredLogTemplates: Record<Language, Record<import('../types/ip
     ENGINE_STARTED: 'DPI bypass is active. Profile “{preset}” is running successfully (process {pid}).',
     ENGINE_STOPPED: 'DPI bypass stopped completely.',
     ENGINE_ALREADY_RUNNING: 'Engine is already running with the active configuration; keeping current state.',
+    ENGINE_CRASH_RESTART_SCHEDULED: 'Engine (process {pid}) exited unexpectedly; scheduling restart attempt {attempt}/{maxAttempts} in {delaySecs}s.',
+    ENGINE_CRASH_RECOVERED: 'Engine recovered successfully with profile “{preset}” (attempt {attempt}/{maxAttempts}).',
+    ENGINE_CRASH_RESTART_EXHAUSTED: 'Engine reached the automatic restart limit ({maxAttempts} attempts); manual restart required.',
     DNS_AUTO_GUARD_APPLIED: 'ISP default DNS blocking detected. System DNS was automatically set to Cloudflare (1.1.1.1).',
     DNS_AUTO_GUARD_FAILED: 'System DNS could not be applied automatically: {error}',
     DNS_FORWARDER_VERIFIED: 'DNS forwarder is running and verified: protocol {protocol}, cache {cache}, ad/malware domain filter {adblock}, connection {proxy}, health target {target}.',

@@ -167,6 +167,28 @@ describe('WidgetView DOM interactions', () => {
       expect(screen.getByText('Engine failed')).toBeTruthy();
     });
   });
+
+  it('shows reconnecting progress during recovering status and cancels recovery on toggle click', async () => {
+    const user = userEvent.setup();
+    useEngineStore.setState({
+      status: { variant: 'recovering', attempt: 2, maxAttempts: 3, retryInSecs: 5 },
+    });
+
+    render(<WidgetView />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Reconnecting (2/3)...')).toBeTruthy();
+    });
+
+    const toggleBtn = screen.getByRole('button', { name: translations.en.toggleEngineAriaLabel }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(toggleBtn.disabled).toBe(false);
+    });
+    await user.click(toggleBtn);
+    await waitFor(() => {
+      expect(mockIpc.getCallsForCommand('stop_engine')).toHaveLength(1);
+    });
+  });
 });
 
 describe('DnsView DOM interactions', () => {

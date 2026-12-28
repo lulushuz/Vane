@@ -20,6 +20,11 @@ mod tests {
             revision: 7,
             fingerprint: "fp_abc".to_string(),
         };
+        let recovering = EngineStatus::Recovering {
+            attempt: 2,
+            max_attempts: 3,
+            retry_in_secs: 5,
+        };
         let error = EngineStatus::Error {
             message: "Driver failed".to_string(),
             code: Some("DRIVER_ERROR".to_string()),
@@ -43,6 +48,11 @@ mod tests {
         assert_eq!(ready_json["generation"], 2);
         assert_eq!(ready_json["revision"], 7);
         assert_eq!(ready_json["fingerprint"], "fp_abc");
+        let recovering_json = serde_json::to_value(&recovering).unwrap();
+        assert_eq!(recovering_json["variant"], "recovering");
+        assert_eq!(recovering_json["attempt"], 2);
+        assert_eq!(recovering_json["maxAttempts"], 3);
+        assert_eq!(recovering_json["retryInSecs"], 5);
         assert!(serde_json::to_string(&error)
             .unwrap()
             .contains("DRIVER_ERROR"));

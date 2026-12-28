@@ -60,6 +60,15 @@ enum CoordinatorCommand {
     WatchdogRollback {
         reply: oneshot::Sender<bool>,
     },
+    HandleEngineCrash {
+        crashed_pid: u32,
+        generation: u64,
+    },
+    ExecuteCrashRestart {
+        token: u64,
+        attempt: u32,
+        max_attempts: u32,
+    },
     Autostart {
         reply: oneshot::Sender<()>,
     },
@@ -148,6 +157,72 @@ impl RuntimeCoordinator {
         };
         tauri::async_runtime::spawn(async move {
             tracing::info!("RuntimeCoordinator actor loop started.");
+            let mut crash_tracker = crate::engine::recovery::CrashRestartTracker::new();
+            let mut user_desired_running = false;
+            let mut active_engine_generation = 0u64;
+            let mut recovery_token = 0u64;
+            let mut recovery_cancel: Option<oneshot::Sender<()>> = None;
+
+            let cancel_pending_recovery =
+                |token: &mut u64, cancel: &mut Option<oneshot::Sender<()>>| {
+                    *token = token.wrapping_add(1);
+                    if let Some(tx) = cancel.take() {
+                        let _ = tx.send(());
+                    }
+                };
+
+            let schedule_restart = |attempt: u32,
+                                    max_attempts: u32,
+                                    delay: std::time::Duration,
+                                    crashed_pid: Option<u32>,
+                                    token: &mut u64,
+                                    cancel: &mut Option<oneshot::Sender<()>>,
+                                    app: &AppHandle,
+                                    state: &crate::AppState| {
+                cancel_pending_recovery(token, cancel);
+                let scheduled_token = *token;
+                let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+                *cancel = Some(cancel_tx);
+                state.engine_manager.set_recovering_status(
+                    attempt,
+                    max_attempts,
+                    delay.as_secs(),
+                    app,
+                );
+                state
+                    .coordinator
+                    .publish_snapshot(app, state, |_| {}, false);
+                let mut params = std::collections::BTreeMap::new();
+                if let Some(pid) = crashed_pid {
+                    params.insert("pid".into(), pid.to_string());
+                }
+                params.insert("attempt".into(), attempt.to_string());
+                params.insert("maxAttempts".into(), max_attempts.to_string());
+                params.insert("delaySecs".into(), delay.as_secs().to_string());
+                crate::ipc::emit_structured_log(
+                    app,
+                    crate::ipc::StructuredLogEvent::new(
+                        crate::ipc::StructuredLogCode::EngineCrashRestartScheduled,
+                        crate::ipc::LogCategory::Engine,
+                        crate::ipc::LogLevel::Warn,
+                        params,
+                    ),
+                );
+                let tx = state.coordinator.tx.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {
+                            let _ = tx.send(CoordinatorCommand::ExecuteCrashRestart {
+                                token: scheduled_token,
+                                attempt,
+                                max_attempts,
+                            }).await;
+                        }
+                        _ = &mut cancel_rx => {}
+                    }
+                });
+            };
+
             while let Some(cmd) = rx.recv().await {
                 let Some(state) = app.try_state::<crate::AppState>() else {
                     tracing::error!("RuntimeCoordinator received command before AppState existed.");
@@ -155,6 +230,8 @@ impl RuntimeCoordinator {
                 };
                 match cmd {
                     CoordinatorCommand::StartEngine { preset_id, reply } => {
+                        cancel_pending_recovery(&mut recovery_token, &mut recovery_cancel);
+                        crash_tracker.reset();
                         let res = crate::commands::start_engine_with_dns_guard_inner(
                             preset_id.clone(),
                             &app,
@@ -166,6 +243,10 @@ impl RuntimeCoordinator {
                         let live_ks = crate::engine::manager::kill_switch_enabled();
                         match &res {
                             Ok(_) => {
+                                user_desired_running = true;
+                                active_engine_generation =
+                                    state.engine_manager.current_generation();
+                                crash_tracker.mark_ready(std::time::Instant::now());
                                 state.coordinator.publish_snapshot(
                                     &app,
                                     state.inner(),
@@ -178,6 +259,7 @@ impl RuntimeCoordinator {
                                 );
                             }
                             Err(_) => {
+                                user_desired_running = false;
                                 state.coordinator.publish_snapshot(
                                     &app,
                                     state.inner(),
@@ -192,6 +274,9 @@ impl RuntimeCoordinator {
                         let _ = reply.send(res);
                     }
                     CoordinatorCommand::StopEngine { reply } => {
+                        cancel_pending_recovery(&mut recovery_token, &mut recovery_cancel);
+                        user_desired_running = false;
+                        crash_tracker.reset();
                         let res = state.engine_manager.stop(&app).await;
                         state
                             .coordinator
@@ -205,6 +290,11 @@ impl RuntimeCoordinator {
                                 .await;
                         if let Ok(ref status) = res {
                             if status.stage != BypassApplyStage::Superseded && !status.superseded {
+                                if status.engine_running {
+                                    active_engine_generation =
+                                        state.engine_manager.current_generation();
+                                    crash_tracker.mark_ready(std::time::Instant::now());
+                                }
                                 let live_forwarder =
                                     state.forwarder.lock().map(|g| g.is_some()).unwrap_or(false);
                                 let next_ks = if status.stage == BypassApplyStage::RolledBack {
@@ -405,8 +495,173 @@ impl RuntimeCoordinator {
                         }
                         let _ = reply.send(ok);
                     }
+                    CoordinatorCommand::HandleEngineCrash {
+                        crashed_pid,
+                        generation,
+                    } => {
+                        if !user_desired_running || generation != active_engine_generation {
+                            tracing::debug!(
+                                crashed_pid,
+                                generation,
+                                active_engine_generation,
+                                user_desired_running,
+                                "Ignoring stale or user-stopped engine crash notification."
+                            );
+                            continue;
+                        }
+                        match crash_tracker.record_crash(std::time::Instant::now()) {
+                            crate::engine::recovery::CrashRecoveryDecision::Restart {
+                                attempt,
+                                max_attempts,
+                                delay,
+                            } => {
+                                schedule_restart(
+                                    attempt,
+                                    max_attempts,
+                                    delay,
+                                    Some(crashed_pid),
+                                    &mut recovery_token,
+                                    &mut recovery_cancel,
+                                    &app,
+                                    state.inner(),
+                                );
+                            }
+                            crate::engine::recovery::CrashRecoveryDecision::Exhausted {
+                                max_attempts,
+                            } => {
+                                user_desired_running = false;
+                                state.engine_manager.set_crash_exhausted_status(
+                                    format!(
+                                        "Engine exited unexpectedly and reached the auto-restart limit ({max_attempts} attempts)."
+                                    ),
+                                    &app,
+                                );
+                                state.coordinator.publish_snapshot(
+                                    &app,
+                                    state.inner(),
+                                    |_| {},
+                                    false,
+                                );
+                                let mut params = std::collections::BTreeMap::new();
+                                params.insert("maxAttempts".into(), max_attempts.to_string());
+                                crate::ipc::emit_structured_log(
+                                    &app,
+                                    crate::ipc::StructuredLogEvent::new(
+                                        crate::ipc::StructuredLogCode::EngineCrashRestartExhausted,
+                                        crate::ipc::LogCategory::Engine,
+                                        crate::ipc::LogLevel::Error,
+                                        params,
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    CoordinatorCommand::ExecuteCrashRestart {
+                        token,
+                        attempt,
+                        max_attempts,
+                    } => {
+                        if token != recovery_token || !user_desired_running {
+                            continue;
+                        }
+                        recovery_cancel = None;
+                        let preset_id = state.coordinator.current_settings().active_preset_id;
+                        match crate::commands::start_engine_with_dns_guard_inner(
+                            preset_id.clone(),
+                            &app,
+                            state.inner(),
+                        )
+                        .await
+                        {
+                            Ok(_) => {
+                                active_engine_generation =
+                                    state.engine_manager.current_generation();
+                                crash_tracker.mark_ready(std::time::Instant::now());
+                                state.coordinator.publish_snapshot(
+                                    &app,
+                                    state.inner(),
+                                    |_| {},
+                                    false,
+                                );
+                                let mut params = std::collections::BTreeMap::new();
+                                params.insert("preset".into(), preset_id);
+                                params.insert("attempt".into(), attempt.to_string());
+                                params.insert("maxAttempts".into(), max_attempts.to_string());
+                                crate::ipc::emit_structured_log(
+                                    &app,
+                                    crate::ipc::StructuredLogEvent::new(
+                                        crate::ipc::StructuredLogCode::EngineCrashRecovered,
+                                        crate::ipc::LogCategory::Engine,
+                                        crate::ipc::LogLevel::Info,
+                                        params,
+                                    ),
+                                );
+                            }
+                            Err(err) => {
+                                match crash_tracker.record_crash(std::time::Instant::now()) {
+                                    crate::engine::recovery::CrashRecoveryDecision::Restart {
+                                        attempt: next_attempt,
+                                        max_attempts: next_max,
+                                        delay,
+                                    } => {
+                                        schedule_restart(
+                                            next_attempt,
+                                            next_max,
+                                            delay,
+                                            None,
+                                            &mut recovery_token,
+                                            &mut recovery_cancel,
+                                            &app,
+                                            state.inner(),
+                                        );
+                                    }
+                                    crate::engine::recovery::CrashRecoveryDecision::Exhausted {
+                                        max_attempts: exhausted_max,
+                                    } => {
+                                        user_desired_running = false;
+                                        state.engine_manager.set_crash_exhausted_status(
+                                            format!(
+                                                "Engine auto-restart failed after {exhausted_max} attempts: {err}"
+                                            ),
+                                            &app,
+                                        );
+                                        state.coordinator.publish_snapshot(
+                                            &app,
+                                            state.inner(),
+                                            |_| {},
+                                            false,
+                                        );
+                                        let mut params = std::collections::BTreeMap::new();
+                                        params.insert(
+                                            "maxAttempts".into(),
+                                            exhausted_max.to_string(),
+                                        );
+                                        crate::ipc::emit_structured_log(
+                                            &app,
+                                            crate::ipc::StructuredLogEvent::new(
+                                                crate::ipc::StructuredLogCode::EngineCrashRestartExhausted,
+                                                crate::ipc::LogCategory::Engine,
+                                                crate::ipc::LogLevel::Error,
+                                                params,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
                     CoordinatorCommand::Autostart { reply } => {
+                        cancel_pending_recovery(&mut recovery_token, &mut recovery_cancel);
+                        crash_tracker.reset();
                         crate::autostart_engine_with_last_preset_inner(&app, state.inner()).await;
+                        if matches!(
+                            state.engine_manager.current_status(),
+                            EngineStatus::Ready { .. }
+                        ) {
+                            user_desired_running = true;
+                            active_engine_generation = state.engine_manager.current_generation();
+                            crash_tracker.mark_ready(std::time::Instant::now());
+                        }
                         let live_forwarder =
                             state.forwarder.lock().map(|g| g.is_some()).unwrap_or(false);
                         let live_ks = crate::engine::manager::kill_switch_enabled();
@@ -425,6 +680,9 @@ impl RuntimeCoordinator {
                         let _ = reply.send(());
                     }
                     CoordinatorCommand::Shutdown { reply } => {
+                        cancel_pending_recovery(&mut recovery_token, &mut recovery_cancel);
+                        user_desired_running = false;
+                        crash_tracker.reset();
                         let _ = state.engine_manager.stop(&app).await;
                         let disabled = disabled_dns_candidate();
                         if let Err(err) = state
@@ -551,6 +809,19 @@ impl RuntimeCoordinator {
         .map_err(|msg| {
             IpcError::runtime("set_dns_provider_selection", "COORDINATOR_UNAVAILABLE", msg)
         })?
+    }
+
+    pub fn notify_engine_crash(&self, crashed_pid: u32, generation: u64) {
+        if let Err(err) = self.tx.try_send(CoordinatorCommand::HandleEngineCrash {
+            crashed_pid,
+            generation,
+        }) {
+            tracing::warn!(
+                crashed_pid,
+                generation,
+                "Could not enqueue engine crash notification: {err}"
+            );
+        }
     }
 
     pub async fn watchdog_rollback(&self) -> bool {

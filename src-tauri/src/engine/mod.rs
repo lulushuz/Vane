@@ -8,6 +8,7 @@ pub(crate) mod runtime_state;
 
 pub mod manager;
 pub mod process;
+pub mod recovery;
 pub mod sanitizer;
 
 pub use error::EngineError;

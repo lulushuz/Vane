@@ -32,7 +32,8 @@ export function WidgetView() {
 
   const [isActionLoading, setIsActionLoading] = useState(false);
   const isRunning = status.variant === 'ready' || status.variant === 'running';
-  const isStarting = status.variant === 'starting' || status.variant === 'waitingForReadiness';
+  const isRecovering = status.variant === 'recovering';
+  const isStarting = status.variant === 'starting' || status.variant === 'waitingForReadiness' || isRecovering;
   const isError = status.variant === 'error';
 
   const [isStopping, setIsStopping] = useState(false);
@@ -287,13 +288,17 @@ export function WidgetView() {
         )}
 
         <div className={`${styles.statusText} ${isRunning ? styles.textOn : isError ? styles.textError : styles.textOff}`}>
-          {isStarting
-            ? t.statusConnecting
-            : isRunning
-              ? t.statusConnected
-              : isError
-                ? t.statusError
-                : t.statusDisconnected}
+          {isRecovering && status.variant === 'recovering'
+            ? t.statusRecovering
+                .replace('{attempt}', String(status.attempt))
+                .replace('{max}', String(status.maxAttempts))
+            : isStarting
+              ? t.statusConnecting
+              : isRunning
+                ? t.statusConnected
+                : isError
+                  ? t.statusError
+                  : t.statusDisconnected}
         </div>
 
         <EngineHealthBadge />

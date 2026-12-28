@@ -27,6 +27,13 @@ pub enum EngineStatus {
     WaitingForReadiness {
         pid: u32,
     },
+    Recovering {
+        attempt: u32,
+        #[serde(rename = "maxAttempts")]
+        max_attempts: u32,
+        #[serde(rename = "retryInSecs")]
+        retry_in_secs: u64,
+    },
     Ready {
         pid: u32,
         generation: u64,
@@ -380,6 +387,7 @@ impl EngineManager {
                 tokio::spawn(async move {
                     watch_process(
                         pid,
+                        generation,
                         app_handle,
                         state_clone,
                         status_clone,
@@ -575,6 +583,41 @@ impl EngineManager {
             .lock()
             .map(|s| s.clone())
             .unwrap_or(EngineStatus::Stopped)
+    }
+
+    pub(crate) fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_recovering_status(
+        &self,
+        attempt: u32,
+        max_attempts: u32,
+        retry_in_secs: u64,
+        dispatcher: &impl EngineEventDispatcher,
+    ) {
+        self.set_status(
+            EngineStatus::Recovering {
+                attempt,
+                max_attempts,
+                retry_in_secs,
+            },
+            dispatcher,
+        );
+    }
+
+    pub(crate) fn set_crash_exhausted_status(
+        &self,
+        message: String,
+        dispatcher: &impl EngineEventDispatcher,
+    ) {
+        self.set_status(
+            EngineStatus::Error {
+                message,
+                code: Some("ENGINE_CRASH_LIMIT_REACHED".into()),
+            },
+            dispatcher,
+        );
     }
 
     fn set_status(&self, new_status: EngineStatus, dispatcher: &impl EngineEventDispatcher) {
@@ -1046,6 +1089,7 @@ async fn spawn_and_run_prepared(
 
 async fn watch_process(
     pid: u32,
+    generation: u64,
     app: AppHandle,
     state: Arc<Mutex<EngineState>>,
     status: Arc<Mutex<EngineStatus>>,
@@ -1063,14 +1107,11 @@ async fn watch_process(
         if !is_process_alive(pid) {
             tracing::warn!("Engine process (PID {}) died unexpectedly.", pid);
 
-            let error = EngineError::IoError(
-                "Owned engine process exited unexpectedly; explicit restart required".into(),
-            );
             let dead_handle = {
                 if let Ok(mut guard) = state.lock() {
                     if matches!(&*guard, EngineState::Running { handle } if handle.pid() == pid) {
                         if let EngineState::Running { handle } =
-                            std::mem::replace(&mut *guard, EngineState::Failed(error))
+                            std::mem::replace(&mut *guard, EngineState::Idle)
                         {
                             Some(handle)
                         } else {
@@ -1090,12 +1131,16 @@ async fn watch_process(
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clear_active();
-            set_status_error(
-                &status,
-                &app,
-                "Engine process exited unexpectedly. Automatic restart is disabled.".into(),
-                Some("ENGINE_CRASH_OBSERVED".into()),
-            );
+            if let Some(app_state) = app.try_state::<crate::AppState>() {
+                app_state.coordinator.notify_engine_crash(pid, generation);
+            } else {
+                set_status_error(
+                    &status,
+                    &app,
+                    "Engine process exited unexpectedly.".into(),
+                    Some("ENGINE_CRASH_OBSERVED".into()),
+                );
+            }
             break;
         }
     }
