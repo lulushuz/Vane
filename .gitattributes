@@ -4,3 +4,7 @@
 # Enforce LF for preset JSON files to guarantee identical byte sizes across Windows & Linux checkout
 presets/*.json text eol=lf
 src-tauri/security/*.json text eol=lf
+
+# Enforce LF for Linux shell helpers and Polkit assets so embedded SHA-256 digests match across OS checkouts
+*.sh text eol=lf
+src-tauri/src/platform/linux/assets/* text eol=lf

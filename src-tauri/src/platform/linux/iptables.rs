@@ -99,6 +99,61 @@ pub fn render_iptables_step_args(step: &LinuxFirewallStep) -> Option<(String, Ve
     }
 }
 
+pub fn render_iptables_multiport_step_args(step: &LinuxFirewallStep) -> Vec<(String, Vec<String>)> {
+    match step {
+        LinuxFirewallStep::AddRule { table, chain, rule }
+        | LinuxFirewallStep::RemoveRule { table, chain, rule } => {
+            let verb = if matches!(step, LinuxFirewallStep::AddRule { .. }) {
+                "-A"
+            } else {
+                "-D"
+            };
+            let chunks =
+                crate::platform::linux::helper::chunk_iptables_multiport_ranges(&rule.port_ranges);
+            chunks
+                .into_iter()
+                .map(|chunk| {
+                    let ports: Vec<String> = chunk
+                        .into_iter()
+                        .map(|r| {
+                            if r.start == r.end {
+                                format!("{}", r.start)
+                            } else {
+                                format!("{}:{}", r.start, r.end)
+                            }
+                        })
+                        .collect();
+                    (
+                        "iptables".into(),
+                        vec![
+                            "-t".into(),
+                            resolve_table(table).into(),
+                            verb.into(),
+                            chain.clone(),
+                            "-p".into(),
+                            rule.protocol.clone(),
+                            "-m".into(),
+                            "multiport".into(),
+                            "--dports".into(),
+                            ports.join(","),
+                            "-j".into(),
+                            "NFQUEUE".into(),
+                            "--queue-num".into(),
+                            rule.queue_number.to_string(),
+                            "--queue-bypass".into(),
+                            "-m".into(),
+                            "comment".into(),
+                            "--comment".into(),
+                            rule.comment.clone(),
+                        ],
+                    )
+                })
+                .collect()
+        }
+        other => render_iptables_step_args(other).into_iter().collect(),
+    }
+}
+
 pub fn render_iptables_mark_bypass(table: &str, chain: &str) -> (String, Vec<String>) {
     (
         "iptables".into(),

@@ -21,20 +21,45 @@ pub trait LinuxFirewallExecutor: Send + Sync {
 
 pub struct SystemLinuxFirewallExecutor {
     runner: Arc<dyn LinuxCommandRunner>,
+    batched_linux: bool,
 }
 
 impl Default for SystemLinuxFirewallExecutor {
     fn default() -> Self {
-        Self {
-            runner: Arc::new(SystemLinuxCommandRunner),
-        }
+        Self::for_runtime()
     }
 }
 
 impl SystemLinuxFirewallExecutor {
+    pub fn for_runtime() -> Self {
+        #[cfg(target_os = "linux")]
+        let batched_linux = crate::platform::linux::helper::is_any_verified_net_helper_installed();
+        #[cfg(not(target_os = "linux"))]
+        let batched_linux = false;
+
+        Self {
+            runner: Arc::new(SystemLinuxCommandRunner),
+            batched_linux,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn with_runner(runner: Arc<dyn LinuxCommandRunner>) -> Self {
-        Self { runner }
+        Self {
+            runner,
+            batched_linux: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_runner_batched(
+        runner: Arc<dyn LinuxCommandRunner>,
+        batched_linux: bool,
+    ) -> Self {
+        Self {
+            runner,
+            batched_linux,
+        }
     }
 }
 
@@ -121,6 +146,19 @@ impl LinuxFirewallExecutor for SystemLinuxFirewallExecutor {
     }
 
     fn apply(&self, plan: &LinuxFilterPlan) -> Result<Vec<LinuxFirewallStep>, LinuxPlatformError> {
+        if self.batched_linux {
+            let command = crate::platform::linux::helper::build_filter_apply_command(plan)?;
+            let result = run_checked(self.runner.as_ref(), "apply", plan.backend, 0, command);
+            return match (plan.backend, result) {
+                (_, Ok(())) => Ok(plan.apply_steps.clone()),
+                (LinuxFirewallBackend::Nftables, Err(message)) => {
+                    Err(LinuxPlatformError::NftablesBatchFailed(message))
+                }
+                (LinuxFirewallBackend::Iptables, Err(message)) => {
+                    Err(LinuxPlatformError::IptablesStepFailed(message))
+                }
+            };
+        }
         match plan.backend {
             LinuxFirewallBackend::Nftables => {
                 let batch = render_nftables_batch(plan);
@@ -178,6 +216,16 @@ impl LinuxFirewallExecutor for SystemLinuxFirewallExecutor {
     }
 
     fn remove(&self, plan: &LinuxFilterPlan) -> Result<(), LinuxPlatformError> {
+        if self.batched_linux {
+            let command = crate::platform::linux::helper::build_filter_cleanup_command(
+                plan.backend,
+                &plan.ownership.table_name,
+                &plan.ownership.chain_name,
+                !plan.ipv6_rules.is_empty(),
+            )?;
+            return run_checked(self.runner.as_ref(), "remove", plan.backend, 0, command)
+                .map_err(LinuxPlatformError::RuleRemovalFailed);
+        }
         match plan.backend {
             LinuxFirewallBackend::Nftables => {
                 let cleanup = render_nftables_cleanup(plan);
@@ -479,5 +527,38 @@ mod tests {
             iptables_plan.apply_steps
         );
         iptables.remove(&iptables_plan).unwrap();
+    }
+
+    #[test]
+    fn batched_linux_executor_dispatches_single_typed_helper_commands() {
+        let nft_runner = Arc::new(FakeLinuxCommandRunner::success(2));
+        let nft = SystemLinuxFirewallExecutor::with_runner_batched(nft_runner.clone(), true);
+        let nft_plan = plan(LinuxFirewallBackend::Nftables);
+        assert_eq!(nft.apply(&nft_plan).unwrap(), nft_plan.apply_steps);
+        nft.remove(&nft_plan).unwrap();
+        let nft_cmds = nft_runner.commands();
+        assert_eq!(nft_cmds.len(), 2);
+        assert_eq!(
+            nft_cmds[0].program,
+            crate::platform::linux::helper::VANE_NET_HELPER_PATH
+        );
+        assert_eq!(nft_cmds[0].args[0], "filter-apply");
+        assert_eq!(nft_cmds[0].args[1], "nft");
+        assert!(nft_cmds[0].stdin.is_none());
+        assert_eq!(nft_cmds[1].args[0], "filter-cleanup");
+
+        let ipt_runner = Arc::new(FakeLinuxCommandRunner::new(vec![
+            output(Some(0), ""),
+            output(Some(1), "permission denied"),
+        ]));
+        let ipt = SystemLinuxFirewallExecutor::with_runner_batched(ipt_runner.clone(), true);
+        let ipt_plan = plan(LinuxFirewallBackend::Iptables);
+        assert_eq!(ipt.apply(&ipt_plan).unwrap(), ipt_plan.apply_steps);
+        assert!(ipt.remove(&ipt_plan).is_err());
+        let ipt_cmds = ipt_runner.commands();
+        assert_eq!(ipt_cmds.len(), 2);
+        assert_eq!(ipt_cmds[0].args[0], "filter-apply");
+        assert_eq!(ipt_cmds[0].args[1], "iptables");
+        assert_eq!(ipt_cmds[1].args[0], "filter-cleanup");
     }
 }

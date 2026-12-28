@@ -1,0 +1,12 @@
+// Least-privilege Polkit rule for Vane's strictly typed network helper.
+// Permits only local active desktop sessions belonging to wheel or sudo.
+// On Polkit < 0.106 (no JavaScript rules engine), Polkit falls back to the
+// policy action's auth_admin_keep default in com.vane.dpi.net-helper.policy.
+polkit.addRule(function(action, subject) {
+    if (action.id === "com.vane.dpi.net-helper" &&
+        subject.local &&
+        subject.active &&
+        (subject.isInGroup("wheel") || subject.isInGroup("sudo"))) {
+        return polkit.Result.YES;
+    }
+});

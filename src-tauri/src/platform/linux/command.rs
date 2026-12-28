@@ -39,12 +39,16 @@ impl LinuxCommandRunner for SystemLinuxCommandRunner {
         #[cfg(not(unix))]
         let is_root = false;
 
+        let is_helper = command.program == crate::platform::linux::helper::VANE_NET_HELPER_PATH;
         let requires_elevation = !is_root
-            && matches!(
-                command.program.as_str(),
-                "nft" | "iptables" | "ip6tables" | "sysctl"
-            );
-        let resolved_program = if matches!(
+            && (is_helper
+                || matches!(
+                    command.program.as_str(),
+                    "nft" | "iptables" | "ip6tables" | "sysctl"
+                ));
+        let resolved_program = if is_helper {
+            command.program.clone()
+        } else if matches!(
             command.program.as_str(),
             "nft" | "iptables" | "ip6tables" | "sysctl"
         ) {
@@ -60,7 +64,11 @@ impl LinuxCommandRunner for SystemLinuxCommandRunner {
             command.program.clone()
         };
         let mut process = if requires_elevation {
-            let mut cmd = Command::new("pkexec");
+            let pkexec_bin = ["/usr/bin/pkexec", "/bin/pkexec"]
+                .into_iter()
+                .find(|candidate| std::path::Path::new(candidate).exists())
+                .unwrap_or("pkexec");
+            let mut cmd = Command::new(pkexec_bin);
             cmd.arg(&resolved_program).args(&command.args);
             cmd
         } else {
@@ -78,28 +86,43 @@ impl LinuxCommandRunner for SystemLinuxCommandRunner {
         let mut child = process
             .spawn()
             .map_err(|error| LinuxCommandRunError::Spawn(error.to_string()))?;
-        if let Some(payload) = command.stdin.as_ref() {
-            let write_result = child
-                .stdin
-                .take()
-                .ok_or_else(|| {
-                    LinuxCommandRunError::StdinWrite("stdin pipe was unavailable".into())
-                })
-                .and_then(|mut stdin| {
-                    stdin
-                        .write_all(payload)
+
+        // Stream stdin on a scoped thread while draining stdout/stderr so payloads >64 KiB cannot deadlock.
+        let (write_result, output_result) = if let Some(payload) = command.stdin.as_deref() {
+            let mut stdin = child.stdin.take();
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(move || -> Result<(), LinuxCommandRunError> {
+                    let mut pipe = stdin.take().ok_or_else(|| {
+                        LinuxCommandRunError::StdinWrite("stdin pipe was unavailable".into())
+                    })?;
+                    pipe.write_all(payload)
                         .map_err(|error| LinuxCommandRunError::StdinWrite(error.to_string()))
                 });
-            if let Err(error) = write_result {
-                let _ = child.kill();
-                let _ = child.wait();
+                let output = child
+                    .wait_with_output()
+                    .map_err(|error| LinuxCommandRunError::Wait(error.to_string()));
+                let write_res = writer.join().unwrap_or_else(|_| {
+                    Err(LinuxCommandRunError::StdinWrite(
+                        "stdin writer thread panicked".into(),
+                    ))
+                });
+                (write_res, output)
+            })
+        } else {
+            (
+                Ok(()),
+                child
+                    .wait_with_output()
+                    .map_err(|error| LinuxCommandRunError::Wait(error.to_string())),
+            )
+        };
+
+        let output = output_result?;
+        if let Err(error) = write_result {
+            if output.status.success() {
                 return Err(error);
             }
         }
-
-        let output = child
-            .wait_with_output()
-            .map_err(|error| LinuxCommandRunError::Wait(error.to_string()))?;
         Ok(LinuxCommandOutput {
             exit_code: output.status.code(),
             stdout: output.stdout,
