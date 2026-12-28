@@ -533,6 +533,18 @@ impl DnsTransactionManager {
         );
         #[cfg(target_os = "linux")]
         if verified.kill_switch {
+            let app_for_helper = app.clone();
+            tokio::task::spawn_blocking(move || {
+                if !crate::platform::linux::helper::is_any_verified_net_helper_installed() {
+                    crate::platform::linux::capabilities::ensure_linux_capabilities(&app_for_helper)
+                        .map_err(|error| error.to_string())
+                } else {
+                    Ok(())
+                }
+            })
+            .await
+            .map_err(|error| format!("Linux helper bootstrap task failed: {error}"))??;
+
             firewall_plan.ownership.linux_backend = tokio::task::spawn_blocking(|| {
                 let caps = crate::platform::linux::probe_linux_capabilities().ok()?;
                 if caps.nftables_available {

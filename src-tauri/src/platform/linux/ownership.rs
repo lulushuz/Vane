@@ -25,7 +25,7 @@ impl LinuxRuleOwnership {
         let inst_prefix = crate::dns::kill_switch::installation_short_prefix(installation_id, 8);
         let instance_prefix = crate::dns::kill_switch::safe_identifier_prefix(instance_id, 8);
 
-        let table_name = format!("vane_tbl_{}", inst_prefix);
+        let table_name = format!("vane_tbl_{}_g{}", inst_prefix, generation);
         let chain_name = format!("vane_chn_{}_g{}", instance_prefix, generation);
 
         Self {

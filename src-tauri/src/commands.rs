@@ -1358,18 +1358,6 @@ pub async fn sync_bypass_config(
     state: State<'_, AppState>,
 ) -> Result<BypassConfigStatus, IpcError> {
     const OPERATION: &str = "sync_bypass_config";
-    let _exclusive = state
-        .exclusive_operations
-        .try_acquire(crate::operation::ExclusiveOperation::PatternTransaction(
-            format!("pattern-{}", std::process::id()),
-        ))
-        .map_err(|owner| {
-            IpcError::runtime(
-                OPERATION,
-                "RUNTIME_BUSY",
-                format!("Runtime is busy with {owner:?}"),
-            )
-        })?;
     let _sync_guard = state.bypass_sync.lock().await;
 
     if mode != "all" && mode != "whitelist" && mode != "blacklist" {

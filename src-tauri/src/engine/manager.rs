@@ -87,7 +87,9 @@ pub enum EngineState {
     Running {
         handle: Box<ProcessHandle>,
     },
-    Stopping,
+    Stopping {
+        done: Arc<tokio::sync::Notify>,
+    },
     Failed(EngineError),
 }
 
@@ -286,7 +288,7 @@ impl EngineManager {
             match &*state_lock {
                 EngineState::Running { .. }
                 | EngineState::Starting { .. }
-                | EngineState::Stopping => {
+                | EngineState::Stopping { .. } => {
                     return Err(EngineError::AlreadyRunning);
                 }
                 _ => {}
@@ -450,7 +452,12 @@ impl EngineManager {
     }
 
     pub async fn stop(&self, dispatcher: &impl EngineEventDispatcher) -> Result<(), EngineError> {
-        let mut handle = {
+        enum StopAction {
+            Wait(Arc<tokio::sync::Notify>),
+            Terminate(Box<ProcessHandle>, Arc<tokio::sync::Notify>),
+        }
+
+        let action = {
             let mut state = self.state.lock().map_err(|_| {
                 tracing::error!("State lock poisoned (stop phase).");
                 self.set_status(
@@ -463,7 +470,13 @@ impl EngineManager {
                 EngineError::IoError("State lock poisoned".into())
             })?;
 
-            match std::mem::replace(&mut *state, EngineState::Stopping) {
+            let stop_done = Arc::new(tokio::sync::Notify::new());
+            match std::mem::replace(
+                &mut *state,
+                EngineState::Stopping {
+                    done: Arc::clone(&stop_done),
+                },
+            ) {
                 EngineState::Idle | EngineState::Failed(_) => {
                     *state = EngineState::Idle;
                     self.runtime_config_state()
@@ -473,9 +486,11 @@ impl EngineManager {
                     self.set_status(EngineStatus::Stopped, dispatcher);
                     return Ok(());
                 }
-                EngineState::Stopping => {
-                    *state = EngineState::Stopping;
-                    return Ok(());
+                EngineState::Stopping { done } => {
+                    *state = EngineState::Stopping {
+                        done: Arc::clone(&done),
+                    };
+                    StopAction::Wait(done)
                 }
                 EngineState::Starting { cancel, .. } => {
                     let _ = cancel.send(());
@@ -488,44 +503,58 @@ impl EngineManager {
                     tracing::info!("Engine startup cancelled.");
                     return Ok(());
                 }
-                EngineState::Running { handle } => handle,
+                EngineState::Running { handle } => StopAction::Terminate(handle, stop_done),
             }
         };
 
+        let (mut handle, stop_done) = match action {
+            StopAction::Wait(done) => {
+                done.notified().await;
+                return Ok(());
+            }
+            StopAction::Terminate(handle, done) => (handle, done),
+        };
+
         let termination = handle.terminate().await;
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| EngineError::IoError("State lock poisoned after kill".into()))?;
-        match termination {
-            Ok(()) => {
-                *state = EngineState::Idle;
-                self.runtime_config_state()
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clear_active();
-                self.set_status(EngineStatus::Stopped, dispatcher);
-                tracing::info!(structured = true, "Engine stopped.");
-                crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
-                    crate::ipc::StructuredLogCode::EngineStopped,
-                    crate::ipc::LogCategory::Engine,
-                    crate::ipc::LogLevel::Info,
-                    std::collections::BTreeMap::new(),
-                ));
-                Ok(())
+        let result = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| EngineError::IoError("State lock poisoned after kill".into()))?;
+            match termination {
+                Ok(()) => {
+                    *state = EngineState::Idle;
+                    self.runtime_config_state()
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clear_active();
+                    self.set_status(EngineStatus::Stopped, dispatcher);
+                    tracing::info!(structured = true, "Engine stopped.");
+                    crate::logging::emit_structured_log_global(
+                        crate::ipc::StructuredLogEvent::new(
+                            crate::ipc::StructuredLogCode::EngineStopped,
+                            crate::ipc::LogCategory::Engine,
+                            crate::ipc::LogLevel::Info,
+                            std::collections::BTreeMap::new(),
+                        ),
+                    );
+                    Ok(())
+                }
+                Err(error) => {
+                    *state = EngineState::Failed(error.clone());
+                    self.set_status(
+                        EngineStatus::Error {
+                            message: error.to_string(),
+                            code: Some(error.code().into()),
+                        },
+                        dispatcher,
+                    );
+                    Err(error)
+                }
             }
-            Err(error) => {
-                *state = EngineState::Failed(error.clone());
-                self.set_status(
-                    EngineStatus::Error {
-                        message: error.to_string(),
-                        code: Some(error.code().into()),
-                    },
-                    dispatcher,
-                );
-                Err(error)
-            }
-        }
+        };
+        stop_done.notify_waiters();
+        result
     }
 
     pub fn current_status(&self) -> EngineStatus {
@@ -1109,10 +1138,11 @@ fn set_status_error(
     msg: String,
     code: Option<String>,
 ) {
+    let payload = EngineStatus::Error { message: msg, code };
     if let Ok(mut st) = status.lock() {
-        *st = EngineStatus::Error { message: msg, code };
-        let _ = app.emit("engine_status", &*st);
+        *st = payload.clone();
     }
+    let _ = app.emit("engine_status", &payload);
 }
 
 #[cfg(target_os = "windows")]

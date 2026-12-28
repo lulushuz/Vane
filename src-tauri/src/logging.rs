@@ -64,11 +64,10 @@ pub(crate) fn recent_logs() -> Vec<ReplayLogEntry> {
 }
 
 pub fn emit_structured_log_global(event: crate::ipc::StructuredLogEvent) {
-    if let Ok(guard) = APP_HANDLE.lock() {
-        if let Some(handle) = &*guard {
-            crate::ipc::emit_structured_log(handle, event);
-            return;
-        }
+    let handle = APP_HANDLE.lock().ok().and_then(|guard| guard.clone());
+    if let Some(handle) = handle {
+        crate::ipc::emit_structured_log(&handle, event);
+        return;
     }
     record_structured_log(event);
 }
@@ -149,10 +148,9 @@ where
         if !visitor.message.is_empty() {
             let log_line = format!("[{}] {}", tag, visitor.message);
             record_raw_log(log_line.clone());
-            if let Ok(guard) = APP_HANDLE.lock() {
-                if let Some(handle) = &*guard {
-                    let _ = handle.emit("log_batch", vec![log_line]);
-                }
+            let handle = APP_HANDLE.lock().ok().and_then(|guard| guard.clone());
+            if let Some(handle) = handle {
+                let _ = handle.emit("log_batch", vec![log_line]);
             }
         }
     }

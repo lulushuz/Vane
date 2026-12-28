@@ -520,7 +520,7 @@ mod tests {
             vec![
                 "filter-apply",
                 "nft",
-                "vane_tbl_inst-123",
+                "vane_tbl_inst-123_g1",
                 "vane_chn_engine-1_g1",
                 "4242",
                 "1",
@@ -808,9 +808,10 @@ mod tests {
             let log = harness.log();
             assert!(log.contains("oifname \"lo\" return"));
             assert!(log.contains("meta mark & 0x40000000 != 0 accept"));
-            assert!(log
-                .contains("ip daddr { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4 } tcp dport 443 return"));
-            assert!(log.contains("ip6 daddr { 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844 } tcp dport 443 return"));
+            assert!(log.contains(
+                "ip daddr { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4 } tcp dport { 443, 853 } return"
+            ));
+            assert!(log.contains("ip6 daddr { 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844 } tcp dport { 443, 853 } return"));
             assert!(log.contains("add table ip6 vane_tbl_inst-123"));
             assert!(log.contains("tcp dport { 80, 443, 8080-8090 } queue num 4242 bypass"));
             assert!(log.contains("udp dport { 443 } queue num 4242 bypass"));

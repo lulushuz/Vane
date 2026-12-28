@@ -111,53 +111,15 @@ fn recovery_commands_with_mode(
             )));
         }
     };
-    if batched_linux {
-        let cmd =
-            helper::build_filter_cleanup_command(backend, &meta.table_name, &meta.chain_name, true)
-                .map_err(|error| LinuxPlatformError::RecoveryFailed(error.to_string()))?;
-        return Ok(vec![cmd]);
+    if !batched_linux {
+        return Err(LinuxPlatformError::RecoveryFailed(
+            "Vane privileged network helper is required for Linux filter recovery.".into(),
+        ));
     }
-    match backend {
-        LinuxFirewallBackend::Nftables => Ok(vec![LinuxCommandSpec {
-            program: "nft".into(),
-            args: vec!["-f".into(), "-".into()],
-            stdin: Some(format!("delete table ip {}\n", meta.table_name).into_bytes()),
-        }]),
-        LinuxFirewallBackend::Iptables => Ok(vec![
-            LinuxCommandSpec {
-                program: "iptables".into(),
-                args: vec![
-                    "-t".into(),
-                    "mangle".into(),
-                    "-D".into(),
-                    "OUTPUT".into(),
-                    "-j".into(),
-                    meta.chain_name.clone(),
-                ],
-                stdin: None,
-            },
-            LinuxCommandSpec {
-                program: "iptables".into(),
-                args: vec![
-                    "-t".into(),
-                    "mangle".into(),
-                    "-F".into(),
-                    meta.chain_name.clone(),
-                ],
-                stdin: None,
-            },
-            LinuxCommandSpec {
-                program: "iptables".into(),
-                args: vec![
-                    "-t".into(),
-                    "mangle".into(),
-                    "-X".into(),
-                    meta.chain_name.clone(),
-                ],
-                stdin: None,
-            },
-        ]),
-    }
+    let cmd =
+        helper::build_filter_cleanup_command(backend, &meta.table_name, &meta.chain_name, true)
+            .map_err(|error| LinuxPlatformError::RecoveryFailed(error.to_string()))?;
+    Ok(vec![cmd])
 }
 
 #[cfg(any(test, target_os = "linux"))]
@@ -212,13 +174,10 @@ fn recover_orphan_at_path(
         match output.exit_code {
             Some(0) => {}
             Some(code) => {
-                // In non-batched legacy iptables recovery, continue trying flush/delete if unlink fails.
-                if batched_linux || meta.backend != "iptables" {
-                    return Err(LinuxPlatformError::RecoveryFailed(format!(
-                        "{context} exit_code={code} stderr={:?}",
-                        summarize(&output.stderr)
-                    )));
-                }
+                return Err(LinuxPlatformError::RecoveryFailed(format!(
+                    "{context} exit_code={code} stderr={:?}",
+                    summarize(&output.stderr)
+                )));
             }
             None => {
                 return Err(LinuxPlatformError::RecoveryFailed(format!(
@@ -326,7 +285,7 @@ mod tests {
         let path = directory.0.join(LINUX_FILTER_METADATA_FILE);
         write_metadata(&path);
         let runner = FakeLinuxCommandRunner::new(vec![output(1, "denied")]);
-        assert!(recover_orphan_at_path(&path, "owned-installation", &runner, false).is_err());
+        assert!(recover_orphan_at_path(&path, "owned-installation", &runner, true).is_err());
         assert!(path.exists());
     }
 
@@ -337,10 +296,24 @@ mod tests {
         write_metadata(&path);
         let runner = FakeLinuxCommandRunner::success(1);
         assert_eq!(
-            recover_orphan_at_path(&path, "owned-installation", &runner, false).unwrap(),
+            recover_orphan_at_path(&path, "owned-installation", &runner, true).unwrap(),
             LinuxFilterRecoveryOutcome::Recovered
         );
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn orphan_recovery_requires_batched_helper_mode() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join(LINUX_FILTER_METADATA_FILE);
+        write_metadata(&path);
+        let runner = FakeLinuxCommandRunner::success(0);
+        assert!(matches!(
+            recover_orphan_at_path(&path, "owned-installation", &runner, false),
+            Err(LinuxPlatformError::RecoveryFailed(_))
+        ));
+        assert!(runner.commands().is_empty());
+        assert!(path.exists());
     }
 
     #[test]

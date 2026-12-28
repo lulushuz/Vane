@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::UpdaterExt;
 
 /// Simplified update info returned to the frontend.
@@ -58,6 +58,30 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         .ok_or_else(|| "No update found.".to_string())?;
 
     tracing::info!("Downloading update: v{}", update.version);
+
+    if let Some(state) = app.try_state::<crate::AppState>() {
+        tracing::info!("Stopping engine and cleaning up DNS/Kill Switch before update...");
+        let _ = state.engine_manager.stop(&app).await;
+        let _dns_guard =
+            tokio::time::timeout(std::time::Duration::from_secs(5), state.dns_sync.lock()).await;
+        let disabled = crate::dns::DnsConfigCandidate {
+            enabled: false,
+            protocol: "doh".into(),
+            provider: Some("cloudflare".into()),
+            adblock: false,
+            cache_enabled: false,
+            socks5: None,
+            kill_switch: false,
+            health_check_targets: Vec::new(),
+        };
+        if let Err(err) = state
+            .dns_transaction_manager
+            .apply_candidate(disabled, &app, state.inner())
+            .await
+        {
+            tracing::warn!("Pre-update DNS cleanup failed (continuing update): {err}");
+        }
+    }
 
     update
         .download_and_install(|_chunk_len, _content_len| {}, || {})

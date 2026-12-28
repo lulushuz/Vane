@@ -12,7 +12,6 @@ pub mod http;
 pub mod ipc;
 pub mod logging;
 pub mod network;
-pub mod operation;
 pub mod platform;
 pub mod presets;
 pub mod privilege;
@@ -45,7 +44,6 @@ pub struct AppState {
     pub bypass_sync: tokio::sync::Mutex<()>,
     pub dns_sync: tokio::sync::Mutex<()>,
     pub dns_transaction_manager: std::sync::Arc<crate::dns::DnsTransactionManager>,
-    pub exclusive_operations: std::sync::Arc<crate::operation::ExclusiveOperationCoordinator>,
     pub cached_geoip: Mutex<Option<crate::commands::IpWhoIsResponse>>,
     pub last_main_destroyed: Mutex<Option<std::time::Instant>>,
 }
@@ -59,9 +57,6 @@ fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppSta
         bypass_sync: tokio::sync::Mutex::new(()),
         dns_sync: tokio::sync::Mutex::new(()),
         dns_transaction_manager: std::sync::Arc::new(crate::dns::DnsTransactionManager::new()),
-        exclusive_operations: std::sync::Arc::new(
-            crate::operation::ExclusiveOperationCoordinator::default(),
-        ),
         cached_geoip: Mutex::new(None),
         last_main_destroyed: Mutex::new(None),
     }
@@ -313,11 +308,17 @@ pub fn run() {
             }
 
             let inst_id = crate::dns::get_or_create_installation_id(app.handle());
-            match crate::dns::recover_orphan_kill_switch_rules(app.handle(), &inst_id) {
-                Ok(true) => tracing::warn!("Orphan DNS Kill Switch rules were removed and metadata was cleared."),
-                Ok(false) => {}
-                Err(error) => tracing::error!("Startup DNS Kill Switch recovery needs attention; metadata was preserved: {error}"),
-            }
+            let ks_recovery_ok = match crate::dns::recover_orphan_kill_switch_rules(app.handle(), &inst_id) {
+                Ok(true) => {
+                    tracing::warn!("Orphan DNS Kill Switch rules were removed and metadata was cleared.");
+                    true
+                }
+                Ok(false) => true,
+                Err(error) => {
+                    tracing::error!("Startup DNS Kill Switch recovery needs attention; metadata was preserved: {error}");
+                    false
+                }
+            };
             crate::engine::manager::set_kill_switch_enabled(false);
             match crate::platform::linux::recover_orphan_linux_filter_rules(app.handle(), &inst_id) {
                 Ok(crate::platform::linux::LinuxFilterRecoveryOutcome::NoMetadata) => {}
@@ -338,26 +339,32 @@ pub fn run() {
                 ),
             }
             let state = app.state::<AppState>();
-            match tauri::async_runtime::block_on(
-                state.dns_transaction_manager.recover_stale_snapshot(app.handle()),
-            ) {
-                Ok(true) => {
-                    tracing::warn!(
-                        structured = true,
-                        "A previous DNS forwarder shutdown was incomplete; the saved system DNS configuration was restored and verified."
-                    );
-                    crate::ipc::emit_structured_log(
-                        app.handle(),
-                        crate::ipc::StructuredLogEvent::new(
-                            crate::ipc::StructuredLogCode::DnsStartupRecoveryRestored,
-                            crate::ipc::LogCategory::Dns,
-                            crate::ipc::LogLevel::Warn,
-                            std::collections::BTreeMap::new(),
-                        ),
-                    );
+            if ks_recovery_ok {
+                match tauri::async_runtime::block_on(
+                    state.dns_transaction_manager.recover_stale_snapshot(app.handle()),
+                ) {
+                    Ok(true) => {
+                        tracing::warn!(
+                            structured = true,
+                            "A previous DNS forwarder shutdown was incomplete; the saved system DNS configuration was restored and verified."
+                        );
+                        crate::ipc::emit_structured_log(
+                            app.handle(),
+                            crate::ipc::StructuredLogEvent::new(
+                                crate::ipc::StructuredLogCode::DnsStartupRecoveryRestored,
+                                crate::ipc::LogCategory::Dns,
+                                crate::ipc::LogLevel::Warn,
+                                std::collections::BTreeMap::new(),
+                            ),
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(error) => tracing::error!("Startup DNS recovery needs attention: {error}"),
                 }
-                Ok(false) => {}
-                Err(error) => tracing::error!("Startup DNS recovery needs attention: {error}"),
+            } else {
+                tracing::error!(
+                    "Skipping stale DNS snapshot restore because Kill Switch orphan cleanup did not complete."
+                );
             }
 
             // Hydrate backend DNS/Kill Switch runtime caches once from persisted settings so
@@ -572,13 +579,16 @@ pub fn run() {
                         kill_switch: false,
                         health_check_targets: Vec::new(),
                     };
-                    if let Err(error) = tauri::async_runtime::block_on(
-                        state.dns_transaction_manager.apply_candidate(
-                            candidate,
-                            app_handle,
-                            state.inner(),
-                        ),
-                    ) {
+                    let cleanup_result = tauri::async_runtime::block_on(async {
+                        let _dns_guard =
+                            tokio::time::timeout(Duration::from_secs(5), state.dns_sync.lock())
+                                .await;
+                        state
+                            .dns_transaction_manager
+                            .apply_candidate(candidate, app_handle, state.inner())
+                            .await
+                    });
+                    if let Err(error) = cleanup_result {
                         tracing::error!(
                             "Application exit DNS transaction rollback failed: {error}"
                         );

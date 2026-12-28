@@ -6,6 +6,7 @@ import {
   DEFAULT_HEALTH_CHECK_TARGET,
   IPC_EVENTS,
   normalizeIpcError,
+  type BypassConfigStatus,
   type DnsConfigStatus,
 } from '../../types/ipc';
 import type { NetworkAdapter } from '../../types/network';
@@ -140,7 +141,7 @@ export const createDnsSlice: StateCreator<EngineStore, [], [], DnsSlice> = (set,
           );
           return false;
         }
-        await invoke('sync_bypass_config', {
+        const bypassVerified = await invoke<BypassConfigStatus>('sync_bypass_config', {
           mode: state.bypassMode,
           list: activeDomains.join('\n'),
           proxy: proxySocks5,
@@ -151,6 +152,31 @@ export const createDnsSlice: StateCreator<EngineStore, [], [], DnsSlice> = (set,
         });
         if (!ipcSyncCoordinator.isCurrentDnsRevision(dnsRevision)
           || !ipcSyncCoordinator.isCurrentBypassRevision(bypassRevision)) {
+          return false;
+        }
+        if (bypassVerified?.stage === 'superseded' || bypassVerified?.superseded) {
+          return false;
+        }
+        if (bypassVerified?.stage === 'rolled_back' || bypassVerified?.rollbackPerformed) {
+          await invoke('sync_dns_settings', {
+            protocol: state.dnsProtocol,
+            adblock: state.dnsAdBlock,
+            cache: state.dnsCache,
+            socks5Proxy: previous,
+            healthCheckTargets: state.healthCheckTargets,
+            emitEvent: false,
+            provider: resolveForwarderProvider(state.selectedDnsId),
+            killSwitch: state.killSwitch,
+          }).catch(() => {});
+          ipcSyncCoordinator.commitDnsRevision(dnsRevision);
+          ipcSyncCoordinator.commitBypassRevision(bypassRevision);
+          set({ proxySocks5: previous });
+          get().appendLog(
+            get().language === 'tr'
+              ? '[ERROR] SOCKS5 proxy bypass katmanında geri alındı; önceki ayar korundu.'
+              : '[ERROR] SOCKS5 proxy was rolled back in the bypass layer; the previous setting was preserved.',
+            'error',
+          );
           return false;
         }
         ipcSyncCoordinator.commitDnsRevision(dnsRevision);

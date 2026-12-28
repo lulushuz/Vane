@@ -364,10 +364,12 @@ apply_filter_iptables_family() {
     if [ "$family" = "ip" ]; then
       for doh_ip in 1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4; do
         "$tool" -w -t mangle -A "$chain" -d "$doh_ip" -p tcp --dport 443 -j RETURN
+        "$tool" -w -t mangle -A "$chain" -d "$doh_ip" -p tcp --dport 853 -j RETURN
       done
     else
       for doh_ip in 2606:4700:4700::1111 2606:4700:4700::1001 2001:4860:4860::8888 2001:4860:4860::8844; do
         "$tool" -w -t mangle -A "$chain" -d "$doh_ip" -p tcp --dport 443 -j RETURN
+        "$tool" -w -t mangle -A "$chain" -d "$doh_ip" -p tcp --dport 853 -j RETURN
       done
     fi
     if ! is_empty_ports "$tcp_csv"; then
@@ -417,7 +419,7 @@ flush table ip ${table}
 add chain ip ${table} ${chain} { type filter hook output priority mangle; policy accept; }
 add rule ip ${table} ${chain} oifname \"lo\" return
 add rule ip ${table} ${chain} meta mark & 0x40000000 != 0 accept
-add rule ip ${table} ${chain} ip daddr { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4 } tcp dport 443 return
+add rule ip ${table} ${chain} ip daddr { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4 } tcp dport { 443, 853 } return
 "
     if ! is_empty_ports "$tcp_csv"; then
       nft_tcp="$(format_nft_ports "$tcp_csv")"
@@ -435,7 +437,7 @@ flush table ip6 ${table}
 add chain ip6 ${table} ${chain} { type filter hook output priority mangle; policy accept; }
 add rule ip6 ${table} ${chain} oifname \"lo\" return
 add rule ip6 ${table} ${chain} meta mark & 0x40000000 != 0 accept
-add rule ip6 ${table} ${chain} ip6 daddr { 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844 } tcp dport 443 return
+add rule ip6 ${table} ${chain} ip6 daddr { 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844 } tcp dport { 443, 853 } return
 "
       if ! is_empty_ports "$tcp_csv"; then
         nft_tcp="$(format_nft_ports "$tcp_csv")"

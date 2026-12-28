@@ -96,7 +96,7 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
       const wl = Array.isArray(current.whitelistDomains) ? current.whitelistDomains : [];
       const bl = Array.isArray(current.blacklistDomains) ? current.blacklistDomains : [];
       const activeDomains = activePatternDomains(current.bypassMode, wl, bl);
-      await invoke<BypassConfigStatus>('sync_bypass_config', {
+      const bypassResult = await invoke<BypassConfigStatus>('sync_bypass_config', {
         mode: current.bypassMode,
         list: activeDomains.join('\n'),
         proxy: current.proxySocks5,
@@ -105,8 +105,24 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
         blacklistDomains: bl,
         activePresetId: current.activePresetId || 'default',
       });
+      if (bypassResult?.stage === 'superseded' || bypassResult?.superseded) {
+        return;
+      }
+      if (bypassResult?.stage === 'rolled_back' || bypassResult?.rollbackPerformed) {
+        ipcSyncCoordinator.commitBypassRevision(bypassRevision);
+        ipcSyncCoordinator.commitDnsRevision(dnsRevision);
+        set({
+          status: {
+            variant: 'error',
+            message: get().language === 'tr'
+              ? 'Bypass yapılandırması uygulanamadı ve geri alındı.'
+              : 'Bypass configuration failed to apply and was rolled back.',
+          },
+        });
+        return;
+      }
       ipcSyncCoordinator.commitBypassRevision(bypassRevision);
-      await invoke<DnsConfigStatus>('sync_dns_settings', {
+      const dnsResult = await invoke<DnsConfigStatus>('sync_dns_settings', {
         protocol: current.dnsProtocol,
         adblock: current.dnsAdBlock,
         cache: current.dnsCache,
@@ -116,6 +132,21 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
         provider: current.selectedDnsId === 'google' ? 'google' : 'cloudflare',
         killSwitch: current.killSwitch,
       });
+      if (dnsResult?.stage === 'superseded' || dnsResult?.superseded) {
+        return;
+      }
+      if (dnsResult?.stage === 'rolled_back' || dnsResult?.rollbackPerformed) {
+        ipcSyncCoordinator.commitDnsRevision(dnsRevision);
+        set({
+          status: {
+            variant: 'error',
+            message: get().language === 'tr'
+              ? 'DNS yapılandırması uygulanamadı ve geri alındı.'
+              : 'DNS configuration failed to apply and was rolled back.',
+          },
+        });
+        return;
+      }
       ipcSyncCoordinator.commitDnsRevision(dnsRevision);
       if (current.dnsForwarderEnabled) {
         const forwarder = await invoke<{ active: boolean }>('get_doh_forwarder_status');

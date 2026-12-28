@@ -245,9 +245,12 @@ pub(crate) fn build_engine_launch_plan(
         EnginePlatform::Linux => TrafficFilterPlan {
             declared_tcp_spec: declared_tcp_spec.clone(),
             declared_udp_spec: declared_udp_spec.clone(),
-            effective_linux_tcp_spec: declared_tcp_spec
-                .clone()
-                .or_else(|| Some("80,443".to_string())),
+            effective_linux_tcp_spec: if declared_tcp_spec.is_none() && declared_udp_spec.is_none()
+            {
+                Some("80,443".to_string())
+            } else {
+                declared_tcp_spec.clone()
+            },
             effective_linux_udp_spec: declared_udp_spec.clone(),
         },
     };
@@ -256,7 +259,7 @@ pub(crate) fn build_engine_launch_plan(
         traffic_filter
             .effective_linux_tcp_spec
             .as_deref()
-            .unwrap_or("80,443"),
+            .unwrap_or(""),
     );
 
     let parsed_udp_ports = crate::platform::linux::filter_intent::parse_port_spec(
