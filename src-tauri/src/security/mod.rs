@@ -8,8 +8,8 @@ pub(crate) mod system_bin;
 
 pub(crate) use artifact_integrity::{
     ArtifactFileIdentity, ArtifactIntegrityError, ArtifactIntegrityStatusDto,
-    ArtifactIntegrityVerifier, FakeArtifactIntegrityVerifier, Sha256ArtifactIntegrityVerifier,
-    VerifiedArtifactGroup, VerifiedBinaryArtifact,
+    ArtifactIntegrityVerifier, Sha256ArtifactIntegrityVerifier, VerifiedArtifactGroup,
+    VerifiedBinaryArtifact,
 };
 pub(crate) use artifact_manifest::{
     ArtifactId, ArtifactPlatform, ArtifactRole, NativeArtifactEntry, NativeArtifactManifest,

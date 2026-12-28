@@ -1,8 +1,7 @@
 use crate::config::preset::Preset;
 use crate::dns::{
-    builtin_providers, get_active_adapters, is_using_trusted_dns, resolve_doh, ApplyDnsResult,
-    DnsProvider, DoHEndpoint, DohResult, NetworkAdapter, DEFAULT_HEALTH_CHECK_TARGET,
-    DOH_CLOUDFLARE, DOH_FORWARDER_DEFAULT_PORT, DOH_GOOGLE,
+    builtin_providers, get_active_adapters, is_using_trusted_dns, ApplyDnsResult, DnsProvider,
+    DoHEndpoint, NetworkAdapter, DEFAULT_HEALTH_CHECK_TARGET, DOH_FORWARDER_DEFAULT_PORT,
 };
 use crate::engine::{EngineError, EngineStatus};
 use crate::ipc::IpcError;
@@ -18,28 +17,6 @@ macro_rules! lock_or_err {
             .lock()
             .map_err(|_| EngineError::IoError("Config lock poisoned".into()))
     };
-}
-
-#[tauri::command]
-pub async fn start_engine(
-    preset_id: String,
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, EngineError> {
-    let preset = {
-        let loader = lock_or_err!(state.config_loader)?;
-        loader
-            .find_preset(&preset_id)
-            .ok_or(EngineError::InvalidPreset(preset_id))?
-    };
-    match state.engine_manager.start(&preset, &app).await {
-        Ok(()) => {}
-        Err(EngineError::AlreadyRunning) => {
-            tracing::info!("Engine already running, returning current status idempotently.");
-        }
-        Err(e) => return Err(e),
-    }
-    Ok(state.engine_manager.current_status())
 }
 
 #[tauri::command]
@@ -92,63 +69,6 @@ pub fn delete_custom_preset(
         .join("presets");
 
     lock_or_err!(state.config_loader)?.delete_custom_preset(&preset_id, &custom_dir)
-}
-
-use crate::optimizer::{OptimizerResultDto, ProductionOptimizerRuntime};
-
-#[tauri::command]
-pub async fn start_auto_optimize(
-    candidate_ids: Option<Vec<String>>,
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<OptimizerResultDto, String> {
-    let _exclusive = state
-        .exclusive_operations
-        .try_acquire(crate::operation::ExclusiveOperation::Optimizer(format!(
-            "optimizer-{}",
-            std::process::id()
-        )))
-        .map_err(|owner| format!("Runtime is busy with {owner:?}"))?;
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
-
-    let runtime = ProductionOptimizerRuntime::new(app.clone(), state.engine_manager.clone());
-
-    state
-        .optimizer_manager
-        .run_optimizer_session(&app, &app_data, &runtime, candidate_ids)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn cancel_optimizer(state: State<'_, AppState>) -> bool {
-    state.optimizer_manager.cancel_active()
-}
-
-#[tauri::command]
-pub async fn apply_optimizer_recommendation(
-    preset_id: String,
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), EngineError> {
-    let preset = {
-        let loader = lock_or_err!(state.config_loader)?;
-        loader
-            .all_presets()
-            .into_iter()
-            .find(|p| p.id == preset_id)
-            .ok_or_else(|| EngineError::InvalidPreset(format!("Preset '{preset_id}' not found.")))?
-    };
-
-    state.engine_manager.start(&preset, &app).await
-}
-
-#[tauri::command]
-pub fn get_last_optimized_preset(state: State<'_, AppState>) -> Option<Preset> {
-    state.optimizer_manager.last_optimized_preset()
 }
 
 #[tauri::command]
@@ -205,51 +125,6 @@ pub async fn apply_dns_settings(
             error: Some(error),
         }),
     }
-}
-
-#[tauri::command]
-pub async fn reset_dns_settings(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<ApplyDnsResult, String> {
-    let _sync_guard = state.dns_sync.lock().await;
-    if state
-        .forwarder
-        .lock()
-        .map(|guard| guard.is_some())
-        .unwrap_or(true)
-    {
-        return Ok(ApplyDnsResult {
-            success: false,
-            applied_adapters: Vec::new(),
-            error: Some(
-                "Stop the local DNS forwarder before resetting the system DNS configuration."
-                    .into(),
-            ),
-        });
-    }
-    match state
-        .dns_transaction_manager
-        .reset_plain_system_dns(&app, state.inner())
-        .await
-    {
-        Ok(result) => {
-            if result.success {
-                let _ = app.emit("dns_status_changed", ());
-            }
-            Ok(result)
-        }
-        Err(error) => Ok(ApplyDnsResult {
-            success: false,
-            applied_adapters: vec![],
-            error: Some(error),
-        }),
-    }
-}
-
-#[tauri::command]
-pub fn check_trusted_dns() -> bool {
-    is_using_trusted_dns()
 }
 
 #[tauri::command]
@@ -873,26 +748,6 @@ pub async fn get_engine_health(
         checked_at: now,
         target: display_target,
     })
-}
-
-#[tauri::command]
-pub async fn resolve_via_doh(
-    domain: String,
-    state: State<'_, AppState>,
-) -> Result<Vec<DohResult>, String> {
-    let clean = domain.trim().trim_end_matches('.');
-    if clean.is_empty() || clean.len() > 253 {
-        return Err("Invalid domain length".to_string());
-    }
-    if !clean
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-    {
-        return Err("Invalid domain format".to_string());
-    }
-    let cloudflare = resolve_doh(&state.http_client, DOH_CLOUDFLARE, clean).await;
-    let google = resolve_doh(&state.http_client, DOH_GOOGLE, clean).await;
-    Ok(vec![cloudflare, google])
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
@@ -1816,154 +1671,6 @@ pub async fn get_artifact_integrity_status(
             })
         }
     }
-}
-
-#[tauri::command]
-pub async fn run_local_diagnostics(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<crate::diagnostics::SystemHealthSnapshot, EngineError> {
-    let app_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| EngineError::IoError(format!("Failed to resolve app_data_dir: {e}")))?;
-
-    let mut snapshot = crate::diagnostics::perform_local_consistency_checks(&app_dir);
-    let now = snapshot.timestamp_ms;
-    let integrity = get_artifact_integrity_status(app.clone()).await;
-    snapshot
-        .subsystems
-        .push(crate::diagnostics::SubsystemHealth {
-            name: "Artifact Integrity".into(),
-            state: if integrity
-                .as_ref()
-                .is_ok_and(|status| status.status == "verified")
-            {
-                crate::diagnostics::HealthState::Healthy
-            } else {
-                crate::diagnostics::HealthState::Unhealthy
-            },
-            message: integrity
-                .map(|status| format!("Artifact verification status: {}", status.status))
-                .unwrap_or_else(|_| "Artifact verification unavailable".into()),
-            last_checked_ms: now,
-        });
-    let engine_status = state.engine_manager.current_status();
-    snapshot
-        .subsystems
-        .push(crate::diagnostics::SubsystemHealth {
-            name: "Engine Lifecycle".into(),
-            state: match engine_status {
-                EngineStatus::Ready { .. } | EngineStatus::Stopped => {
-                    crate::diagnostics::HealthState::Healthy
-                }
-                EngineStatus::Error { .. } => crate::diagnostics::HealthState::Unhealthy,
-                _ => crate::diagnostics::HealthState::Degraded,
-            },
-            message: format!("Authoritative engine state: {engine_status:?}"),
-            last_checked_ms: now,
-        });
-    let dns_guard = state
-        .dns_transaction_manager
-        .runtime_state()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    snapshot
-        .subsystems
-        .push(crate::diagnostics::SubsystemHealth {
-            name: "DNS Runtime".into(),
-            state: if dns_guard.applied().is_some() {
-                crate::diagnostics::HealthState::Healthy
-            } else {
-                crate::diagnostics::HealthState::Unknown
-            },
-            message: if dns_guard.applied().is_some() {
-                "Committed DNS transaction present".into()
-            } else {
-                "No committed DNS transaction".into()
-            },
-            last_checked_ms: now,
-        });
-    snapshot
-        .subsystems
-        .push(crate::diagnostics::SubsystemHealth {
-            name: "Diagnostic Store".into(),
-            state: crate::diagnostics::HealthState::Healthy,
-            message: format!(
-                "Dropped event count: {}",
-                crate::diagnostics::DIAGNOSTIC_STORE.dropped_count()
-            ),
-            last_checked_ms: now,
-        });
-    snapshot.overall = snapshot.subsystems.iter().fold(
-        crate::diagnostics::HealthState::Healthy,
-        |overall, subsystem| overall.combine(subsystem.state),
-    );
-    Ok(snapshot)
-}
-
-#[tauri::command]
-pub async fn run_traffic_diagnostics(
-    targets: Option<Vec<String>>,
-    state: State<'_, AppState>,
-) -> Result<crate::diagnostics::TrafficProbeReport, EngineError> {
-    let _exclusive = state
-        .exclusive_operations
-        .try_acquire(crate::operation::ExclusiveOperation::TrafficProbe(format!(
-            "probe-{}",
-            std::process::id()
-        )))
-        .map_err(|owner| EngineError::IoError(format!("Runtime is busy with {owner:?}")))?;
-    let target_list = targets.unwrap_or_default();
-    state
-        .traffic_probe_runner
-        .run_probes(&target_list)
-        .await
-        .map_err(EngineError::IoError)
-}
-
-#[tauri::command]
-pub fn cancel_traffic_diagnostics(state: State<'_, AppState>) -> bool {
-    state.traffic_probe_runner.cancel()
-}
-
-#[tauri::command]
-pub async fn export_diagnostics_bundle(
-    app: AppHandle,
-    export_path: String,
-    state: State<'_, AppState>,
-) -> Result<String, EngineError> {
-    let target_path = resolve_safe_export_path(&app, &export_path, "vane-diag.json")
-        .map_err(EngineError::IoError)?;
-    let health = run_local_diagnostics(app.clone(), state).await?;
-    let events = crate::diagnostics::DIAGNOSTIC_STORE.get_events(None).await;
-    let dropped = crate::diagnostics::DIAGNOSTIC_STORE.dropped_count();
-    let bundle = crate::diagnostics::create_diagnostics_bundle(health, events, dropped);
-
-    crate::diagnostics::export_bundle_to_file(&bundle, &target_path)
-        .map_err(EngineError::IoError)?;
-
-    Ok(target_path.to_string_lossy().to_string())
-}
-
-#[tauri::command]
-pub async fn get_recent_diagnostic_events(
-    limit: Option<usize>,
-) -> Vec<crate::diagnostics::DiagnosticEvent> {
-    crate::diagnostics::DIAGNOSTIC_STORE
-        .get_events(limit.map(|value| value.min(500)))
-        .await
-}
-
-#[tauri::command]
-pub async fn clear_diagnostic_events() {
-    crate::diagnostics::DIAGNOSTIC_STORE.clear().await;
-}
-
-#[tauri::command]
-pub async fn get_diagnostic_event_stats() -> serde_json::Value {
-    let events = crate::diagnostics::DIAGNOSTIC_STORE.get_events(None).await;
-    serde_json::json!({ "eventCount": events.len(), "droppedEventCount": crate::diagnostics::DIAGNOSTIC_STORE.dropped_count(), "lastSequence": events.last().map(|event| event.sequence) })
 }
 
 #[cfg(test)]

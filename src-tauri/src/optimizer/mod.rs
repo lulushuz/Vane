@@ -11,7 +11,7 @@ pub(crate) use candidate::{resolve_and_deduplicate_candidates, OptimizerCandidat
 pub use manager::{OptimizerProgressEvent, OptimizerResultDto, OptimizerSessionManager};
 pub use measurement::{MeasurementPolicy, MeasurementSample, MeasurementSummary};
 #[allow(unused_imports)]
-pub(crate) use runtime_adapter::{OptimizerRuntime, ProductionOptimizerRuntime};
+pub(crate) use runtime_adapter::OptimizerRuntime;
 pub use scoring::{compare_candidate_scores, CandidateScore, ScoreConfidence};
 pub use session::{OptimizerError, OptimizerSessionId, OptimizerSessionState};
 #[allow(unused_imports)]

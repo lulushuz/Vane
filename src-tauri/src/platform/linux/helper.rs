@@ -956,14 +956,32 @@ mod tests {
                 "id",
                 "#!/bin/sh\ncase \"$1:$2\" in\n  -Gn:alice) printf 'alice wheel\\n' ;;\n  -g:alice) printf '1000\\n' ;;\n  *) exit 1 ;;\nesac\n",
             );
-            let out = harness.run_with_env(&["stage-nfqws"], Some(payload), &[("PKEXEC_UID", "1000")]);
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let out =
+                harness.run_with_env(&["stage-nfqws"], Some(payload), &[("PKEXEC_UID", "1000")]);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             let log = harness.log();
-            assert!(log.contains(&format!("chown 0:wheel {}", harness.stage_dir.display())), "{log}");
+            assert!(
+                log.contains(&format!("chown 0:wheel {}", harness.stage_dir.display())),
+                "{log}"
+            );
             assert!(log.contains("chown 0:wheel "), "{log}");
             let staged = harness.stage_dir.join("nfqws-x86_64-unknown-linux-gnu");
-            assert_eq!(std::fs::metadata(&harness.stage_dir).unwrap().permissions().mode() & 0o777, 0o750);
-            assert_eq!(std::fs::metadata(&staged).unwrap().permissions().mode() & 0o777, 0o550);
+            assert_eq!(
+                std::fs::metadata(&harness.stage_dir)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o750
+            );
+            assert_eq!(
+                std::fs::metadata(&staged).unwrap().permissions().mode() & 0o777,
+                0o550
+            );
 
             // (b) user in sudo (no wheel) -> 0:sudo
             harness.clear_log();
@@ -975,8 +993,13 @@ mod tests {
                 "id",
                 "#!/bin/sh\ncase \"$1:$2\" in\n  -Gn:bob) printf 'bob sudo\\n' ;;\n  -g:bob) printf '1000\\n' ;;\n  *) exit 1 ;;\nesac\n",
             );
-            let out = harness.run_with_env(&["stage-nfqws"], Some(payload), &[("PKEXEC_UID", "1000")]);
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let out =
+                harness.run_with_env(&["stage-nfqws"], Some(payload), &[("PKEXEC_UID", "1000")]);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             assert!(harness.log().contains("chown 0:sudo "), "{}", harness.log());
 
             // (c) user in neither -> primary GID 0:1000
@@ -989,15 +1012,24 @@ mod tests {
                 "id",
                 "#!/bin/sh\ncase \"$1:$2\" in\n  -Gn:carol) printf 'carol users\\n' ;;\n  -g:carol) printf '1000\\n' ;;\n  *) exit 1 ;;\nesac\n",
             );
-            let out = harness.run_with_env(&["stage-nfqws"], Some(payload), &[("PKEXEC_UID", "1000")]);
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let out =
+                harness.run_with_env(&["stage-nfqws"], Some(payload), &[("PKEXEC_UID", "1000")]);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             assert!(harness.log().contains("chown 0:1000 "), "{}", harness.log());
 
             // (d) no PKEXEC_UID/SUDO_UID and no wheel/sudo -> 0:0
             harness.clear_log();
             harness.write_shim("getent", "#!/bin/sh\nexit 2\n");
             let out = harness.run_with_env(&["stage-nfqws"], Some(payload), &[]);
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             assert!(harness.log().contains("chown 0:0 "), "{}", harness.log());
         }
     }

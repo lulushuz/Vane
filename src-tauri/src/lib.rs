@@ -4,11 +4,6 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Listener, Manager};
 
-// Constant for CREATE_NO_WINDOW flag on Windows to prevent console window flashing.
-#[cfg(target_os = "windows")]
-#[allow(dead_code)]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
-
 pub mod autostart;
 pub mod commands;
 pub mod config;
@@ -55,9 +50,7 @@ pub struct AppState {
     pub dns_sync: tokio::sync::Mutex<()>,
     pub dns_config_revision: AtomicU64,
     pub dns_transaction_manager: std::sync::Arc<crate::dns::DnsTransactionManager>,
-    pub optimizer_manager: std::sync::Arc<crate::optimizer::OptimizerSessionManager>,
     pub exclusive_operations: std::sync::Arc<crate::operation::ExclusiveOperationCoordinator>,
-    pub traffic_probe_runner: std::sync::Arc<crate::diagnostics::TrafficProbeRunner>,
 }
 
 fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppState {
@@ -71,23 +64,10 @@ fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppSta
         dns_sync: tokio::sync::Mutex::new(()),
         dns_config_revision: AtomicU64::new(0),
         dns_transaction_manager: std::sync::Arc::new(crate::dns::DnsTransactionManager::new()),
-        optimizer_manager: std::sync::Arc::new(crate::optimizer::OptimizerSessionManager::new()),
         exclusive_operations: std::sync::Arc::new(
             crate::operation::ExclusiveOperationCoordinator::default(),
         ),
-        traffic_probe_runner: std::sync::Arc::new(crate::diagnostics::TrafficProbeRunner::new()),
     }
-}
-
-/*
-   Cleans up dangling winws instances from previous sessions during initialization.
-   Prevents zombie processes if the app previously crashed or was forcefully closed.
-*/
-#[cfg(target_os = "windows")]
-fn kill_existing_winws() {
-    tracing::info!(
-        "Startup: Global process cleanup disabled in P07 to enforce owned process lifecycle."
-    );
 }
 
 pub(crate) fn should_autostart_dns_forwarder(settings: &crate::settings::RuntimeSettings) -> bool {
@@ -309,9 +289,6 @@ pub fn run() {
             // the silent crash that plagued v1.0.8+ on Administrator sessions.
             logging::init_logging();
             logging::set_app_handle(app.handle().clone());
-            // Clean up dangling processes from previous runs (Windows only)
-            #[cfg(target_os = "windows")]
-            kill_existing_winws();
 
             // Phase 1: Load local and cached remote presets before AppState registration.
             let mut loader = ConfigLoader::new();
