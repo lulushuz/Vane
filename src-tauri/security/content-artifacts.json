@@ -12,8 +12,8 @@
     {
       "id": "remote-presets-template",
       "relativePath": "presets/remote_template.json",
-      "size": 4414,
-      "sha256": "0f93fe72f68416a7cf0d2d4a0a7eb3dd5d2eb75e46233b42bdbc3bf6202b9187",
+      "size": 5589,
+      "sha256": "474de3b29a54d337def90ad21358e033274782b7888ee5edba0d796b610a38aa",
       "required": true
     }
   ]

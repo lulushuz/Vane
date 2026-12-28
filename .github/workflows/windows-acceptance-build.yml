@@ -47,12 +47,9 @@ jobs:
         id: metadata
         shell: powershell
         run: |
+          node scripts/release/check-version.cjs
+          node scripts/audit/update-artifact-manifest.js
           $packageVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $tauriVersion = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $cargoVersion = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
-          if ([string]::IsNullOrWhiteSpace($packageVersion) -or $packageVersion -ne $tauriVersion -or $packageVersion -ne $cargoVersion) {
-            throw "Version mismatch: package=$packageVersion tauri=$tauriVersion cargo=$cargoVersion"
-          }
           "version=$packageVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "sha_short=$($env:GITHUB_SHA.Substring(0, 12))" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 

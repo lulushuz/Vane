@@ -99,7 +99,8 @@ if (isWriteMode) {
   }
 } else {
   if (nativeModified || contentModified) {
-    console.log('\n[NOTICE] Manifest differences detected. Run with --write to update manifests.');
+    console.error('\n[FAIL] Manifest differences detected. Run with --write to update manifests.');
+    process.exitCode = 1;
   } else {
     console.log('\n[PASS] All manifests are up to date.');
   }

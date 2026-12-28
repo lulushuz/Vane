@@ -10,6 +10,7 @@ jobs:
   package-unsigned-rc:
     name: Build Unsigned Release Candidate (Windows x64)
     runs-on: windows-latest
+    timeout-minutes: 60
 
     steps:
       - name: Checkout Repository
@@ -111,7 +112,7 @@ jobs:
           COMPLETED_GATES: frontend-tests,frontend-build,npm-audit,rust-lib-tests,rust-all-targets,rust-all-features,cargo-fmt,clippy,cargo-audit,version-parity,native-manifest,nsis-build,nsis-package-verification,installer-checksum
 
       - name: Upload Unsigned Release Candidate Artifacts
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: unsigned-rc-1.0.0-rc.1-${{ github.sha }}
           path: |

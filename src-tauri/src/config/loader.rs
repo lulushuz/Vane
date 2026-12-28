@@ -225,3 +225,29 @@ fn validate_remote_preset(preset: &crate::config::preset::Preset) -> Result<(), 
         .map_err(|e| EngineError::InvalidPreset(e.to_string()))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_template_matches_builtin_and_passes_all_validators() {
+        let raw = include_str!("../../../presets/remote_template.json");
+        let manifest: crate::presets::remote::RemotePresetsManifest =
+            serde_json::from_str(raw).expect("remote_template.json must deserialize cleanly");
+        let builtin = crate::config::preset::builtin_presets();
+
+        assert_eq!(manifest.presets.len(), builtin.len());
+        let remote_ids: Vec<&str> = manifest.presets.iter().map(|p| p.id.as_str()).collect();
+        let builtin_ids: Vec<&str> = builtin.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(remote_ids, builtin_ids);
+
+        validate_remote_presets(&manifest.presets)
+            .expect("all remote_template.json presets must pass validate_remote_presets");
+        for preset in &manifest.presets {
+            crate::engine::sanitizer::validate_preset_args(&preset.args).unwrap_or_else(|e| {
+                panic!("preset '{}' failed sanitizer validation: {e}", preset.id)
+            });
+        }
+    }
+}

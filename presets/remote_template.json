@@ -43,7 +43,7 @@
       "icon": "🛡️",
       "args": [
         "--wf-tcp=80,443",
-        "--dpi-desync=split2",
+        "--dpi-desync=multisplit",
         "--dpi-desync-split-pos=2"
       ],
       "isCustom": false,
@@ -86,7 +86,7 @@
       "icon": "🧩",
       "args": [
         "--wf-tcp=443",
-        "--dpi-desync=syndata",
+        "--dpi-desync=syndata,multisplit",
         "--dpi-desync-fooling=md5sig",
         "--dpi-desync-split-pos=1"
       ],
@@ -117,7 +117,7 @@
       "icon": "🎮",
       "args": [
         "--wf-tcp=443",
-        "--dpi-desync=split",
+        "--dpi-desync=multisplit",
         "--dpi-desync-split-pos=1"
       ],
       "isCustom": false,
@@ -126,12 +126,12 @@
     },
     {
       "id": "oob-advanced",
-      "label": "Out-of-Band (OOB)",
-      "description": "Saturates firewall sensors using OOB desync signals.",
+      "label": "Faked Split Advanced",
+      "description": "Uses a fake segment mix before the real split to confuse DPI state tracking.",
       "icon": "🛸",
       "args": [
         "--wf-tcp=443",
-        "--dpi-desync=oob",
+        "--dpi-desync=fakedsplit",
         "--dpi-desync-split-pos=1"
       ],
       "isCustom": false,
@@ -145,13 +145,51 @@
       "icon": "👻",
       "args": [
         "--wf-tcp=443",
-        "--dpi-desync=fake,syndata",
+        "--dpi-desync=syndata,fake",
         "--dpi-desync-autottl",
         "--dpi-desync-fooling=md5sig"
       ],
       "isCustom": false,
       "priority": 1,
       "category": "fragment"
+    },
+    {
+      "id": "tr-1",
+      "label": "TR 1 (Classic Split)",
+      "description": "Ultra-fast classic 2-segment split strategy optimized for Turkish ISPs.",
+      "icon": "⚙️",
+      "args": [
+        "--wf-tcp=80,443",
+        "--wf-udp=443",
+        "--dpi-desync=split",
+        "--dpi-desync-any-protocol",
+        "--dpi-desync-cutoff=d3",
+        "--dpi-desync-split-pos=4",
+        "--dpi-desync-fooling=md5sig",
+        "--dpi-desync-autottl"
+      ],
+      "isCustom": false,
+      "priority": 1,
+      "category": "standard"
+    },
+    {
+      "id": "tr-2",
+      "label": "TR 2 (MultiSplit Focus)",
+      "description": "Multi-fragment segmentation strategy for heavily filtered Turkish network regions.",
+      "icon": "🇹🇷",
+      "args": [
+        "--wf-tcp=80,443",
+        "--wf-udp=443",
+        "--dpi-desync=multisplit",
+        "--dpi-desync-any-protocol",
+        "--dpi-desync-cutoff=d3",
+        "--dpi-desync-split-pos=1",
+        "--dpi-desync-fooling=badseq",
+        "--dpi-desync-autottl"
+      ],
+      "isCustom": false,
+      "priority": 1,
+      "category": "standard"
     }
   ]
 }
