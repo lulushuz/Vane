@@ -96,6 +96,7 @@ impl StructuredLogEvent {
 }
 
 pub fn emit_structured_log(app: &tauri::AppHandle, event: StructuredLogEvent) {
+    crate::logging::record_structured_log(event.clone());
     let _ = app.emit(EVENT_LOG_STRUCTURED, event);
 }
 
