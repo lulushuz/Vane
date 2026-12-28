@@ -32,8 +32,50 @@ clean_nft_tables() {
   done
 }
 
+clean_iptables_table_tool() {
+  tool="$1"
+  table="$2"
+  prefix="$3"
+
+  "$tool" -w -t "$table" -S 2>/dev/null | while IFS=' ' read -r flag chain _rest; do
+    [ "$flag" = "-N" ] || continue
+    [ -z "${_rest:-}" ] || continue
+    case "$chain" in
+      "${prefix}"*) ;;
+      *) continue ;;
+    esac
+    case "$chain" in
+      ''|*[!A-Za-z0-9_-]*) continue ;;
+    esac
+    i=0
+    while [ "$i" -lt 16 ]; do
+      i=$((i + 1))
+      "$tool" -w -t "$table" -D OUTPUT -j "$chain" >/dev/null 2>&1 || break
+    done
+    "$tool" -w -t "$table" -F "$chain" >/dev/null 2>&1 || true
+    "$tool" -w -t "$table" -X "$chain" >/dev/null 2>&1 || true
+  done
+}
+
+clean_iptables_chains() {
+  for bin_name in iptables ip6tables; do
+    tool_bin=""
+    if [ -x "/usr/sbin/${bin_name}" ]; then
+      tool_bin="/usr/sbin/${bin_name}"
+    elif [ -x "/sbin/${bin_name}" ]; then
+      tool_bin="/sbin/${bin_name}"
+    else
+      continue
+    fi
+    clean_iptables_table_tool "$tool_bin" mangle vane_chn_
+    clean_iptables_table_tool "$tool_bin" filter vane_ks_
+    clean_iptables_table_tool "$tool_bin" nat vane_dns_nat_
+  done
+}
+
 if [ -z "$ROOT" ]; then
   clean_nft_tables
+  clean_iptables_chains
 fi
 
 rm -f \

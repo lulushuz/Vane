@@ -650,6 +650,89 @@ cmd_dns_nat_cleanup() {
   fi
 }
 
+group_exists() {
+  target_group="$1"
+  if command -v getent >/dev/null 2>&1; then
+    getent group "$target_group" >/dev/null 2>&1 && return 0
+    return 1
+  fi
+  if [ -r /etc/group ] && command -v awk >/dev/null 2>&1; then
+    awk -F: -v g="$target_group" '$1 == g { found = 1 } END { exit !found }' /etc/group
+    return $?
+  fi
+  return 1
+}
+
+resolve_uid_user() {
+  target_uid="$1"
+  is_uint "$target_uid" || return 1
+  if command -v getent >/dev/null 2>&1; then
+    user="$(getent passwd "$target_uid" 2>/dev/null | cut -d: -f1 || true)"
+    if [ -n "$user" ]; then
+      printf '%s' "$user"
+      return 0
+    fi
+    return 1
+  fi
+  if [ -r /etc/passwd ] && command -v awk >/dev/null 2>&1; then
+    user="$(awk -F: -v u="$target_uid" '$3 == u { print $1; exit }' /etc/passwd || true)"
+    if [ -n "$user" ]; then
+      printf '%s' "$user"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+user_in_group() {
+  target_user="$1"
+  target_group="$2"
+  command -v id >/dev/null 2>&1 || return 1
+  groups_out="$(id -Gn "$target_user" 2>/dev/null || true)"
+  set -f
+  for grp in $groups_out; do
+    if [ "$grp" = "$target_group" ]; then
+      set +f
+      return 0
+    fi
+  done
+  set +f
+  return 1
+}
+
+resolve_stage_group() {
+  invoking_uid="${PKEXEC_UID:-${SUDO_UID:-}}"
+  if [ -n "$invoking_uid" ] && is_uint "$invoking_uid" && [ "$invoking_uid" -gt 0 ]; then
+    invoking_user="$(resolve_uid_user "$invoking_uid" || true)"
+    if [ -n "$invoking_user" ]; then
+      if user_in_group "$invoking_user" "wheel" && group_exists "wheel"; then
+        printf '%s' "wheel"
+        return 0
+      fi
+      if user_in_group "$invoking_user" "sudo" && group_exists "sudo"; then
+        printf '%s' "sudo"
+        return 0
+      fi
+      if command -v id >/dev/null 2>&1; then
+        primary_gid="$(id -g "$invoking_user" 2>/dev/null || true)"
+        if [ -n "$primary_gid" ] && is_uint "$primary_gid" && [ "$primary_gid" -gt 0 ]; then
+          printf '%s' "$primary_gid"
+          return 0
+        fi
+      fi
+    fi
+  fi
+  if group_exists "wheel"; then
+    printf '%s' "wheel"
+    return 0
+  fi
+  if group_exists "sudo"; then
+    printf '%s' "sudo"
+    return 0
+  fi
+  printf '%s' "0"
+}
+
 cmd_stage_nfqws() {
   [ "$#" -eq 0 ] || die "stage-nfqws takes no arguments"
   is_hex64_lower "$EXPECTED_NFQWS_SHA256" || die "helper expected nfqws sha256 is not configured"
@@ -664,7 +747,10 @@ cmd_stage_nfqws() {
   setcap_bin="$(command -v setcap)" || die "setcap binary not found"
   mv_bin="$(command -v mv)" || die "mv binary not found"
 
-  "$install_bin" -d -o 0 -g 0 -m 0755 "$STAGE_DIR"
+  stage_group="$(resolve_stage_group)"
+  "$install_bin" -d -o 0 -g "$stage_group" -m 0750 "$STAGE_DIR"
+  "$chown_bin" "0:${stage_group}" "$STAGE_DIR"
+  "$chmod_bin" 0750 "$STAGE_DIR"
 
   tmp_file="$("$mktemp_bin" "${STAGE_DIR}/.nfqws-stage.XXXXXX")"
   trap 'if [ -n "${tmp_file:-}" ]; then rm -f "$tmp_file"; fi' EXIT HUP INT TERM
@@ -683,8 +769,8 @@ cmd_stage_nfqws() {
     die "staged nfqws sha256 mismatch"
   fi
 
-  "$chown_bin" 0:0 "$tmp_file"
-  "$chmod_bin" 0555 "$tmp_file"
+  "$chown_bin" "0:${stage_group}" "$tmp_file"
+  "$chmod_bin" 0550 "$tmp_file"
   "$setcap_bin" cap_net_admin,cap_net_raw=ep "$tmp_file"
   "$mv_bin" -f "$tmp_file" "$STAGED_NFQWS_PATH"
   tmp_file=""

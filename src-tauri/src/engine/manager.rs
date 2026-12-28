@@ -143,7 +143,7 @@ impl EngineManager {
         self.runtime_config_state.lock().ok()?.applied().cloned()
     }
 
-    #[allow(dead_code)]
+    #[cfg(target_os = "linux")]
     pub(crate) fn verify_binary_hash(
         path: &std::path::Path,
         expected_hex: &str,
@@ -227,13 +227,17 @@ impl EngineManager {
                         pm.is_dir()
                             && !pm.file_type().is_symlink()
                             && pm.uid() == 0
-                            && (pm.permissions().mode() & 0o022) == 0
+                            && crate::platform::linux::capabilities::is_restricted_root_staged_mode(
+                                pm.permissions().mode(),
+                            )
                     });
                     if parent_safe
                         && meta.file_type().is_file()
                         && !meta.file_type().is_symlink()
                         && meta.uid() == 0
-                        && (meta.permissions().mode() & 0o022) == 0
+                        && crate::platform::linux::capabilities::is_restricted_root_staged_mode(
+                            meta.permissions().mode(),
+                        )
                         && Self::verify_binary_hash(staged_path, &_expected_sha256).is_ok()
                         && std::fs::symlink_metadata(staged_path).is_ok_and(|after| {
                             crate::security::artifact_integrity::file_identity_matches(
@@ -258,38 +262,6 @@ impl EngineManager {
         dispatcher: &impl EngineEventDispatcher,
     ) -> Result<std::path::PathBuf, EngineError> {
         Self::resolve_verified_binary(dispatcher).map(|(path, _)| path)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn prepare_args(preset_args: &[String]) -> Vec<String> {
-        let dummy_preset = Preset {
-            id: "dummy".to_string(),
-            label: "Dummy".to_string(),
-            description: String::new(),
-            icon: String::new(),
-            args: preset_args.to_vec(),
-            is_custom: false,
-            priority: 0,
-            category: Default::default(),
-        };
-        let input = crate::engine::launch_plan::EngineLaunchInput {
-            preset: &dummy_preset,
-            platform: crate::engine::launch_plan::EnginePlatform::current(),
-            executable: std::path::PathBuf::from(if cfg!(target_os = "windows") {
-                "C:\\dummy\\winws.exe"
-            } else {
-                "/dummy/nfqws"
-            }),
-            bypass: crate::engine::launch_plan::LaunchBypassInput {
-                mode: crate::engine::launch_plan::LaunchBypassMode::All,
-                domain_list: String::new(),
-                hostlist_path: None,
-                kill_switch: false,
-            },
-        };
-        crate::engine::launch_plan::build_engine_launch_plan(input)
-            .map(|plan| plan.final_arguments)
-            .unwrap_or_else(|_| preset_args.to_vec())
     }
 
     pub(crate) async fn start_prepared_config<D: EngineEventDispatcher + Clone + 'static>(
@@ -563,10 +535,6 @@ impl EngineManager {
             .lock()
             .map(|s| s.clone())
             .unwrap_or(EngineStatus::Stopped)
-    }
-
-    pub(crate) fn current_generation(&self) -> crate::engine::owned_process::EngineGeneration {
-        crate::engine::owned_process::EngineGeneration::new(self.generation.load(Ordering::SeqCst))
     }
 
     fn set_status(&self, new_status: EngineStatus, dispatcher: &impl EngineEventDispatcher) {

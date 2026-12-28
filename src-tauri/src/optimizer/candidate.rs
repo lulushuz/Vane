@@ -12,6 +12,7 @@ pub(crate) struct OptimizerCandidate {
     pub fingerprint: String,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn resolve_and_deduplicate_candidates(
     candidate_ids: Option<Vec<String>>,
     app_data_dir: &std::path::Path,

@@ -35,6 +35,7 @@ pub struct OptimizerResultDto {
     pub original_state_restored: bool,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) trait OptimizerEventSink: Send + Sync {
     fn emit_progress(&self, event: OptimizerProgressEvent);
 }
@@ -45,9 +46,10 @@ impl<R: tauri::Runtime> OptimizerEventSink for tauri::AppHandle<R> {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) struct NoopOptimizerEventSink;
 
+#[cfg(test)]
 impl OptimizerEventSink for NoopOptimizerEventSink {
     fn emit_progress(&self, _event: OptimizerProgressEvent) {}
 }
@@ -64,6 +66,7 @@ impl Default for OptimizerSessionManager {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn format_confidence(score: Option<&CandidateScore>) -> String {
     use crate::optimizer::scoring::ScoreConfidence;
     match score.map(|s| &s.confidence) {
@@ -75,6 +78,7 @@ fn format_confidence(score: Option<&CandidateScore>) -> String {
     .to_string()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 struct SessionSlotGuard<'a>(tokio::sync::MutexGuard<'a, Option<OptimizerSessionId>>);
 
 impl Drop for SessionSlotGuard<'_> {
@@ -114,6 +118,7 @@ impl OptimizerSessionManager {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn run_optimizer_session<R: OptimizerRuntime, S: OptimizerEventSink>(
         &self,
         event_sink: &S,
@@ -179,6 +184,7 @@ impl OptimizerSessionManager {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
     async fn execute_session_loop<R: OptimizerRuntime, S: OptimizerEventSink>(
         &self,
@@ -282,6 +288,7 @@ impl OptimizerSessionManager {
         Ok((best_candidate, best_score))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn measure_targets(
         &self,
         targets: &[MeasurementTarget],
@@ -321,6 +328,7 @@ impl OptimizerSessionManager {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn single_request(
         &self,
         client: &reqwest::Client,
