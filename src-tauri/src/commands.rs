@@ -458,17 +458,14 @@ pub fn resolve_safe_export_path<R: tauri::Runtime>(
         return Err("Invalid characters in file name.".into());
     }
 
-    let parent = input_path.parent();
-    if parent.is_none() || parent == Some(std::path::Path::new("")) {
+    let Some(target_parent) = input_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
         let base_dir = app
             .path()
             .download_dir()
             .or_else(|_| app.path().document_dir())
             .unwrap_or_else(|_| std::env::temp_dir());
         return Ok(base_dir.join(file_name));
-    }
-
-    let target_parent = parent.unwrap();
+    };
     let target_parent_canonical = target_parent
         .canonicalize()
         .map_err(|e| format!("Invalid export path: parent directory must exist: {e}"))?;

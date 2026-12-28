@@ -9,7 +9,9 @@ use crate::platform::linux::filter_plan::{
 };
 use crate::platform::linux::iptables::render_iptables_step_args;
 use crate::platform::linux::nftables::{render_nftables_batch, render_nftables_cleanup};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 
 const STDERR_SUMMARY_LIMIT: usize = 512;
 
@@ -262,17 +264,20 @@ impl LinuxFirewallExecutor for SystemLinuxFirewallExecutor {
     }
 }
 
+#[cfg(test)]
 pub struct FakeLinuxFirewallExecutor {
     pub applied_steps: Mutex<Vec<LinuxFirewallStep>>,
     pub fail_at_step: Option<usize>,
 }
 
+#[cfg(test)]
 impl Default for FakeLinuxFirewallExecutor {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(test)]
 impl FakeLinuxFirewallExecutor {
     pub fn new() -> Self {
         Self {
@@ -289,6 +294,7 @@ impl FakeLinuxFirewallExecutor {
     }
 }
 
+#[cfg(test)]
 impl LinuxFirewallExecutor for FakeLinuxFirewallExecutor {
     fn probe(&self) -> Result<LinuxPlatformCapabilities, LinuxPlatformError> {
         Ok(LinuxPlatformCapabilities {

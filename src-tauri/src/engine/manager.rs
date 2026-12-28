@@ -466,7 +466,7 @@ impl EngineManager {
                 crate::engine::runtime_config::verify_runtime_config(candidate, revision)?;
             self.runtime_config_state()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|p| p.into_inner())
                 .set_desired(verified.clone());
             let app_data_dir = app_handle
                 .path()
@@ -485,7 +485,7 @@ impl EngineManager {
         let _ = self
             .runtime_config_state()
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .commit_applied(applied);
         Ok(())
     }
