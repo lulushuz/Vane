@@ -81,7 +81,7 @@ class MockIpcController {
       protocol: payload?.protocol || 'doh',
       adblock: Boolean(payload?.adblock),
       cache: Boolean(payload?.cache),
-      stage: 'saved',
+      stage: 'disabled',
     }));
 
     this.handlers.set('start_engine_with_dns_guard', () => ({

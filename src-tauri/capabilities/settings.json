@@ -1,0 +1,12 @@
+{
+  "identifier": "settings",
+  "description": "Vane settings window capabilities",
+  "windows": [
+    "settings"
+  ],
+  "permissions": [
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "dialog:default"
+  ]
+}

@@ -79,6 +79,7 @@ pub fn spawn_dns_watchdog(
                     cache_enabled: false,
                     socks5: None,
                     kill_switch: false,
+                    health_check_targets: Vec::new(),
                 };
                 let recovered = match app_handle.try_state::<crate::AppState>() {
                     Some(state) => {
@@ -92,10 +93,10 @@ pub fn spawn_dns_watchdog(
                     None => false,
                 };
                 if recovered {
-                    let _ = app_handle.emit("dns_status_changed", ());
+                    let _ = app_handle.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
                     let _ = app_handle.emit(
-                        "dns_auto_applied",
-                        "DNS_WATCHDOG_TRANSACTION_ROLLBACK_COMPLETED",
+                        crate::ipc::EVENT_DNS_AUTO_APPLIED,
+                        crate::ipc::DNS_WATCHDOG_ROLLBACK_CODE,
                     );
                 } else {
                     tracing::error!("DnsTransactionManager could not roll back watchdog failure.");

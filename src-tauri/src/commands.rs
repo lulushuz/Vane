@@ -274,6 +274,7 @@ pub async fn start_engine_with_dns_guard(
             cache_enabled: true,
             socks5: None,
             kill_switch: false,
+            health_check_targets: crate::dns::forwarder::current_health_check_targets(),
         };
         match state
             .dns_transaction_manager
@@ -342,8 +343,9 @@ pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
         )
         .title("Vane - Settings")
         .inner_size(750.0, 550.0)
+        .min_inner_size(750.0, 550.0)
         .center()
-        .resizable(false)
+        .resizable(true)
         .decorations(false)
         .transparent(true)
         .skip_taskbar(false)
@@ -667,6 +669,7 @@ pub(crate) async fn start_dns_forwarder_runtime(
         cache_enabled: settings.cache,
         socks5: None,
         kill_switch: crate::engine::manager::kill_switch_enabled(),
+        health_check_targets: settings.health_check_targets.clone(),
     };
     state
         .dns_transaction_manager
@@ -715,6 +718,7 @@ pub async fn stop_doh_forwarder(app: AppHandle, state: State<'_, AppState>) -> R
         cache_enabled: false,
         socks5: None,
         kill_switch: false,
+        health_check_targets: crate::dns::forwarder::current_health_check_targets(),
     };
     state
         .dns_transaction_manager
@@ -1027,7 +1031,7 @@ pub async fn sync_dns_settings(
     adblock: bool,
     cache: bool,
     socks5_proxy: String,
-    _health_check_targets: Vec<String>,
+    health_check_targets: Vec<String>,
     emit_event: Option<bool>,
     provider: Option<String>,
     kill_switch: Option<bool>,
@@ -1078,6 +1082,7 @@ pub async fn sync_dns_settings(
         cache_enabled: cache,
         socks5: socks_cand,
         kill_switch: kill_switch.unwrap_or(false),
+        health_check_targets,
     };
 
     let outcome = state
@@ -1146,6 +1151,24 @@ pub struct BypassConfigStatus {
     pub canonical_whitelist_domains: Vec<String>,
     pub canonical_blacklist_domains: Vec<String>,
     pub active_preset_id: String,
+}
+
+pub(crate) fn merge_restored_domain_lists(
+    restored_mode: &str,
+    active_domains: Vec<String>,
+    previous_runtime: Option<&crate::settings::RuntimeSettings>,
+) -> (Vec<String>, Vec<String>) {
+    let prev_wl = previous_runtime
+        .map(|s| s.whitelist_domains.clone())
+        .unwrap_or_default();
+    let prev_bl = previous_runtime
+        .map(|s| s.blacklist_domains.clone())
+        .unwrap_or_default();
+    match restored_mode {
+        "whitelist" => (active_domains, prev_bl),
+        "blacklist" => (prev_wl, active_domains),
+        _ => (prev_wl, prev_bl),
+    }
 }
 
 #[tauri::command]
@@ -1594,12 +1617,11 @@ pub async fn sync_bypass_config(
 
                         let restored_mode = restored_applied.verified.bypass.mode.to_string();
                         let restored_domains = restored_applied.verified.bypass.domains.clone();
-                        let (restored_whitelist, restored_blacklist) = match restored_mode.as_str()
-                        {
-                            "whitelist" => (restored_domains, Vec::new()),
-                            "blacklist" => (Vec::new(), restored_domains),
-                            _ => (Vec::new(), Vec::new()),
-                        };
+                        let (restored_whitelist, restored_blacklist) = merge_restored_domain_lists(
+                            &restored_mode,
+                            restored_domains,
+                            restored_runtime_settings.as_ref(),
+                        );
                         let result = BypassConfigStatus {
                             mode: restored_applied.verified.bypass.mode.to_string(),
                             domain_count: restored_applied.verified.bypass.domain_count,
@@ -1619,10 +1641,10 @@ pub async fn sync_bypass_config(
                             blacklist_domains: restored_blacklist.clone(),
                             canonical_whitelist_domains: restored_whitelist,
                             canonical_blacklist_domains: restored_blacklist,
-                            active_preset_id,
+                            active_preset_id: restored_applied.verified.preset.id.clone(),
                         };
 
-                        let _ = app.emit("bypass_config_synced", result.clone());
+                        let _ = app.emit(crate::ipc::EVENT_BYPASS_CONFIG_SYNCED, result.clone());
                         return Ok(result);
                     }
                     Err(rollback_err) => {
@@ -1926,5 +1948,40 @@ mod tests {
         assert!(validate_open_url("http://example.com").is_err());
         assert!(validate_open_url("file:///etc/passwd").is_err());
         assert!(validate_open_url("https://github.com/lulushuz/Vane").is_ok());
+    }
+
+    #[test]
+    fn merge_restored_domain_lists_preserves_inactive_list() {
+        let prev = crate::settings::RuntimeSettings {
+            whitelist_domains: vec!["wl.example".into()],
+            blacklist_domains: vec!["bl.example".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            merge_restored_domain_lists(
+                "whitelist",
+                vec!["restored-wl.example".into()],
+                Some(&prev)
+            ),
+            (
+                vec!["restored-wl.example".into()],
+                vec!["bl.example".into()]
+            )
+        );
+        assert_eq!(
+            merge_restored_domain_lists(
+                "blacklist",
+                vec!["restored-bl.example".into()],
+                Some(&prev)
+            ),
+            (
+                vec!["wl.example".into()],
+                vec!["restored-bl.example".into()]
+            )
+        );
+        assert_eq!(
+            merge_restored_domain_lists("all", vec![], Some(&prev)),
+            (vec!["wl.example".into()], vec!["bl.example".into()])
+        );
     }
 }
