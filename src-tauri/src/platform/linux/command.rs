@@ -41,17 +41,10 @@ impl LinuxCommandRunner for SystemLinuxCommandRunner {
 
         let is_helper = command.program == crate::platform::linux::helper::VANE_NET_HELPER_PATH;
         let requires_elevation = !is_root
-            && (is_helper
-                || matches!(
-                    command.program.as_str(),
-                    "nft" | "iptables" | "ip6tables" | "sysctl"
-                ));
+            && (is_helper || matches!(command.program.as_str(), "nft" | "iptables" | "ip6tables"));
         let resolved_program = if is_helper {
             command.program.clone()
-        } else if matches!(
-            command.program.as_str(),
-            "nft" | "iptables" | "ip6tables" | "sysctl"
-        ) {
+        } else if matches!(command.program.as_str(), "nft" | "iptables" | "ip6tables") {
             [
                 format!("/usr/sbin/{}", command.program),
                 format!("/sbin/{}", command.program),

@@ -151,31 +151,77 @@ async fn bind_forwarder_sockets_with_retry(
         Ok(BoundForwarderSockets { udp, tcp })
     };
 
-    match bind_forwarder_sockets_with_retry_by(address, retry_policy, bind_once).await {
-        Ok(sockets) => Ok(sockets),
-        #[cfg(target_os = "linux")]
-        Err(err) if err.kind == io::ErrorKind::PermissionDenied && address.port() < 1024 => {
-            use crate::platform::linux::{
-                LinuxCommandRunner, LinuxCommandSpec, SystemLinuxCommandRunner,
-            };
-            let spec = LinuxCommandSpec {
-                program: "sysctl".into(),
-                args: vec![
-                    "-w".into(),
-                    format!("net.ipv4.ip_unprivileged_port_start={}", address.port()),
-                ],
-                stdin: None,
-            };
-            if let Ok(output) = SystemLinuxCommandRunner.run(&spec) {
-                if output.exit_code == Some(0) {
-                    return bind_forwarder_sockets_with_retry_by(address, retry_policy, bind_once)
-                        .await;
-                }
-            }
-            Err(err)
-        }
-        Err(err) => Err(err),
+    bind_forwarder_sockets_with_retry_by(address, retry_policy, bind_once).await
+}
+
+#[cfg(target_os = "linux")]
+async fn bind_unprivileged_linux_loopback_sockets(
+) -> Result<(u16, BoundForwarderSockets), ForwarderBindError> {
+    let preferred = SocketAddr::from((
+        [127, 0, 0, 1],
+        crate::platform::linux::LINUX_DNS_NAT_PREFERRED_PORT,
+    ));
+    if let Ok(sockets) =
+        bind_forwarder_sockets_with_retry(preferred, ForwarderBindRetryPolicy::default()).await
+    {
+        return Ok((
+            crate::platform::linux::LINUX_DNS_NAT_PREFERRED_PORT,
+            sockets,
+        ));
     }
+
+    let mut last_error = None;
+    for _ in 0..5 {
+        let udp = match UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await {
+            Ok(sock) => sock,
+            Err(source) => {
+                last_error = Some(ForwarderBindError {
+                    protocol: ForwarderBindProtocol::Udp,
+                    address: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    attempts: 1,
+                    kind: source.kind(),
+                    raw_os_error: source.raw_os_error(),
+                });
+                continue;
+            }
+        };
+        let port = match udp.local_addr() {
+            Ok(addr) => addr.port(),
+            Err(source) => {
+                last_error = Some(ForwarderBindError {
+                    protocol: ForwarderBindProtocol::Udp,
+                    address: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    attempts: 1,
+                    kind: source.kind(),
+                    raw_os_error: source.raw_os_error(),
+                });
+                continue;
+            }
+        };
+        if port < 1025 {
+            continue;
+        }
+        match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await {
+            Ok(tcp) => return Ok((port, BoundForwarderSockets { udp, tcp })),
+            Err(source) => {
+                last_error = Some(ForwarderBindError {
+                    protocol: ForwarderBindProtocol::Tcp,
+                    address: SocketAddr::from(([127, 0, 0, 1], port)),
+                    attempts: 1,
+                    kind: source.kind(),
+                    raw_os_error: source.raw_os_error(),
+                });
+            }
+        }
+    }
+
+    Err(last_error.unwrap_or(ForwarderBindError {
+        protocol: ForwarderBindProtocol::Udp,
+        address: SocketAddr::from(([127, 0, 0, 1], 0)),
+        attempts: 5,
+        kind: io::ErrorKind::AddrInUse,
+        raw_os_error: None,
+    }))
 }
 
 // Endpoint options for the DoH/DoT upstream resolver.
@@ -650,14 +696,26 @@ pub struct ForwarderHandle {
     pub shutdown: Arc<AtomicBool>,
     pub watchdog_enabled: bool,
     pub previous_dns: Vec<crate::dns::NetworkAdapter>,
+    #[cfg(target_os = "linux")]
+    nat_guard: Option<crate::platform::linux::LinuxDnsNatGuard>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl ForwarderHandle {
-    pub async fn stop(self) {
+    pub async fn stop(mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
         self.task.abort();
         let _ = self.task.await;
+        #[cfg(target_os = "linux")]
+        if let Some(guard) = self.nat_guard.take() {
+            if let Err(error) =
+                tokio::task::spawn_blocking(move || guard.remove_for_shutdown()).await
+            {
+                tracing::error!("Linux DNS NAT cleanup task panicked: {error}");
+            } else {
+                tracing::info!("Linux DNS NAT loopback guard removed.");
+            }
+        }
         tracing::info!("DoH/DoT Forwarder durduruldu (port {}).", self.port);
     }
 }
@@ -669,14 +727,65 @@ pub async fn spawn_doh_forwarder(
     endpoint: DoHEndpoint,
 ) -> Result<ForwarderHandle, String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let BoundForwarderSockets {
-        udp: socket,
-        tcp: tcp_listener,
-    } = bind_forwarder_sockets_with_retry(address, ForwarderBindRetryPolicy::default())
-        .await
-        .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    let (
+        bound_port,
+        BoundForwarderSockets {
+            udp: socket,
+            tcp: tcp_listener,
+        },
+        nat_guard,
+    ) = match bind_forwarder_sockets_with_retry(address, ForwarderBindRetryPolicy::default()).await
+    {
+        Ok(sockets) => (port, sockets, None),
+        Err(err) if err.kind == io::ErrorKind::PermissionDenied && port < 1024 => {
+            let (unpriv_port, sockets) = bind_unprivileged_linux_loopback_sockets()
+                .await
+                .map_err(|error| error.to_string())?;
+            let app_for_nat = app.clone();
+            let guard = tokio::task::spawn_blocking(move || {
+                crate::platform::linux::LinuxDnsNatGuard::apply(&app_for_nat, unpriv_port)
+            })
+            .await
+            .map_err(|error| format!("Linux DNS NAT task failed: {error}"))??;
+            (unpriv_port, sockets, Some(guard))
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+
+    #[cfg(not(target_os = "linux"))]
+    let (
+        bound_port,
+        BoundForwarderSockets {
+            udp: socket,
+            tcp: tcp_listener,
+        },
+    ) = {
+        let sockets =
+            bind_forwarder_sockets_with_retry(address, ForwarderBindRetryPolicy::default())
+                .await
+                .map_err(|error| error.to_string())?;
+        (port, sockets)
+    };
+
+    #[cfg(target_os = "linux")]
+    let ipv6_sockets = bind_forwarder_sockets_with_retry(
+        SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, bound_port)),
+        ForwarderBindRetryPolicy {
+            retry_delays: [std::time::Duration::ZERO; 3],
+        },
+    )
+    .await
+    .ok();
+    #[cfg(not(target_os = "linux"))]
+    let _ = bound_port;
+
     let client = DohUpstreamClient::direct(endpoint)?;
-    let addr = address.to_string();
+    let addr = if bound_port == port {
+        address.to_string()
+    } else {
+        format!("{address} (loopback NAT -> 127.0.0.1:{bound_port})")
+    };
 
     let previous_dns = crate::dns::get_active_adapters();
     let mut fallback_dns = previous_dns
@@ -713,6 +822,40 @@ pub async fn spawn_doh_forwarder(
         let tcp_client = client.clone();
         let tcp_fallback = fallback_dns.clone();
         let tcp_shutdown = Arc::clone(&shutdown_clone);
+        #[cfg(target_os = "linux")]
+        if let Some(BoundForwarderSockets {
+            udp: udp6,
+            tcp: tcp6,
+        }) = ipv6_sockets
+        {
+            let udp6_app = app_clone.clone();
+            let udp6_client = client.clone();
+            let udp6_fallback = fallback_dns.clone();
+            let udp6_shutdown = Arc::clone(&shutdown_clone);
+            let tcp6_app = app_clone.clone();
+            let tcp6_client = client.clone();
+            let tcp6_fallback = fallback_dns.clone();
+            let tcp6_shutdown = Arc::clone(&shutdown_clone);
+            tokio::join!(
+                run_forwarder_loop(app_clone, socket, client, fallback_dns, shutdown_clone),
+                run_tcp_forwarder_loop(
+                    tcp_app,
+                    tcp_listener,
+                    tcp_client,
+                    tcp_fallback,
+                    tcp_shutdown
+                ),
+                run_forwarder_loop(
+                    udp6_app,
+                    Arc::new(udp6),
+                    udp6_client,
+                    udp6_fallback,
+                    udp6_shutdown
+                ),
+                run_tcp_forwarder_loop(tcp6_app, tcp6, tcp6_client, tcp6_fallback, tcp6_shutdown),
+            );
+            return;
+        }
         tokio::join!(
             run_forwarder_loop(app_clone, socket, client, fallback_dns, shutdown_clone),
             run_tcp_forwarder_loop(
@@ -731,6 +874,8 @@ pub async fn spawn_doh_forwarder(
         shutdown,
         watchdog_enabled: false,
         previous_dns,
+        #[cfg(target_os = "linux")]
+        nat_guard,
         task,
     })
 }
