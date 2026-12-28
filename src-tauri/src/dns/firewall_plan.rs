@@ -205,28 +205,18 @@ impl FirewallCommandRunner for SystemFirewallCommandRunner {
             let is_root = unsafe { libc::geteuid() == 0 };
             let is_helper = command.program == crate::platform::linux::helper::VANE_NET_HELPER_PATH;
             let resolved_program = if is_helper {
-                command.program.clone()
+                std::path::PathBuf::from(&command.program)
             } else {
-                [
-                    format!("/usr/sbin/{}", command.program),
-                    format!("/sbin/{}", command.program),
-                    format!("/usr/bin/{}", command.program),
-                ]
-                .into_iter()
-                .find(|candidate| std::path::Path::new(candidate).exists())
-                .unwrap_or_else(|| command.program.clone())
+                crate::security::system_bin::linux_resolve_firewall_tool(&command.program)
+                    .map_err(FirewallCommandRunError::Io)?
             };
 
             let mut process = if !is_root
                 && (is_helper
-                    || matches!(
-                        command.program.as_str(),
-                        "iptables" | "ip6tables" | "nft" | "netsh"
-                    )) {
-                let pkexec_bin = ["/usr/bin/pkexec", "/bin/pkexec"]
-                    .into_iter()
-                    .find(|candidate| std::path::Path::new(candidate).exists())
-                    .unwrap_or("pkexec");
+                    || matches!(command.program.as_str(), "iptables" | "ip6tables" | "nft"))
+            {
+                let pkexec_bin = crate::security::system_bin::linux_pkexec_path()
+                    .map_err(FirewallCommandRunError::Io)?;
                 let mut cmd = Command::new(pkexec_bin);
                 cmd.arg(&resolved_program).args(&command.args);
                 cmd
@@ -246,7 +236,16 @@ impl FirewallCommandRunner for SystemFirewallCommandRunner {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let mut process = Command::new(&command.program);
+            #[cfg(target_os = "windows")]
+            let program = if command.program == "netsh" {
+                crate::security::system_bin::windows_netsh_path()
+            } else {
+                std::path::PathBuf::from(&command.program)
+            };
+            #[cfg(not(target_os = "windows"))]
+            let program = std::path::PathBuf::from(&command.program);
+
+            let mut process = Command::new(&program);
             process.args(&command.args);
             #[cfg(target_os = "windows")]
             {

@@ -162,14 +162,25 @@ fn queue_in_use(_queue: u16) -> bool {
             format!("queue num {_queue}"),
             format!("--queue-num {_queue}"),
         ];
-        for (command, args) in [("nft", vec!["list", "ruleset"]), ("iptables-save", vec![])] {
-            if let Ok(output) = std::process::Command::new(command).args(args).output() {
-                if output.status.success()
-                    && needles
-                        .iter()
-                        .any(|needle| String::from_utf8_lossy(&output.stdout).contains(needle))
-                {
-                    return true;
+        for (command_path, args) in [
+            (
+                crate::security::system_bin::linux_nft_path().ok(),
+                vec!["list", "ruleset"],
+            ),
+            (
+                crate::security::system_bin::linux_iptables_save_path().ok(),
+                vec![],
+            ),
+        ] {
+            if let Some(command) = command_path {
+                if let Ok(output) = std::process::Command::new(command).args(args).output() {
+                    if output.status.success()
+                        && needles
+                            .iter()
+                            .any(|needle| String::from_utf8_lossy(&output.stdout).contains(needle))
+                    {
+                        return true;
+                    }
                 }
             }
         }

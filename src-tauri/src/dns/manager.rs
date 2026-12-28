@@ -426,7 +426,7 @@ fn query_windows_adapters(only_active: bool) -> Vec<NetworkAdapter> {
     let script = format!(
         r#"$routed = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty InterfaceIndex); $cimMap = @{{}}; Get-CimInstance Win32_NetworkAdapterConfiguration -ErrorAction SilentlyContinue | ForEach-Object {{ $cimMap[[int]$_.InterfaceIndex] = $_.SettingID }}; $dns4Map = @{{}}; Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object {{ $dns4Map[[int]$_.InterfaceIndex] = @($_.ServerAddresses) }}; $dns6Map = @{{}}; Get-DnsClientServerAddress -AddressFamily IPv6 -ErrorAction SilentlyContinue | ForEach-Object {{ $dns6Map[[int]$_.InterfaceIndex] = @($_.ServerAddresses) }}; $items = @(Get-NetAdapter | {filter_clause}ForEach-Object {{ $i = $_; $idx = [int]$i.ifIndex; $guid = $cimMap[$idx]; $s4 = if ($guid) {{ (Get-ItemProperty -Path ('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\' + $guid) -ErrorAction SilentlyContinue).NameServer }} else {{ '' }}; $s6 = if ($guid) {{ (Get-ItemProperty -Path ('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\' + $guid) -ErrorAction SilentlyContinue).NameServer }} else {{ '' }}; $d4 = if ($dns4Map.ContainsKey($idx)) {{ @($dns4Map[$idx]) }} else {{ @() }}; $d6 = if ($dns6Map.ContainsKey($idx)) {{ @($dns6Map[$idx]) }} else {{ @() }}; [pscustomobject]@{{ name = $i.Name; dns = $d4; dhcp = [string]::IsNullOrWhiteSpace($s4); dns6 = $d6; dhcp6 = [string]::IsNullOrWhiteSpace($s6) }} }}); ConvertTo-Json -InputObject @($items) -Compress"#
     );
-    let output = Command::new("powershell.exe")
+    let output = Command::new(crate::security::system_bin::windows_powershell_path())
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
@@ -490,8 +490,23 @@ fn parse_nmcli_dns_values(stdout: &[u8]) -> (Option<String>, Option<String>) {
 }
 
 #[cfg(not(target_os = "windows"))]
+fn resolve_nmcli_path() -> Result<PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::security::system_bin::linux_nmcli_path()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("nmcli is only supported on Linux.".into())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
 fn nmcli_ignore_auto_dns_is_dhcp(conn_name: &str, key: &str) -> bool {
-    std::process::Command::new("nmcli")
+    let Ok(nmcli) = resolve_nmcli_path() else {
+        return true;
+    };
+    std::process::Command::new(nmcli)
         .args(["-t", "-f", key, "connection", "show", conn_name])
         .output()
         .ok()
@@ -507,7 +522,8 @@ fn nmcli_ignore_auto_dns_is_dhcp(conn_name: &str, key: &str) -> bool {
 
 #[cfg(not(target_os = "windows"))]
 fn list_active_linux_adapters() -> Result<Vec<NetworkAdapter>, String> {
-    let output = std::process::Command::new("nmcli")
+    let nmcli = resolve_nmcli_path()?;
+    let output = std::process::Command::new(&nmcli)
         .args([
             "-t",
             "-f",
@@ -545,12 +561,12 @@ fn list_active_linux_adapters() -> Result<Vec<NetworkAdapter>, String> {
                 continue;
             }
 
-            let (primary, secondary) = std::process::Command::new("nmcli")
+            let (primary, secondary) = std::process::Command::new(&nmcli)
                 .args(["-t", "-f", "IP4.DNS", "device", "show", device])
                 .output()
                 .map(|d_out| parse_nmcli_dns_values(&d_out.stdout))
                 .unwrap_or((None, None));
-            let (primary_v6, secondary_v6) = std::process::Command::new("nmcli")
+            let (primary_v6, secondary_v6) = std::process::Command::new(&nmcli)
                 .args(["-t", "-f", "IP6.DNS", "device", "show", device])
                 .output()
                 .map(|d_out| parse_nmcli_dns_values(&d_out.stdout))
@@ -581,8 +597,12 @@ pub fn get_active_adapters() -> Vec<NetworkAdapter> {
 
 #[cfg(not(target_os = "windows"))]
 fn apply_nmcli_connection_changes(conn_name: &str, device: Option<&str>) {
+    let Ok(nmcli) = resolve_nmcli_path() else {
+        tracing::warn!("nmcli binary not found; cannot reapply connection '{conn_name}'.");
+        return;
+    };
     if let Some(dev) = device.filter(|d| !d.is_empty()) {
-        let reapply_ok = std::process::Command::new("nmcli")
+        let reapply_ok = std::process::Command::new(&nmcli)
             .args(["device", "reapply", dev])
             .output()
             .map(|o| o.status.success())
@@ -594,7 +614,7 @@ fn apply_nmcli_connection_changes(conn_name: &str, device: Option<&str>) {
             "nmcli device reapply failed for '{dev}' (connection '{conn_name}'); falling back to connection up."
         );
     }
-    let _ = std::process::Command::new("nmcli")
+    let _ = std::process::Command::new(&nmcli)
         .args(["con", "up", conn_name])
         .output();
 }
@@ -627,7 +647,7 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
 
     for adapter in &adapters {
         let primary_args = build_windows_netsh_ipv4_set_args(&adapter.name, primary);
-        let primary_res = Command::new("netsh")
+        let primary_res = Command::new(crate::security::system_bin::windows_netsh_path())
             .args(&primary_args)
             .creation_flags(CREATE_NO_WINDOW)
             .output();
@@ -642,7 +662,7 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
                 true
             } else {
                 let secondary_args = build_windows_netsh_ipv4_add_args(&adapter.name, secondary);
-                Command::new("netsh")
+                Command::new(crate::security::system_bin::windows_netsh_path())
                     .args(&secondary_args)
                     .creation_flags(CREATE_NO_WINDOW)
                     .output()
@@ -652,7 +672,7 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
             if secondary_ok {
                 if let Some((p6, s6)) = ipv6_pair {
                     let v6_set_args = build_windows_netsh_ipv6_set_args(&adapter.name, p6);
-                    match Command::new("netsh")
+                    match Command::new(crate::security::system_bin::windows_netsh_path())
                         .args(&v6_set_args)
                         .creation_flags(CREATE_NO_WINDOW)
                         .output()
@@ -661,10 +681,11 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
                             if s6 != p6 {
                                 let v6_add_args =
                                     build_windows_netsh_ipv6_add_args(&adapter.name, s6);
-                                if let Ok(add_out) = Command::new("netsh")
-                                    .args(&v6_add_args)
-                                    .creation_flags(CREATE_NO_WINDOW)
-                                    .output()
+                                if let Ok(add_out) =
+                                    Command::new(crate::security::system_bin::windows_netsh_path())
+                                        .args(&v6_add_args)
+                                        .creation_flags(CREATE_NO_WINDOW)
+                                        .output()
                                 {
                                     if !add_out.status.success() {
                                         tracing::warn!(
@@ -747,6 +768,16 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
         };
     }
 
+    let nmcli = match resolve_nmcli_path() {
+        Ok(path) => path,
+        Err(error) => {
+            return ApplyDnsResult {
+                success: false,
+                applied_adapters: vec![],
+                error: Some(error),
+            };
+        }
+    };
     let adapters = match list_active_linux_adapters() {
         Ok(list) => list,
         Err(error) => {
@@ -782,7 +813,7 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
             } else {
                 format!("{p6} {s6}")
             };
-            let both_res = std::process::Command::new("nmcli")
+            let both_res = std::process::Command::new(&nmcli)
                 .args([
                     "con",
                     "mod",
@@ -805,7 +836,7 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
                         adapter.name,
                         String::from_utf8_lossy(&o.stderr).trim()
                     );
-                    std::process::Command::new("nmcli")
+                    std::process::Command::new(&nmcli)
                         .args([
                             "con",
                             "mod",
@@ -820,7 +851,7 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
                 Err(e) => Err(e),
             }
         } else {
-            std::process::Command::new("nmcli")
+            std::process::Command::new(&nmcli)
                 .args([
                     "con",
                     "mod",
@@ -873,7 +904,7 @@ pub fn reset_dns_to_dhcp() -> ApplyDnsResult {
 
     for adapter in &adapters {
         let v4_args = build_windows_netsh_ipv4_dhcp_args(&adapter.name);
-        let res = Command::new("netsh")
+        let res = Command::new(crate::security::system_bin::windows_netsh_path())
             .args(&v4_args)
             .creation_flags(CREATE_NO_WINDOW)
             .output();
@@ -881,7 +912,7 @@ pub fn reset_dns_to_dhcp() -> ApplyDnsResult {
         match res {
             Ok(output) if output.status.success() => {
                 let v6_args = build_windows_netsh_ipv6_dhcp_args(&adapter.name);
-                if let Ok(v6_out) = Command::new("netsh")
+                if let Ok(v6_out) = Command::new(crate::security::system_bin::windows_netsh_path())
                     .args(&v6_args)
                     .creation_flags(CREATE_NO_WINDOW)
                     .output()
@@ -928,7 +959,7 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
                 adapter.current_primary_dns.as_deref().unwrap_or_default(),
             )
         };
-        let result = Command::new("netsh")
+        let result = Command::new(crate::security::system_bin::windows_netsh_path())
             .args(&args)
             .creation_flags(CREATE_NO_WINDOW)
             .output();
@@ -942,12 +973,13 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
                         if !secondary.is_empty() && secondary != primary {
                             let sec_args =
                                 build_windows_netsh_ipv4_add_args(&adapter.name, secondary);
-                            let secondary_ok = Command::new("netsh")
-                                .args(&sec_args)
-                                .creation_flags(CREATE_NO_WINDOW)
-                                .output()
-                                .map(|output| output.status.success())
-                                .unwrap_or(false);
+                            let secondary_ok =
+                                Command::new(crate::security::system_bin::windows_netsh_path())
+                                    .args(&sec_args)
+                                    .creation_flags(CREATE_NO_WINDOW)
+                                    .output()
+                                    .map(|output| output.status.success())
+                                    .unwrap_or(false);
                             if !secondary_ok {
                                 errors.push(format!(
                                     "Secondary DNS restore failed for '{}'.",
@@ -970,7 +1002,7 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
                             .unwrap_or_default(),
                     )
                 };
-                if let Ok(v6_out) = Command::new("netsh")
+                if let Ok(v6_out) = Command::new(crate::security::system_bin::windows_netsh_path())
                     .args(&v6_args)
                     .creation_flags(CREATE_NO_WINDOW)
                     .output()
@@ -984,10 +1016,12 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
                                 if !s6.is_empty() && s6 != p6 {
                                     let sec6_args =
                                         build_windows_netsh_ipv6_add_args(&adapter.name, s6);
-                                    let _ = Command::new("netsh")
-                                        .args(&sec6_args)
-                                        .creation_flags(CREATE_NO_WINDOW)
-                                        .output();
+                                    let _ = Command::new(
+                                        crate::security::system_bin::windows_netsh_path(),
+                                    )
+                                    .args(&sec6_args)
+                                    .creation_flags(CREATE_NO_WINDOW)
+                                    .output();
                                 }
                             }
                         }
@@ -1048,6 +1082,16 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
     if adapters.is_empty() {
         return reset_dns_to_dhcp();
     }
+    let nmcli = match resolve_nmcli_path() {
+        Ok(path) => path,
+        Err(error) => {
+            return ApplyDnsResult {
+                success: false,
+                applied_adapters: vec![],
+                error: Some(error),
+            };
+        }
+    };
     let active_map: std::collections::HashMap<String, Option<String>> =
         list_active_linux_adapters()
             .unwrap_or_default()
@@ -1079,7 +1123,7 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
         };
 
         // Always persist restored settings via `nmcli con mod` even for disconnected profiles.
-        let both_res = std::process::Command::new("nmcli")
+        let both_res = std::process::Command::new(&nmcli)
             .args([
                 "con",
                 "mod",
@@ -1102,7 +1146,7 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
                     adapter.name,
                     String::from_utf8_lossy(&o.stderr).trim()
                 );
-                std::process::Command::new("nmcli")
+                std::process::Command::new(&nmcli)
                     .args([
                         "con",
                         "mod",
@@ -1150,6 +1194,16 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
 
 #[cfg(not(target_os = "windows"))]
 pub fn reset_dns_to_dhcp() -> ApplyDnsResult {
+    let nmcli = match resolve_nmcli_path() {
+        Ok(path) => path,
+        Err(error) => {
+            return ApplyDnsResult {
+                success: false,
+                applied_adapters: vec![],
+                error: Some(error),
+            };
+        }
+    };
     let adapters = match list_active_linux_adapters() {
         Ok(list) => list,
         Err(error) => {
@@ -1171,7 +1225,7 @@ pub fn reset_dns_to_dhcp() -> ApplyDnsResult {
     let mut errors = Vec::new();
 
     for adapter in &adapters {
-        let both_res = std::process::Command::new("nmcli")
+        let both_res = std::process::Command::new(&nmcli)
             .args([
                 "con",
                 "mod",
@@ -1194,7 +1248,7 @@ pub fn reset_dns_to_dhcp() -> ApplyDnsResult {
                     adapter.name,
                     String::from_utf8_lossy(&o.stderr).trim()
                 );
-                std::process::Command::new("nmcli")
+                std::process::Command::new(&nmcli)
                     .args([
                         "con",
                         "mod",

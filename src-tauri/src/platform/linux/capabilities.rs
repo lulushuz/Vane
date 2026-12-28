@@ -66,29 +66,36 @@ pub fn probe_linux_capabilities() -> Result<LinuxPlatformCapabilities, LinuxPlat
 
         let effective_uid = unsafe { libc::geteuid() };
 
-        let nftables_available = Command::new("nft")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-            || std::path::Path::new("/usr/sbin/nft").exists()
-            || std::path::Path::new("/sbin/nft").exists();
+        let nft_bin = crate::security::system_bin::linux_nft_path().ok();
+        let ipt_bin = crate::security::system_bin::linux_iptables_path().ok();
+        let ip6t_bin = crate::security::system_bin::linux_ip6tables_path().ok();
 
-        let iptables_available = Command::new("iptables")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-            || std::path::Path::new("/usr/sbin/iptables").exists()
-            || std::path::Path::new("/sbin/iptables").exists();
+        let nftables_available = nft_bin.as_ref().is_some_and(|bin| {
+            Command::new(bin)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+                || bin.exists()
+        });
 
-        let ip6tables_available = Command::new("ip6tables")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-            || std::path::Path::new("/usr/sbin/ip6tables").exists()
-            || std::path::Path::new("/sbin/ip6tables").exists();
+        let iptables_available = ipt_bin.as_ref().is_some_and(|bin| {
+            Command::new(bin)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+                || bin.exists()
+        });
+
+        let ip6tables_available = ip6t_bin.as_ref().is_some_and(|bin| {
+            Command::new(bin)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+                || bin.exists()
+        });
 
         let ipv6_kernel_enabled =
             std::fs::read_to_string("/proc/sys/net/ipv6/conf/all/disable_ipv6")
@@ -102,16 +109,20 @@ pub fn probe_linux_capabilities() -> Result<LinuxPlatformCapabilities, LinuxPlat
 
         let has_required_privileges = effective_uid == 0
             || helper_ready
-            || Command::new("iptables")
-                .args(["-t", "mangle", "-L"])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-            || Command::new("nft")
-                .args(["list", "tables"])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+            || ipt_bin.as_ref().is_some_and(|bin| {
+                Command::new(bin)
+                    .args(["-t", "mangle", "-L"])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+            })
+            || nft_bin.as_ref().is_some_and(|bin| {
+                Command::new(bin)
+                    .args(["list", "tables"])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+            });
 
         Ok(LinuxPlatformCapabilities {
             nftables_available,
@@ -253,7 +264,7 @@ pub fn ensure_linux_capabilities(app: &tauri::AppHandle) -> Result<(), LinuxPlat
     };
     use crate::platform::linux::helper;
 
-    let (nfqws_path, expected_sha256) =
+    let (nfqws_path, expected_sha256, _) =
         crate::engine::EngineManager::resolve_verified_resource_binary(app).map_err(|e| {
             LinuxPlatformError::CapabilityProbeFailed(format!("Failed to resolve nfqws path: {e}"))
         })?;

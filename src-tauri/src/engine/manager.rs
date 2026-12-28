@@ -177,7 +177,14 @@ impl EngineManager {
 
     pub(crate) fn resolve_verified_resource_binary(
         dispatcher: &impl EngineEventDispatcher,
-    ) -> Result<(std::path::PathBuf, String), EngineError> {
+    ) -> Result<
+        (
+            std::path::PathBuf,
+            String,
+            Option<std::sync::Arc<std::fs::File>>,
+        ),
+        EngineError,
+    > {
         use crate::security::{ArtifactIntegrityVerifier, Sha256ArtifactIntegrityVerifier};
 
         let resource_root = dispatcher
@@ -190,14 +197,14 @@ impl EngineManager {
         Ok((
             verified_group.executable.canonical_path,
             verified_group.executable.sha256.0,
+            verified_group.executable._locked_handle,
         ))
     }
 
-    // Safely resolves binary path from Resource using binary integrity verifier
-    pub(crate) fn resolve_binary_path(
+    pub(crate) fn resolve_verified_binary(
         dispatcher: &impl EngineEventDispatcher,
-    ) -> Result<std::path::PathBuf, EngineError> {
-        let (canonical_path, _expected_sha256) =
+    ) -> Result<(std::path::PathBuf, Option<std::sync::Arc<std::fs::File>>), EngineError> {
+        let (canonical_path, _expected_sha256, locked_handle) =
             Self::resolve_verified_resource_binary(dispatcher)?;
 
         #[cfg(target_os = "linux")]
@@ -206,23 +213,48 @@ impl EngineManager {
                 has_nfqws_file_capabilities, is_readonly_or_fuse_bundle_path,
                 LINUX_STAGED_NFQWS_PATH,
             };
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
             if is_readonly_or_fuse_bundle_path(&canonical_path)
                 || !has_nfqws_file_capabilities(&canonical_path)
             {
                 let staged_path = std::path::Path::new(LINUX_STAGED_NFQWS_PATH);
-                if let Ok(meta) = std::fs::symlink_metadata(staged_path) {
-                    if meta.file_type().is_file()
+                if let (Ok(meta), Some(parent)) =
+                    (std::fs::symlink_metadata(staged_path), staged_path.parent())
+                {
+                    let parent_safe = std::fs::symlink_metadata(parent).is_ok_and(|pm| {
+                        pm.is_dir()
+                            && !pm.file_type().is_symlink()
+                            && pm.uid() == 0
+                            && (pm.permissions().mode() & 0o022) == 0
+                    });
+                    if parent_safe
+                        && meta.file_type().is_file()
                         && !meta.file_type().is_symlink()
+                        && meta.uid() == 0
+                        && (meta.permissions().mode() & 0o022) == 0
                         && Self::verify_binary_hash(staged_path, &_expected_sha256).is_ok()
+                        && std::fs::symlink_metadata(staged_path).is_ok_and(|after| {
+                            crate::security::artifact_integrity::file_identity_matches(
+                                (meta.dev(), meta.ino()),
+                                (after.dev(), after.ino()),
+                            )
+                        })
                         && has_nfqws_file_capabilities(staged_path)
                     {
-                        return Ok(staged_path.to_path_buf());
+                        return Ok((staged_path.to_path_buf(), None));
                     }
                 }
             }
         }
 
-        Ok(canonical_path)
+        Ok((canonical_path, locked_handle))
+    }
+
+    // Safely resolves binary path from Resource using binary integrity verifier
+    pub(crate) fn resolve_binary_path(
+        dispatcher: &impl EngineEventDispatcher,
+    ) -> Result<std::path::PathBuf, EngineError> {
+        Self::resolve_verified_binary(dispatcher).map(|(path, _)| path)
     }
 
     #[allow(dead_code)]
@@ -730,7 +762,7 @@ async fn spawn_and_run_prepared(
     EngineError,
 > {
     #[cfg(target_os = "windows")]
-    let winws_path = EngineManager::resolve_binary_path(app)?;
+    let (winws_path, _locked_binary_handle) = EngineManager::resolve_verified_binary(app)?;
     #[cfg(target_os = "windows")]
     let working_dir = winws_path.parent().ok_or_else(|| {
         EngineError::BinaryNotFound(format!(
@@ -955,6 +987,7 @@ async fn spawn_and_run_prepared(
                 tracing::error!("Process could not be started: {}", e);
                 EngineError::SpawnFailed(e.to_string())
             })?;
+        drop(_locked_binary_handle);
 
         let pid = child.id().unwrap_or(0);
         tracing::info!("Engine process spawned successfully, PID: {}", pid);

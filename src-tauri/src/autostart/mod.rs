@@ -165,7 +165,7 @@ pub fn enable_autostart(exe_path: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to write Task Scheduler XML: {e}"))?;
     drop(file);
 
-    let mut cmd = Command::new("schtasks");
+    let mut cmd = Command::new(crate::security::system_bin::windows_schtasks_path());
     cmd.args(["/create", "/tn", TASK_NAME, "/xml"])
         .arg(&guard.0)
         .arg("/f")
@@ -195,7 +195,7 @@ pub fn enable_autostart(exe_path: &str) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 pub fn disable_autostart() -> Result<(), String> {
-    let mut cmd = Command::new("schtasks");
+    let mut cmd = Command::new(crate::security::system_bin::windows_schtasks_path());
     cmd.args(["/delete", "/tn", TASK_NAME, "/f"])
         .creation_flags(CREATE_NO_WINDOW);
 
@@ -242,7 +242,7 @@ pub fn disable_autostart() -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 pub fn is_autostart_enabled() -> bool {
-    let mut cmd = Command::new("schtasks");
+    let mut cmd = Command::new(crate::security::system_bin::windows_schtasks_path());
     cmd.args(["/query", "/tn", TASK_NAME])
         .creation_flags(CREATE_NO_WINDOW);
     match cmd.output() {
@@ -370,18 +370,27 @@ fn cleanup_legacy_systemd_service(config_home: &Path) {
         .join("default.target.wants")
         .join(format!("{SYSTEMD_SERVICE_NAME}.service"));
 
-    let _ = Command::new("systemctl")
-        .args(["--user", "disable", SYSTEMD_SERVICE_NAME])
-        .output();
-    if let Err(error) = remove_path_if_exists_or_broken_symlink(&wants_link) {
-        tracing::warn!("Could not remove legacy systemd wants link: {error}");
+    if let Ok(systemctl) = crate::security::system_bin::linux_systemctl_path() {
+        let _ = Command::new(&systemctl)
+            .args(["--user", "disable", SYSTEMD_SERVICE_NAME])
+            .output();
+        if let Err(error) = remove_path_if_exists_or_broken_symlink(&wants_link) {
+            tracing::warn!("Could not remove legacy systemd wants link: {error}");
+        }
+        if let Err(error) = remove_path_if_exists_or_broken_symlink(&service_path) {
+            tracing::warn!("Could not remove legacy systemd service file: {error}");
+        }
+        let _ = Command::new(&systemctl)
+            .args(["--user", "daemon-reload"])
+            .output();
+    } else {
+        if let Err(error) = remove_path_if_exists_or_broken_symlink(&wants_link) {
+            tracing::warn!("Could not remove legacy systemd wants link: {error}");
+        }
+        if let Err(error) = remove_path_if_exists_or_broken_symlink(&service_path) {
+            tracing::warn!("Could not remove legacy systemd service file: {error}");
+        }
     }
-    if let Err(error) = remove_path_if_exists_or_broken_symlink(&service_path) {
-        tracing::warn!("Could not remove legacy systemd service file: {error}");
-    }
-    let _ = Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .output();
 }
 
 #[cfg(target_os = "linux")]

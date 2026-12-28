@@ -4,6 +4,7 @@ pub(crate) mod artifact_integrity;
 pub(crate) mod artifact_manifest;
 pub(crate) mod artifact_path;
 pub(crate) mod supply_chain;
+pub(crate) mod system_bin;
 
 pub(crate) use artifact_integrity::{
     ArtifactFileIdentity, ArtifactIntegrityError, ArtifactIntegrityStatusDto,
