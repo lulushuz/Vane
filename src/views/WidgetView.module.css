@@ -10,10 +10,6 @@
   border: 1px solid var(--color-border-strong);
 }
 
-.dragRegion {
-  -webkit-app-region: drag;
-}
-
 /* === HEADER === */
 .header {
   display: flex;
@@ -47,18 +43,6 @@
   font-weight: 700;
   color: #ffffff;
   letter-spacing: -0.2px;
-}
-
-.brandAuthor {
-  font-size: 0.65rem;
-  font-weight: 500;
-  color: #888888;
-}
-
-.headerCenter {
-  flex: 1;
-  display: flex;
-  justify-content: center;
 }
 
 .alphaBadge {

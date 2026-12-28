@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { translations } from '../utils/translations';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const SRC_ROOT = path.resolve(__dirname, '..');
 const LIB_RS_PATH = path.join(REPO_ROOT, 'src-tauri/src/lib.rs');
+const COMMANDS_RS_PATH = path.join(REPO_ROOT, 'src-tauri/src/commands.rs');
 
 const PRUNED_DEAD_FILES = [
   'src/App.module.css',
@@ -123,5 +125,34 @@ describe('M0.1 — Dead Frontend Code & Minimal Tauri IPC Surface', () => {
   it('keeps pruned dead frontend modules absent', () => {
     const existing = PRUNED_DEAD_FILES.filter((relPath) => fs.existsSync(path.join(REPO_ROOT, relPath)));
     expect(existing).toEqual([]);
+  });
+
+  it('registers every #[tauri::command] defined in commands.rs inside lib.rs generate_handler!', () => {
+    const commandsRs = fs.readFileSync(COMMANDS_RS_PATH, 'utf8');
+    const defined = [
+      ...commandsRs.matchAll(/#\[tauri::command\](?:\s*#\[[^\]]+\])*\s*pub\s+(?:async\s+)?fn\s+(\w+)/g),
+    ].map((match) => match[1]);
+    const registered = new Set(parseRegisteredIpcCommands());
+    const unregistered = defined.filter((name) => !registered.has(name)).sort();
+
+    expect(defined.length).toBeGreaterThan(0);
+    expect(unregistered).toEqual([]);
+  });
+
+  it('keeps zero unused translation keys in translations.tr and translations.en', () => {
+    const { reachable } = collectReachableFiles();
+    const translationsPath = path.join(SRC_ROOT, 'utils/translations.ts');
+    const liveSources = [...reachable]
+      .filter((file) => path.resolve(file) !== translationsPath)
+      .map((file) => fs.readFileSync(file, 'utf8'));
+
+    const allKeys = [...new Set([...Object.keys(translations.tr), ...Object.keys(translations.en)])].sort();
+    const unused = allKeys.filter((key) => {
+      const pattern = new RegExp(`\\b${key}\\b`);
+      return !liveSources.some((src) => pattern.test(src));
+    });
+
+    expect(allKeys.length).toBeGreaterThan(0);
+    expect(unused).toEqual([]);
   });
 });

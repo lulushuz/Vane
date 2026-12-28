@@ -181,10 +181,10 @@ exit 0
       const original = fs.readFileSync(path.join(TAURI_DIR, rel), 'utf8');
       const patched = original
         .replace(/\/(?:usr\/)?sbin\//g, `${binDir}/`)
-        .replaceAll('/usr/local/libexec', `${fakeFs}/usr/local/libexec`)
-        .replaceAll('/usr/share/polkit-1', `${fakeFs}/usr/share/polkit-1`)
-        .replaceAll('/etc/polkit-1', `${fakeFs}/etc/polkit-1`)
-        .replaceAll('/var/lib/vane', `${fakeFs}/var/lib/vane`);
+        .replace(/\/usr\/local\/libexec/g, `${fakeFs}/usr/local/libexec`)
+        .replace(/\/usr\/share\/polkit-1/g, `${fakeFs}/usr/share/polkit-1`)
+        .replace(/\/etc\/polkit-1/g, `${fakeFs}/etc/polkit-1`)
+        .replace(/\/var\/lib\/vane/g, `${fakeFs}/var/lib/vane`);
       fs.writeFileSync(patchedScript, patched, { mode: 0o755 });
 
       const env = { ...process.env, VANE_UNINSTALL_ROOT: '', VANE_MOCK_LOG: logFile };

@@ -32,14 +32,11 @@ export const translations = {
     notChecked: 'Sorgulanmadı',
     checking: 'Kontrol ediliyor...',
     unavailable: 'Kullanılamıyor',
-    lookupError: 'Hata',
     checkIpInfo: 'IP Sorgula',
     refreshIpInfo: 'Yenile',
     toggleIpVisibility: 'IP görünürlüğünü değiştir',
-    geoFetchedError: 'GeoIP verileri çekilemedi.',
     remotePresets: 'Uzak Presetler (Remote Presets)',
     remoteSyncTooltip: 'En son optimize edilmiş DPI kurallarını uzak sunucudan indirir ve günceller.',
-    syncNow: 'Şimdi Eşitle',
     sync: 'Eşitle',
     syncing: 'Eşitleniyor...',
     updated: 'Güncellendi',
@@ -80,7 +77,6 @@ export const translations = {
     lines: 'satır',
     dnsForwarderTraffic: 'DNS Yönlendirici Trafiği',
     networkSpeed: 'İnternet Hızı',
-    dnsForwarderTrafficDesc: 'Yönlendiriciye gelen anlık DNS isteklerini (Q/s) ölçer.',
     notStartedYet: 'Motor henüz başlatılmadı.',
 
     // DnsView
@@ -107,17 +103,11 @@ export const translations = {
     privacySecurity: 'Gizlilik & Güvenlik',
     dnsLeakProtection: 'DNS Sızıntı Koruması (Kill Switch)',
     dnsLeakProtectionDesc: 'Şifrelenmemiş giden DNS port 53 trafiğini engeller.',
-    dnsLeakProtectionDetailed: 'İnternete giden standart DNS sorgularını (UDP/TCP Port 53) engeller ve tüm DNS trafiğini Vane DoH/DoT loopback arabirimine zorlar. ISP\'nizin sorguladığınız alan adlarını görmesini engeller.',
     watchdog: 'Otomatik Kurtarma Gözlemcisi (Watchdog)',
     watchdogDesc: 'Ağ erişimini otomatik olarak izler ve bağlantıyı kurtarır.',
-    watchdogDetailed: 'Nötr test hedefleri (ör. example.com) üzerinde arka plan DNS sağlık kontrolleri gerçekleştirir. Üst DNS art arda üç gerçek çözümleme denemesinde başarısız olursa önceki ağ ayarlarını geri yükler.',
-    restartEngineWarning: '⚠️ DNS Kill Switch güvenlik duvarı yapılandırmasını uygulamak için bypass motorunu yeniden başlatın!',
     proxy: 'Proxy',
     socks5Proxy: 'SOCKS5 Upstream Proxy',
     socks5ProxyDesc: 'DoH DNS sorgularını harici bir SOCKS5 proxy üzerinden yönlendirin.',
-    socks5ProxyDetailed: 'DoH sorguları uzak DNS çözümlemesi yapan SOCKS5H üzerinden tünellenir. Proxy ayarlıyken DoT, sızıntıyı önlemek için reddedilir. Doğrudan bağlantı için boş bırakın.',
-    saveAll: 'Hepsini Kaydet',
-    settingsSaved: 'Ayarlar başarıyla kaydedildi!',
 
     // PatternView
     bypassPatternControl: 'Bypass Desen Kontrolü',
@@ -131,32 +121,15 @@ export const translations = {
     whitelistDomains: 'Beyaz Liste Alan Adları',
     blacklistDomains: 'Kara Liste Alan Adları',
     wildcardHelper: 'Her satıra bir alan adı girin. Alt alan adları otomatik olarak kapsanır; joker karakter yazmayın.',
-    unsavedChanges: 'Kaydedilmemiş Değişiklikler',
-    saveChanges: 'Değişiklikleri Kaydet',
-    restartingEngine: 'Değişiklikleri uygulamak için bypass motoru yeniden başlatılıyor...',
-    savedAndRestarted: 'Desen kaydedildi ve motor başarıyla yeniden başlatıldı!',
-    savedSuccessfully: 'Desen yapılandırmaları başarıyla kaydedildi!',
 
     // AdvancedView
     advancedTitle: 'Gelişmiş DPI Yapılandırması',
-    advancedDesc: 'Zapret / WinDivert motoru parametrelerini doğrudan düzenleyin. Sadece ne yaptığınızı biliyorsanız değiştirin.',
     unsavedWarning: 'Kaydedilmemiş değişiklikleriniz var!',
-    applyPreset: 'Preseti Uygula',
-    newPresetName: 'Yeni Profil Adı...',
-    savePreset: 'Preseti Kaydet',
     resetDefault: 'Varsayılana Sıfırla',
     invalidArgs: 'Geçersiz parametreler tespit edildi.',
-    presetSaved: 'Özel preset başarıyla kaydedildi!',
-    importExport: 'Preset İçe / Dışa Aktar',
-    importText: 'İçe Aktar (.vane)',
-    exportText: 'Dışa Aktar',
-    importSuccess: 'Preset başarıyla içe aktarıldı!',
-    importError: 'Preset içe aktarılamadı:',
 
     // Language
     language: 'Dil / Language',
-    turkish: 'Türkçe',
-    english: 'English',
   },
   en: {
     // sidebar
@@ -191,14 +164,11 @@ export const translations = {
     notChecked: 'Not checked',
     checking: 'Checking...',
     unavailable: 'Unavailable',
-    lookupError: 'Error',
     checkIpInfo: 'Check IP',
     refreshIpInfo: 'Refresh',
     toggleIpVisibility: 'Toggle IP visibility',
-    geoFetchedError: 'GeoIP data unavailable.',
     remotePresets: 'Remote Presets',
     remoteSyncTooltip: 'Fetches and updates the latest optimized DPI rules from the remote server.',
-    syncNow: 'Sync Now',
     sync: 'Sync',
     syncing: 'Syncing...',
     updated: 'Updated',
@@ -239,7 +209,6 @@ export const translations = {
     lines: 'lines',
     dnsForwarderTraffic: 'DNS Forwarder Traffic',
     networkSpeed: 'Network Speed',
-    dnsForwarderTrafficDesc: 'Measures incoming DNS queries per second (Q/s) on the loopback.',
     notStartedYet: 'Engine has not been started yet.',
 
     // DnsView
@@ -266,17 +235,11 @@ export const translations = {
     privacySecurity: 'Privacy & Security',
     dnsLeakProtection: 'DNS Leak Protection (Kill Switch)',
     dnsLeakProtectionDesc: 'Block unencrypted outbound DNS port 53 traffic',
-    dnsLeakProtectionDetailed: 'Blocks standard DNS queries (UDP/TCP Port 53) to the internet, enforcing all DNS traffic through Vane DoH/DoT loopback. Prevents your ISP from detecting the web domains you query.',
     watchdog: 'Auto-Recovery Watchdog',
     watchdogDesc: 'Automatically monitor network access and recover connection',
-    watchdogDetailed: 'Performs background DNS health checks against neutral targets (for example, example.com). If the upstream DNS fails three real resolution attempts in a row, it restores the previous network settings.',
-    restartEngineWarning: '⚠️ Restart the bypass engine to apply the DNS Kill Switch firewall configuration!',
     proxy: 'Proxy',
     socks5Proxy: 'SOCKS5 Upstream Proxy',
     socks5ProxyDesc: 'Route DoH DNS queries through an external SOCKS5 proxy',
-    socks5ProxyDetailed: 'DoH queries use SOCKS5H so DNS is resolved through the proxy. DoT is rejected while a proxy is configured to prevent leaks. Leave empty for a direct connection.',
-    saveAll: 'Save All',
-    settingsSaved: 'Settings saved successfully!',
 
     // PatternView
     bypassPatternControl: 'Bypass Pattern Control',
@@ -290,32 +253,15 @@ export const translations = {
     whitelistDomains: 'Whitelist Domains',
     blacklistDomains: 'Blacklist Domains',
     wildcardHelper: 'Enter one domain per line. Subdomains are included automatically; do not enter wildcard characters.',
-    unsavedChanges: 'Unsaved Changes',
-    saveChanges: 'Save Changes',
-    restartingEngine: 'Restarting bypass engine to apply changes...',
-    savedAndRestarted: 'Pattern saved and engine restarted successfully!',
-    savedSuccessfully: 'Pattern configurations saved successfully!',
 
     // AdvancedView
     advancedTitle: 'Advanced DPI Configuration',
-    advancedDesc: 'Edit the Zapret / WinDivert engine parameters directly. Only modify if you know what you are doing.',
     unsavedWarning: 'You have unsaved changes!',
-    applyPreset: 'Apply Preset',
-    newPresetName: 'New Preset Name...',
-    savePreset: 'Save Preset',
     resetDefault: 'Reset Defaults',
     invalidArgs: 'Invalid arguments detected.',
-    presetSaved: 'Custom preset saved successfully!',
-    importExport: 'Import / Export Preset',
-    importText: 'Import (.vane)',
-    exportText: 'Export',
-    importSuccess: 'Preset imported successfully!',
-    importError: 'Failed to import preset:',
 
     // Language
     language: 'Language / Dil',
-    turkish: 'Turkish',
-    english: 'English',
   }
 };
 

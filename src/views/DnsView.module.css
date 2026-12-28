@@ -91,33 +91,6 @@
   font-family: var(--font-mono);
 }
 
-.customPanel {
-  background: rgba(255, 255, 255, 0.02);
-  padding: 12px;
-  border-radius: 10px;
-  border: 1px dashed var(--color-border-strong);
-}
-
-.inputs {
-  display: flex;
-  gap: 10px;
-}
-
-.inputs input {
-  flex: 1;
-  background: var(--color-bg-input);
-  border: 1px solid var(--color-border-strong);
-  padding: 8px 12px;
-  border-radius: 6px;
-  color: var(--color-text-primary);
-  font-size: 0.85rem;
-  outline: none;
-}
-
-.inputs input:focus {
-  border-color: var(--color-accent);
-}
-
 /* ─── DoH Forwarder Banner ─── */
 .forwarderBanner {
   background: var(--color-bg-card);
