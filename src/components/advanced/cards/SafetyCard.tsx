@@ -1,6 +1,7 @@
 import { ShieldCheck, AlertTriangle } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
 import { Toggle } from '../ui/Toggle';
+import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../../../store/engineStore';
 import { translations } from '../../../utils/translations';
 import { useState } from 'react';
@@ -13,7 +14,16 @@ export function SafetyCard() {
     setWatchdog,
     status,
     language,
-  } = useEngineStore();
+  } = useEngineStore(
+    useShallow((s) => ({
+      killSwitch: s.killSwitch,
+      watchdog: s.watchdog,
+      setKillSwitch: s.setKillSwitch,
+      setWatchdog: s.setWatchdog,
+      status: s.status,
+      language: s.language,
+    })),
+  );
 
   const t = translations[language];
   const isRunning = status.variant === 'ready';

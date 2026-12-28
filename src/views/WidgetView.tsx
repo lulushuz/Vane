@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { Settings, AlertCircle, GitBranch, X } from 'lucide-react';
 import { getVersion } from '@tauri-apps/api/app';
+import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
 import { UpdateBanner } from '../components/UpdateBanner';
 import { EngineHealthBadge } from '../components/EngineHealthBadge';
@@ -16,7 +17,13 @@ export function WidgetView() {
     status,
     startEngine,
     stopEngine,
-  } = useEngineStore();
+  } = useEngineStore(
+    useShallow((s) => ({
+      status: s.status,
+      startEngine: s.startEngine,
+      stopEngine: s.stopEngine,
+    })),
+  );
 
   const [isActionLoading, setIsActionLoading] = useState(false);
   const isRunning = status.variant === 'ready';

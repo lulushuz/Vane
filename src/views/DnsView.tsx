@@ -1,4 +1,5 @@
 import { useEffect, useCallback, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { motion, AnimatePresence } from 'framer-motion';
 import { invoke } from '@tauri-apps/api/core';
 import { Check, RefreshCw, ShieldCheck, X } from 'lucide-react';
@@ -93,7 +94,30 @@ export function DnsView() {
     setDnsForwarderEnabled,
     appendLog,
     language,
-  } = useEngineStore();
+  } = useEngineStore(
+    useShallow((s) => ({
+      dnsProviders: s.dnsProviders,
+      selectedDnsId: s.selectedDnsId,
+      dnsCustomPrimary: s.dnsCustomPrimary,
+      dnsCustomSecondary: s.dnsCustomSecondary,
+      dnsSynced: s.dnsSynced,
+      setDnsSynced: s.setDnsSynced,
+      refreshDnsStatus: s.refreshDnsStatus,
+      setSelectedDnsId: s.setSelectedDnsId,
+      setDnsCustom: s.setDnsCustom,
+      dnsProtocol: s.dnsProtocol,
+      dnsAdBlock: s.dnsAdBlock,
+      dnsCache: s.dnsCache,
+      setDnsProtocol: s.setDnsProtocol,
+      setDnsAdBlock: s.setDnsAdBlock,
+      setDnsCache: s.setDnsCache,
+      watchdog: s.watchdog,
+      dnsForwarderEnabled: s.dnsForwarderEnabled,
+      setDnsForwarderEnabled: s.setDnsForwarderEnabled,
+      appendLog: s.appendLog,
+      language: s.language,
+    })),
+  );
 
   const t = translations[language];
 

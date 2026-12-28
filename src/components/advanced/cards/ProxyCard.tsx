@@ -1,5 +1,6 @@
 import { Network } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
+import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../../../store/engineStore';
 import { maskProxyCredentialsInText } from '../../../store/persistence';
 import { translations } from '../../../utils/translations';
@@ -13,7 +14,15 @@ export function ProxyCard() {
     language,
     appendLog,
     dnsProtocol,
-  } = useEngineStore();
+  } = useEngineStore(
+    useShallow((s) => ({
+      proxySocks5: s.proxySocks5,
+      setProxySocks5: s.setProxySocks5,
+      language: s.language,
+      appendLog: s.appendLog,
+      dnsProtocol: s.dnsProtocol,
+    })),
+  );
 
   const t = translations[language];
   const [draft, setDraft] = useState(proxySocks5);

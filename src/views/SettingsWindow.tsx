@@ -7,6 +7,7 @@ import { AdvancedView } from './AdvancedView';
 import { DnsView } from './DnsView';
 import { FeedbackView } from './FeedbackView';
 import { PatternView } from './PatternView';
+import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
 import { translations } from '../utils/translations';
 import styles from './SettingsWindow.module.css';
@@ -16,7 +17,12 @@ type SettingsTab = 'general' | 'connection' | 'dns' | 'advanced' | 'pattern' | '
 export function SettingsWindow() {
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [visitedTabs, setVisitedTabs] = useState<Set<SettingsTab>>(new Set(['general']));
-  const { advancedDirty, language } = useEngineStore();
+  const { advancedDirty, language } = useEngineStore(
+    useShallow((s) => ({
+      advancedDirty: s.advancedDirty,
+      language: s.language,
+    })),
+  );
 
   const appWindow = getCurrentWebviewWindow();
   const closeWindow = async () => await appWindow.close();

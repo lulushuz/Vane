@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { WidgetView } from './views/WidgetView';
 import { SettingsWindow } from './views/SettingsWindow';
 import { useEventListeners } from './hooks/useEventListeners';
+import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from './store/engineStore';
 import type { EngineStatus } from './types/engine';
 
@@ -16,7 +17,16 @@ import type { EngineStatus } from './types/engine';
 const WINDOW_LABEL = getCurrentWindow().label;
 
 export default function App() {
-  const { setStatus, refreshPresets, refreshDnsStatus, hasHydrated, persistenceError, language } = useEngineStore();
+  const { setStatus, refreshPresets, refreshDnsStatus, hasHydrated, persistenceError, language } = useEngineStore(
+    useShallow((s) => ({
+      setStatus: s.setStatus,
+      refreshPresets: s.refreshPresets,
+      refreshDnsStatus: s.refreshDnsStatus,
+      hasHydrated: s.hasHydrated,
+      persistenceError: s.persistenceError,
+      language: s.language,
+    })),
+  );
 
   useEffect(() => {
     const bootstrap = async () => {

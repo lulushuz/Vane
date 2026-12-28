@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
 import styles from './EngineHealthBadge.module.css';
 
@@ -24,7 +25,16 @@ const MANUAL_CHECK_COOLDOWN_MS = 5_000;
  * - Checks user-defined targets (max 3).
  */
 export function EngineHealthBadge() {
-  const { status, presets, activePresetId, healthCheckTargets, bypassMode, whitelistDomains } = useEngineStore();
+  const { status, presets, activePresetId, healthCheckTargets, bypassMode, whitelistDomains } = useEngineStore(
+    useShallow((s) => ({
+      status: s.status,
+      presets: s.presets,
+      activePresetId: s.activePresetId,
+      healthCheckTargets: s.healthCheckTargets,
+      bypassMode: s.bypassMode,
+      whitelistDomains: s.whitelistDomains,
+    })),
+  );
   const isRunning = status.variant === 'ready';
   const activePreset = presets.find((p) => p.id === activePresetId);
   const presetLabel = activePreset?.label ?? activePresetId ?? 'Default';

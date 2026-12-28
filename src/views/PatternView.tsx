@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
 import { X, Plus, CheckCircle, AlertTriangle } from 'lucide-react';
 import { translations } from '../utils/translations';
@@ -27,7 +28,18 @@ export function PatternView() {
     setBlacklistDomains,
     appendLog,
     language,
-  } = useEngineStore();
+  } = useEngineStore(
+    useShallow((s) => ({
+      bypassMode: s.bypassMode,
+      whitelistDomains: s.whitelistDomains,
+      blacklistDomains: s.blacklistDomains,
+      setBypassMode: s.setBypassMode,
+      setWhitelistDomains: s.setWhitelistDomains,
+      setBlacklistDomains: s.setBlacklistDomains,
+      appendLog: s.appendLog,
+      language: s.language,
+    })),
+  );
 
   const t = translations[language];
 

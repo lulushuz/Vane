@@ -1,0 +1,174 @@
+import { invoke } from '@tauri-apps/api/core';
+import { emit } from '@tauri-apps/api/event';
+import type { StateCreator } from 'zustand';
+import { ipcSyncCoordinator } from '../../services/ipcSyncCoordinator';
+import { DEFAULT_ADVANCED_CONFIG } from '../../types/advanced';
+import type { EngineStatus, Preset } from '../../types/engine';
+import {
+  IPC_EVENTS,
+  normalizeIpcError,
+  type BypassConfigStatus,
+  type DnsConfigStatus,
+} from '../../types/ipc';
+import { PERSIST_SCHEMA_VERSION, activePatternDomains } from '../persistence';
+import type { EngineSlice, EngineStore } from '../types';
+
+export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> = (set, get) => ({
+  activePresetId: 'default',
+  advancedConfig: DEFAULT_ADVANCED_CONFIG,
+  advancedConfigSchemaVersion: PERSIST_SCHEMA_VERSION,
+  status: { variant: 'stopped' },
+  presets: [],
+  advancedDirty: false,
+
+  setStatus: (status) => set({ status }),
+  setActivePreset: async (presetId) => {
+    set({ activePresetId: presetId });
+    try {
+      await emit(IPC_EVENTS.SYNC_ACTIVE_PRESET, presetId);
+    } catch {
+      /* ignore in dev */
+    }
+  },
+  setPresets: (presets) => set({ presets }),
+  upsertPreset: (preset) => set((state) => {
+    const exists = state.presets.some((p) => p.id === preset.id);
+    return {
+      presets: exists
+        ? state.presets.map((p) => (p.id === preset.id ? preset : p))
+        : [...state.presets, preset],
+    };
+  }),
+  setAdvancedConfig: (partial) => set((state) => ({
+    advancedConfig: { ...state.advancedConfig, ...partial },
+  })),
+  resetAdvancedConfig: () => set({ advancedConfig: DEFAULT_ADVANCED_CONFIG }),
+  setAdvancedDirty: (advancedDirty) => set({ advancedDirty }),
+
+  refreshPresets: async () => {
+    const token = ipcSyncCoordinator.nextRefreshPresetsToken();
+    try {
+      const fetched = await invoke<Preset[]>('list_presets');
+      if (!ipcSyncCoordinator.isCurrentRefreshPresetsToken(token)) return;
+      set({ presets: fetched });
+    } catch (err) {
+      if (!ipcSyncCoordinator.isCurrentRefreshPresetsToken(token)) return;
+      console.error('Preset listesi çekilemedi:', err);
+    }
+  },
+
+  deletePreset: async (presetId: string) => {
+    try {
+      await invoke('delete_custom_preset', { presetId });
+      await get().refreshPresets();
+      if (get().activePresetId === presetId) {
+        await get().setActivePreset('default');
+      }
+    } catch (err) {
+      console.error('Preset silinemedi:', err);
+      get().appendLog(`[ERROR] Preset deletion failed: ${err}`, 'error');
+    }
+  },
+
+  startEngine: async (presetId) => {
+    const token = ipcSyncCoordinator.nextLifecycleToken();
+    const id = presetId || get().activePresetId;
+    if (!id) return;
+
+    set({ activePresetId: id, status: { variant: 'starting' } });
+    get().appendLog(
+      get().language === 'tr'
+        ? `[ENGINE] “${id}” profiliyle DPI bypass başlatılıyor...`
+        : `[ENGINE] Starting DPI bypass with profile “${id}”...`,
+      'info',
+    );
+
+    const bypassRevision = ipcSyncCoordinator.claimImmediateBypassRevision();
+    const dnsRevision = ipcSyncCoordinator.claimImmediateDnsRevision();
+
+    try {
+      const current = get();
+      const wl = Array.isArray(current.whitelistDomains) ? current.whitelistDomains : [];
+      const bl = Array.isArray(current.blacklistDomains) ? current.blacklistDomains : [];
+      const activeDomains = activePatternDomains(current.bypassMode, wl, bl);
+      await invoke<BypassConfigStatus>('sync_bypass_config', {
+        mode: current.bypassMode,
+        list: activeDomains.join('\n'),
+        proxy: current.proxySocks5,
+        killSwitch: current.killSwitch,
+        whitelistDomains: wl,
+        blacklistDomains: bl,
+        activePresetId: current.activePresetId || 'default',
+      });
+      ipcSyncCoordinator.commitBypassRevision(bypassRevision);
+      await invoke<DnsConfigStatus>('sync_dns_settings', {
+        protocol: current.dnsProtocol,
+        adblock: current.dnsAdBlock,
+        cache: current.dnsCache,
+        socks5Proxy: current.proxySocks5,
+        healthCheckTargets: current.healthCheckTargets,
+        emitEvent: true,
+        enabled: current.dnsForwarderEnabled,
+      });
+      ipcSyncCoordinator.commitDnsRevision(dnsRevision);
+      if (current.dnsForwarderEnabled) {
+        const forwarder = await invoke<{ active: boolean }>('get_doh_forwarder_status');
+        if (!forwarder.active) {
+          await invoke('start_doh_forwarder', { watchdog: current.watchdog });
+        }
+      }
+      const result = await invoke<EngineStatus>('start_engine_with_dns_guard', { presetId: id });
+      if (!ipcSyncCoordinator.isCurrentLifecycle(token)) return;
+      set({ status: result });
+
+      if (result.variant === 'ready') {
+        get().appendLog(
+          get().language === 'tr'
+            ? `[ENGINE] DPI bypass etkin ve çalışıyor (işlem ${result.pid}).`
+            : `[ENGINE] DPI bypass is active and running (process ${result.pid}).`,
+          'info',
+        );
+      } else if (result.variant === 'error') {
+        get().appendLog(
+          get().language === 'tr'
+            ? `[ERROR] DPI motoru hatası: ${result.message}`
+            : `[ERROR] DPI engine error: ${result.message}`,
+          'error',
+        );
+      }
+    } catch (err) {
+      if (!ipcSyncCoordinator.isCurrentLifecycle(token)) return;
+      const bypassRollback = ipcSyncCoordinator.rollbackBypassRevision(bypassRevision);
+      const dnsRollback = ipcSyncCoordinator.rollbackDnsRevision(dnsRevision);
+      if (bypassRollback || dnsRollback) {
+        set({ ...(bypassRollback ?? {}), ...(dnsRollback ?? {}) });
+      }
+      const error = normalizeIpcError(err);
+      set({ status: { variant: 'error', message: error.message, code: error.code } });
+      get().appendLog(
+        get().language === 'tr'
+          ? `[ERROR] DPI bypass başlatılamadı: ${error.message}`
+          : `[ERROR] DPI bypass could not start: ${error.message}`,
+        'error',
+      );
+    }
+  },
+
+  stopEngine: async () => {
+    const token = ipcSyncCoordinator.nextLifecycleToken();
+    try {
+      await invoke('stop_engine');
+      if (!ipcSyncCoordinator.isCurrentLifecycle(token)) return;
+      set({ status: { variant: 'stopped' } });
+      get().appendLog(
+        get().language === 'tr'
+          ? '[ENGINE] DPI bypass durduruldu.'
+          : '[ENGINE] DPI bypass stopped.',
+        'warn',
+      );
+    } catch (err) {
+      if (!ipcSyncCoordinator.isCurrentLifecycle(token)) return;
+      console.error('Durdurma hatası:', err);
+    }
+  },
+});

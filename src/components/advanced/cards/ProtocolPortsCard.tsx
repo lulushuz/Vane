@@ -10,7 +10,7 @@ interface Props {
 }
 
 export function ProtocolPortsCard({ config: c, update }: Props) {
-  const { language } = useEngineStore();
+  const language = useEngineStore((s) => s.language);
   const isTr = language === 'tr';
 
   return (

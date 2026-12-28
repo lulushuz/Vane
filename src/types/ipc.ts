@@ -13,6 +13,10 @@ export const IPC_EVENTS = {
   BYPASS_CONFIG_SYNCED: 'bypass_config_synced',
   SYNC_DNS_FORWARDER_ENABLED: 'sync_dns_forwarder_enabled',
   DNS_CONFIG_SYNCED: 'dns_config_synced',
+  SYNC_KILL_SWITCH: 'sync_kill_switch',
+  SYNC_PROXY_SOCKS5: 'sync_proxy_socks5',
+  SYNC_WATCHDOG: 'sync_watchdog',
+  SYNC_HEALTH_CHECK_TARGETS: 'sync_health_check_targets',
 } as const;
 
 export const DNS_WATCHDOG_ROLLBACK_CODE = 'DNS_WATCHDOG_TRANSACTION_ROLLBACK_COMPLETED' as const;

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { useEngineStore } from '../store/engineStore';
+import { useShallow } from 'zustand/react/shallow';
+import { applyExternalStoreSync, useEngineStore } from '../store/engineStore';
 import type { EngineStatus } from '../types/engine';
 import {
   DNS_WATCHDOG_ROLLBACK_CODE,
@@ -19,7 +20,15 @@ const dnsRevisionGate = new MonotonicRevisionGate();
    The cleanup function unregisters all listeners on unmount to prevent leaks. 
 */
 export function useEventListeners(): void {
-  const { appendLog, appendLogs, setStatus, refreshDnsStatus, refreshPresets } = useEngineStore();
+  const { appendLog, appendLogs, setStatus, refreshDnsStatus, refreshPresets } = useEngineStore(
+    useShallow((s) => ({
+      appendLog: s.appendLog,
+      appendLogs: s.appendLogs,
+      setStatus: s.setStatus,
+      refreshDnsStatus: s.refreshDnsStatus,
+      refreshPresets: s.refreshPresets,
+    })),
+  );
 
   useEffect(() => {
     let isMounted = true;
@@ -84,14 +93,30 @@ export function useEventListeners(): void {
 
     // Keeps activePresetId in sync across the Widget and Settings windows
     register<string>(IPC_EVENTS.SYNC_ACTIVE_PRESET, (presetId) => {
-      useEngineStore.setState({ activePresetId: presetId });
+      applyExternalStoreSync({ activePresetId: presetId });
     });
 
     // Keeps language in sync across windows
     register<'tr' | 'en'>(IPC_EVENTS.SYNC_LANGUAGE, (lang) => {
-      useEngineStore.setState({ language: lang });
+      applyExternalStoreSync({ language: lang });
     });
 
+    // Keeps Kill Switch, SOCKS5 proxy, Watchdog, and health check targets in sync across windows
+    register<boolean>(IPC_EVENTS.SYNC_KILL_SWITCH, (killSwitch) => {
+      applyExternalStoreSync({ killSwitch });
+    });
+
+    register<string>(IPC_EVENTS.SYNC_PROXY_SOCKS5, (proxySocks5) => {
+      applyExternalStoreSync({ proxySocks5 });
+    });
+
+    register<boolean>(IPC_EVENTS.SYNC_WATCHDOG, (watchdog) => {
+      applyExternalStoreSync({ watchdog });
+    });
+
+    register<string[]>(IPC_EVENTS.SYNC_HEALTH_CHECK_TARGETS, (healthCheckTargets) => {
+      applyExternalStoreSync({ healthCheckTargets });
+    });
 
     // Keep persisted settings identical in both the widget and settings windows.
     register<BypassConfigStatus>(IPC_EVENTS.BYPASS_CONFIG_SYNCED, (config) => {
@@ -102,22 +127,23 @@ export function useEventListeners(): void {
         : config.mode === 'blacklist'
           ? config.blacklistDomains
           : [];
-      useEngineStore.setState({
+      applyExternalStoreSync({
         bypassMode: config.mode,
         whitelistDomains: config.whitelistDomains,
         blacklistDomains: config.blacklistDomains,
         domainList: activeList.join('\n'),
+        activePresetId: config.activePresetId || useEngineStore.getState().activePresetId,
       });
     });
 
     // Keeps DNS forwarder state in sync across windows
     register<boolean>(IPC_EVENTS.SYNC_DNS_FORWARDER_ENABLED, (enabled) => {
-      useEngineStore.setState({ dnsForwarderEnabled: enabled });
+      applyExternalStoreSync({ dnsForwarderEnabled: enabled });
     });
 
     register<DnsConfigStatus>(IPC_EVENTS.DNS_CONFIG_SYNCED, (config) => {
       if (!dnsRevisionGate.accept(config.configRevision)) return;
-      useEngineStore.setState({
+      applyExternalStoreSync({
         dnsProtocol: config.protocol,
         dnsAdBlock: config.adblock,
         dnsCache: config.cache,

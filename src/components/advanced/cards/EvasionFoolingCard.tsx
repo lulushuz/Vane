@@ -19,7 +19,7 @@ const FOOLING_FLAGS = [
 ];
 
 export function EvasionFoolingCard({ config: c, update }: Props) {
-  const { language } = useEngineStore();
+  const language = useEngineStore((s) => s.language);
   const isTr = language === 'tr';
 
   const handleToggleFlag = (flag: string) => {

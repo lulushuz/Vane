@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { motion } from 'framer-motion';
 import { invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
@@ -55,7 +56,24 @@ export function AdvancedView() {
     stopEngine,
     appendLog,
     language,
-  } = useEngineStore();
+  } = useEngineStore(
+    useShallow((s) => ({
+      status: s.status,
+      activePresetId: s.activePresetId,
+      presets: s.presets,
+      advancedConfig: s.advancedConfig,
+      setActivePreset: s.setActivePreset,
+      setAdvancedConfig: s.setAdvancedConfig,
+      resetAdvancedConfig: s.resetAdvancedConfig,
+      setAdvancedDirty: s.setAdvancedDirty,
+      upsertPreset: s.upsertPreset,
+      deletePreset: s.deletePreset,
+      startEngine: s.startEngine,
+      stopEngine: s.stopEngine,
+      appendLog: s.appendLog,
+      language: s.language,
+    })),
+  );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const t = translations[language];

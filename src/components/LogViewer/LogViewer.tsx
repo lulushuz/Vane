@@ -11,7 +11,7 @@ interface LogViewerProps {
 
 /** Terminal benzeri log görüntüleyici. Yeni satır geldiğinde otomatik scroll yapar. */
 export function LogViewer({ logs, onClear }: LogViewerProps) {
-  const { language } = useEngineStore();
+  const language = useEngineStore((s) => s.language);
   const t = translations[language];
   const outputRef = useRef<HTMLDivElement>(null);
 
@@ -108,7 +108,7 @@ function getTranslatedTag(tag: string, lang: 'tr' | 'en'): string {
 }
 
 function LogLineRow({ line }: { line: LogLine }) {
-  const { language } = useEngineStore();
+  const language = useEngineStore((s) => s.language);
   const time = line.timestamp.toLocaleTimeString('en-US', {
     hour: '2-digit',
     minute: '2-digit',
