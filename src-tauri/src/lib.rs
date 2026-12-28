@@ -46,7 +46,6 @@ pub struct AppState {
     pub dns_sync: tokio::sync::Mutex<()>,
     pub dns_transaction_manager: std::sync::Arc<crate::dns::DnsTransactionManager>,
     pub exclusive_operations: std::sync::Arc<crate::operation::ExclusiveOperationCoordinator>,
-    #[allow(dead_code)]
     pub cached_geoip: Mutex<Option<crate::commands::IpWhoIsResponse>>,
     pub last_main_destroyed: Mutex<Option<std::time::Instant>>,
 }
@@ -518,6 +517,8 @@ pub fn run() {
             // Utility
             commands::open_url,
             commands::get_geoip_data,
+            commands::get_cached_geoip,
+            commands::get_recent_logs,
             commands::get_network_stats,
             commands::validate_socks5_proxy,
             commands::sync_dns_settings,

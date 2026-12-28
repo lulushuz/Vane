@@ -9,6 +9,7 @@ import {
   type BypassConfigStatus,
   type DnsConfigStatus,
   type StructuredLogEvent,
+  type SyncDnsProviderPayload,
 } from '../types/ipc';
 import { formatStructuredLog } from '../utils/logFormatter';
 import { MonotonicRevisionGate } from '../store/revisionGate';
@@ -154,7 +155,24 @@ export function useEventListeners(): void {
       applyExternalStoreSync({ dnsForwarderEnabled: enabled });
     });
 
+    register<SyncDnsProviderPayload>(IPC_EVENTS.SYNC_DNS_PROVIDER, (payload) => {
+      applyExternalStoreSync({
+        selectedDnsId: payload.selectedDnsId,
+        dnsCustomPrimary: payload.dnsCustomPrimary,
+        dnsCustomSecondary: payload.dnsCustomSecondary,
+      });
+    });
+
+    register<void>(IPC_EVENTS.PRESETS_CHANGED, () => {
+      void refreshPresets();
+    });
+
+    register<string>(IPC_EVENTS.REMOTE_PRESETS_UPDATED, () => {
+      void refreshPresets();
+    });
+
     register<DnsConfigStatus>(IPC_EVENTS.DNS_CONFIG_SYNCED, (config) => {
+      if (config.stage === 'superseded' || config.superseded) return;
       if (!dnsRevisionGate.accept(config.configRevision)) return;
       applyExternalStoreSync({
         dnsProtocol: config.protocol,
@@ -175,9 +193,16 @@ export function useEventListeners(): void {
 }
 
 // Infers a log level from raw log line content.
-function classifyLogLevel(content: string): 'info' | 'warn' | 'error' {
-  const lower = content.toLowerCase();
-  if (lower.includes('error') || lower.includes('fail') || lower.includes('hata') || lower.includes('başarısız')) return 'error';
-  if (lower.includes('warn') || lower.includes('stderr') || lower.includes('uyarı') || lower.includes('could not') || lower.includes('çözemedi')) return 'warn';
+export function classifyLogLevel(content: string): 'info' | 'warn' | 'error' {
+  if (/^\[(HATA|ERROR)\]/i.test(content)) return 'error';
+  if (/^\[(UYARI|WARN|WARNING)\]/i.test(content)) return 'warn';
+
+  const normalized = content
+    .toLowerCase()
+    .replace(/\bnoerror\b/g, '')
+    .replace(/\b0\s+errors?\b/g, '');
+
+  if (/\b(error|failed|fatal|panic|hata|başarısız)\b/i.test(normalized)) return 'error';
+  if (/\b(warn|warning|stderr|uyarı|could not|çözemedi|timed out)\b/i.test(normalized)) return 'warn';
   return 'info';
 }

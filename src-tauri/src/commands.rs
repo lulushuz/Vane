@@ -53,7 +53,9 @@ pub fn save_custom_preset(
     let custom_dir = app_data.join("presets");
     std::fs::create_dir_all(&custom_dir).map_err(|e| EngineError::IoError(e.to_string()))?;
 
-    lock_or_err!(state.config_loader)?.save_custom_preset(preset, &custom_dir)
+    lock_or_err!(state.config_loader)?.save_custom_preset(preset, &custom_dir)?;
+    let _ = app.emit("presets_changed", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -68,7 +70,9 @@ pub fn delete_custom_preset(
         .map_err(|e| EngineError::IoError(e.to_string()))?
         .join("presets");
 
-    lock_or_err!(state.config_loader)?.delete_custom_preset(&preset_id, &custom_dir)
+    lock_or_err!(state.config_loader)?.delete_custom_preset(&preset_id, &custom_dir)?;
+    let _ = app.emit("presets_changed", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -864,6 +868,16 @@ pub async fn get_geoip_data(
     }
 
     Ok(data)
+}
+
+#[tauri::command]
+pub fn get_cached_geoip(state: State<'_, AppState>) -> Option<IpWhoIsResponse> {
+    state.cached_geoip.lock().ok().and_then(|g| g.clone())
+}
+
+#[tauri::command]
+pub fn get_recent_logs() -> Vec<crate::logging::ReplayLogEntry> {
+    crate::logging::recent_logs()
 }
 
 pub(crate) fn validate_open_url(url: &str) -> Result<reqwest::Url, String> {

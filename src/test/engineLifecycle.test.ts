@@ -147,10 +147,15 @@ describe('Test Group H — Engine Stop and Lifecycle UI Characterization', () =>
     expect(mockIpc.getCommandNames()).toContain('stop_engine');
   });
 
-  it('H-02: characterizes silent error log handling on stop engine rejection', async () => {
+  it('H-02: logs error and enters error status without throwing on stop engine rejection', async () => {
     mockIpc.registerError('stop_engine', 'Failed to kill process');
 
     await expect(useEngineStore.getState().stopEngine()).resolves.not.toThrow();
+    expect(useEngineStore.getState().status).toMatchObject({
+      variant: 'error',
+      message: 'Failed to kill process',
+    });
+    expect(useEngineStore.getState().logs.some((l) => l.level === 'error')).toBe(true);
   });
 
   it('H-03: handles consecutive stop engine calls gracefully', async () => {

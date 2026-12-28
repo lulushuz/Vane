@@ -92,8 +92,6 @@ export const useEngineStore = create<EngineStore>()(
           // Ephemeral session flag: never auto-start the local DNS forwarder from persisted state.
           state.dnsForwarderEnabled = false;
           state.setHasHydrated(true);
-          state.syncBypassToBackend();
-          state.syncDnsToBackend();
         }
       },
       partialize: partializeEngineStore,

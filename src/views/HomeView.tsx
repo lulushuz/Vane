@@ -176,6 +176,25 @@ export function HomeView() {
         if (mountedRef.current) setAutostartEnabled(val);
       })
       .catch(() => { });
+    invoke<{
+      ip?: string;
+      success: boolean;
+      city?: string;
+      country?: string;
+      connection?: { isp?: string; org?: string };
+    } | null>('get_cached_geoip')
+      .then((data) => {
+        if (!mountedRef.current || !data || !data.success) return;
+        setGeoStatus('loaded');
+        setGeoData({
+          query: data.ip ?? null,
+          isp: data.connection?.isp || null,
+          org: data.connection?.org || null,
+          city: data.city || null,
+          country: data.country || null,
+        });
+      })
+      .catch(() => { });
 
     const cleanupFns: UnlistenFn[] = [];
     let active = true;

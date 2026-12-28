@@ -56,7 +56,6 @@ pub(crate) fn record_structured_log(event: crate::ipc::StructuredLogEvent) {
     push_recent_log(ReplayLogEntry::Structured(event));
 }
 
-#[allow(dead_code)]
 pub(crate) fn recent_logs() -> Vec<ReplayLogEntry> {
     RECENT_LOGS
         .lock()

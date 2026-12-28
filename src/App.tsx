@@ -3,10 +3,13 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { WidgetView } from './views/WidgetView';
 import { SettingsWindow } from './views/SettingsWindow';
-import { useEventListeners } from './hooks/useEventListeners';
+import { useEventListeners, classifyLogLevel } from './hooks/useEventListeners';
 import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from './store/engineStore';
-import type { EngineStatus } from './types/engine';
+import { ipcSyncCoordinator } from './services/ipcSyncCoordinator';
+import type { EngineStatus, LogLine } from './types/engine';
+import type { ReplayLogEntry } from './types/ipc';
+import { formatStructuredLog } from './utils/logFormatter';
 
 /* 
    Resolve the label synchronously at module load time — it is a static
@@ -17,11 +20,12 @@ import type { EngineStatus } from './types/engine';
 const WINDOW_LABEL = getCurrentWindow().label;
 
 export default function App() {
-  const { setStatus, refreshPresets, refreshDnsStatus, hasHydrated, persistenceError, language } = useEngineStore(
+  const { setStatus, refreshPresets, refreshDnsStatus, hydrateLogs, hasHydrated, persistenceError, language } = useEngineStore(
     useShallow((s) => ({
       setStatus: s.setStatus,
       refreshPresets: s.refreshPresets,
       refreshDnsStatus: s.refreshDnsStatus,
+      hydrateLogs: s.hydrateLogs,
       hasHydrated: s.hasHydrated,
       persistenceError: s.persistenceError,
       language: s.language,
@@ -40,6 +44,38 @@ export default function App() {
 
       await refreshPresets();
       await refreshDnsStatus();
+
+      if (WINDOW_LABEL === 'settings') {
+        try {
+          const replay = await invoke<ReplayLogEntry[]>('get_recent_logs');
+          if (Array.isArray(replay) && replay.length > 0) {
+            const currentLang = useEngineStore.getState().language;
+            const entries: LogLine[] = replay
+              .map((entry) => {
+                if (entry.kind === 'raw') {
+                  const clean = entry.line.replace(/^\[([^\]]+)]\s*"(.*)"$/, '[$1] $2');
+                  return {
+                    id: ipcSyncCoordinator.nextLogId(),
+                    timestamp: new Date(entry.timestampMs),
+                    content: clean,
+                    level: classifyLogLevel(clean),
+                  };
+                }
+                const formatted = formatStructuredLog(entry, currentLang);
+                return {
+                  id: ipcSyncCoordinator.nextLogId(),
+                  timestamp: new Date(entry.timestampMs),
+                  content: formatted.content,
+                  level: formatted.level,
+                };
+              })
+              .reverse();
+            hydrateLogs(entries);
+          }
+        } catch (e) {
+          console.error('Failed to replay recent logs:', e);
+        }
+      }
     };
 
     bootstrap();

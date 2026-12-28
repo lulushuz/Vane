@@ -59,6 +59,9 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
 
   deletePreset: async (presetId: string) => {
     try {
+      if (get().activePresetId === presetId && get().status.variant === 'ready') {
+        await get().stopEngine();
+      }
       await invoke('delete_custom_preset', { presetId });
       await get().refreshPresets();
       if (get().activePresetId === presetId) {
@@ -67,6 +70,7 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
     } catch (err) {
       console.error('Preset silinemedi:', err);
       get().appendLog(`[ERROR] Preset deletion failed: ${err}`, 'error');
+      throw err;
     }
   },
 
@@ -76,6 +80,7 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
     if (!id) return;
 
     set({ activePresetId: id, status: { variant: 'starting' } });
+    emit(IPC_EVENTS.SYNC_ACTIVE_PRESET, id).catch(() => {});
     get().appendLog(
       get().language === 'tr'
         ? `[ENGINE] “${id}” profiliyle DPI bypass başlatılıyor...`
@@ -108,7 +113,8 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
         socks5Proxy: current.proxySocks5,
         healthCheckTargets: current.healthCheckTargets,
         emitEvent: true,
-        enabled: current.dnsForwarderEnabled,
+        provider: current.selectedDnsId === 'google' ? 'google' : 'cloudflare',
+        killSwitch: current.killSwitch,
       });
       ipcSyncCoordinator.commitDnsRevision(dnsRevision);
       if (current.dnsForwarderEnabled) {
@@ -168,7 +174,15 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
       );
     } catch (err) {
       if (!ipcSyncCoordinator.isCurrentLifecycle(token)) return;
+      const error = normalizeIpcError(err);
       console.error('Durdurma hatası:', err);
+      set({ status: { variant: 'error', message: error.message, code: error.code } });
+      get().appendLog(
+        get().language === 'tr'
+          ? `[ERROR] DPI bypass durdurulamadı: ${error.message}`
+          : `[ERROR] DPI bypass could not stop: ${error.message}`,
+        'error',
+      );
     }
   },
 });

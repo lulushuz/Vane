@@ -38,4 +38,18 @@ export const createUiSlice: StateCreator<EngineStore, [], [], UiSlice> = (set) =
     })).reverse();
     return { logs: [...newLines, ...state.logs].slice(0, 500) };
   }),
+  hydrateLogs: (entries) => set((state) => {
+    if (entries.length === 0) return {};
+    if (state.logs.length === 0) {
+      return { logs: entries.slice(0, 500) };
+    }
+    const existingKeys = new Set(
+      state.logs.map((line) => `${line.timestamp.getTime()}|${line.content}`),
+    );
+    const missing = entries.filter(
+      (line) => !existingKeys.has(`${line.timestamp.getTime()}|${line.content}`),
+    );
+    if (missing.length === 0) return {};
+    return { logs: [...state.logs, ...missing].slice(0, 500) };
+  }),
 });

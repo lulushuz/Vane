@@ -16,6 +16,9 @@ export const IPC_EVENTS = {
   SYNC_PROXY_SOCKS5: 'sync_proxy_socks5',
   SYNC_WATCHDOG: 'sync_watchdog',
   SYNC_HEALTH_CHECK_TARGETS: 'sync_health_check_targets',
+  SYNC_DNS_PROVIDER: 'sync_dns_provider',
+  PRESETS_CHANGED: 'presets_changed',
+  REMOTE_PRESETS_UPDATED: 'remote_presets_updated',
 } as const;
 
 export const DNS_WATCHDOG_ROLLBACK_CODE = 'DNS_WATCHDOG_TRANSACTION_ROLLBACK_COMPLETED' as const;
@@ -180,5 +183,15 @@ export interface ArtifactIntegrityStatusDto {
   failedArtifactId?: string;
   errorCode?: string;
   lastVerifiedAt?: string;
+}
+
+export type ReplayLogEntry =
+  | { kind: 'raw'; timestampMs: number; line: string }
+  | ({ kind: 'structured' } & StructuredLogEvent);
+
+export interface SyncDnsProviderPayload {
+  selectedDnsId: string;
+  dnsCustomPrimary: string;
+  dnsCustomSecondary: string;
 }
 
