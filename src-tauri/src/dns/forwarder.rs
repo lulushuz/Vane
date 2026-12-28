@@ -971,8 +971,14 @@ pub async fn spawn_doh_forwarder(
         format!("{address} (loopback NAT -> 127.0.0.1:{bound_port})")
     };
 
-    let previous_dns = crate::dns::get_active_adapters();
-    let fallback_dns = select_private_lan_fallback_dns(&previous_dns);
+    let saved_snapshot = crate::dns::load_dns_restore_snapshot(&app).ok().flatten();
+    let previous_dns = tokio::task::spawn_blocking(crate::dns::get_active_adapters)
+        .await
+        .unwrap_or_default();
+    let fallback_dns = saved_snapshot
+        .as_deref()
+        .and_then(select_private_lan_fallback_dns)
+        .or_else(|| select_private_lan_fallback_dns(&previous_dns));
 
     // Initialize optional DNS tools only when the saved runtime enables them.
     let startup_settings = read_dns_settings(&app);

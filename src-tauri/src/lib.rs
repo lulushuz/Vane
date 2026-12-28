@@ -360,6 +360,24 @@ pub fn run() {
                 Err(error) => tracing::error!("Startup DNS recovery needs attention: {error}"),
             }
 
+            // Hydrate backend DNS/Kill Switch runtime caches once from persisted settings so
+            // subsequent explicit clears are never resurrected from stale settings.json fallbacks.
+            if let Ok(Some(saved)) = crate::settings::read_runtime_settings(app.handle()) {
+                crate::engine::manager::set_kill_switch_enabled(saved.kill_switch);
+                let hydrated = crate::dns::forwarder::DnsSettings {
+                    protocol: saved.dns_protocol,
+                    adblock: saved.dns_ad_block,
+                    cache: saved.dns_cache,
+                    socks5_proxy: saved.proxy_socks5,
+                    health_check_targets: saved.health_check_targets,
+                };
+                if let Err(err) = crate::dns::forwarder::update_dns_settings_cache(hydrated) {
+                    tracing::warn!(
+                        "Startup DNS runtime cache hydration skipped invalid persisted settings: {err}"
+                    );
+                }
+            }
+
             // ─── Feature 6B: Event-driven network watcher ─────────────────
 /* 
    Replaces the previous 30-second polling loop.

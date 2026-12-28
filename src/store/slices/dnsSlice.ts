@@ -117,7 +117,6 @@ export const createDnsSlice: StateCreator<EngineStore, [], [], DnsSlice> = (set,
           emitEvent: false,
           provider: resolveForwarderProvider(state.selectedDnsId),
           killSwitch: state.killSwitch,
-          enabled: state.dnsForwarderEnabled,
         });
         if (!ipcSyncCoordinator.isCurrentDnsRevision(dnsRevision)
           || !ipcSyncCoordinator.isCurrentBypassRevision(bypassRevision)) {
@@ -198,7 +197,6 @@ export const createDnsSlice: StateCreator<EngineStore, [], [], DnsSlice> = (set,
             emitEvent: false,
             provider: resolveForwarderProvider(state.selectedDnsId),
             killSwitch: restoredKillSwitch,
-            enabled: state.dnsForwarderEnabled,
           });
           await invoke('sync_bypass_config', {
             mode: restoredMode,
@@ -277,7 +275,6 @@ export const createDnsSlice: StateCreator<EngineStore, [], [], DnsSlice> = (set,
         emitEvent: true,
         provider: resolveForwarderProvider(state.selectedDnsId),
         killSwitch: state.killSwitch,
-        enabled: state.dnsForwarderEnabled,
       }).then((verified) => {
         ipcSyncCoordinator.commitDnsRevision(revision);
         if (!ipcSyncCoordinator.isCurrentDnsRevision(revision)

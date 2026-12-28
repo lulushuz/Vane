@@ -556,30 +556,22 @@ impl DnsTransactionManager {
             }
         }
 
-        let old_forwarder_handle = {
-            let mut f_guard = app_state
-                .forwarder
-                .lock()
-                .map_err(|_| "Forwarder lock poisoned.".to_string())?;
-            f_guard.take()
-        };
-        let previous_dns_snapshot = crate::dns::load_dns_restore_snapshot(app)?.or_else(|| {
-            old_forwarder_handle
-                .as_ref()
-                .map(|handle| handle.previous_dns.clone())
-        });
-        let previous_ks_ownership = previous_applied
-            .as_ref()
-            .and_then(|prev| prev.kill_switch_ownership.clone());
-        let previous_owned_forwarder_stopped = old_forwarder_handle.is_some();
-        if let Some(old_h) = old_forwarder_handle {
-            old_h.stop().await;
-        }
-
         if !verified.enabled {
+            let previous_dns_snapshot = crate::dns::load_dns_restore_snapshot(app)?.or_else(|| {
+                app_state
+                    .forwarder
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().map(|handle| handle.previous_dns.clone()))
+            });
+            let previous_ks_ownership = previous_applied
+                .as_ref()
+                .and_then(|prev| prev.kill_switch_ownership.clone());
             let app_for_disable = app.clone();
             let snapshot_for_disable = previous_dns_snapshot.clone();
             let ks_for_disable = previous_ks_ownership.clone();
+            // Disable Kill Switch and restore system DNS BEFORE stopping the forwarder so a
+            // helper/polkit failure never leaves the user with dead DNS at 127.0.0.1.
             let disable_res = run_blocking("DNS disable transaction", move || {
                 disable_kill_switch_then_restore_dns(
                     || {
@@ -620,6 +612,17 @@ impl DnsTransactionManager {
             })
             .await;
             disable_res?;
+
+            let old_forwarder_handle = {
+                let mut f_guard = app_state
+                    .forwarder
+                    .lock()
+                    .map_err(|_| "Forwarder lock poisoned.".to_string())?;
+                f_guard.take()
+            };
+            if let Some(old_h) = old_forwarder_handle {
+                old_h.stop().await;
+            }
 
             crate::engine::manager::set_kill_switch_enabled(false);
             self.state
@@ -664,6 +667,26 @@ impl DnsTransactionManager {
             });
         }
 
+        let old_forwarder_handle = {
+            let mut f_guard = app_state
+                .forwarder
+                .lock()
+                .map_err(|_| "Forwarder lock poisoned.".to_string())?;
+            f_guard.take()
+        };
+        let previous_dns_snapshot = crate::dns::load_dns_restore_snapshot(app)?.or_else(|| {
+            old_forwarder_handle
+                .as_ref()
+                .map(|handle| handle.previous_dns.clone())
+        });
+        let previous_ks_ownership = previous_applied
+            .as_ref()
+            .and_then(|prev| prev.kill_switch_ownership.clone());
+        let previous_owned_forwarder_stopped = old_forwarder_handle.is_some();
+        if let Some(old_h) = old_forwarder_handle {
+            old_h.stop().await;
+        }
+
         let doh_endpoint = match verified.provider {
             crate::dns::runtime_config::DnsProvider::Cloudflare => {
                 crate::dns::DoHEndpoint::Cloudflare
@@ -706,12 +729,11 @@ impl DnsTransactionManager {
                                     previous_applied,
                                     &verified,
                                     &readiness_error,
+                                    true,
                                 )
                                 .await;
                             return match rollback {
-                                Ok(outcome) if outcome.rollback_succeeded => Err(format!(
-                                    "{readiness_error} Previous applied DNS configuration was restored."
-                                )),
+                                Ok(outcome) if outcome.rollback_succeeded => Ok(outcome),
                                 Ok(_) => Err(format!(
                                     "{readiness_error} Previous DNS rollback was not verified."
                                 )),
@@ -734,10 +756,19 @@ impl DnsTransactionManager {
                         ));
                     }
                 }
-                let applied_dns =
+                let already_pointed_at_loopback =
+                    previous_owned_forwarder_stopped && previous_dns_snapshot.is_some();
+                let applied_dns = if already_pointed_at_loopback {
+                    crate::dns::ApplyDnsResult {
+                        success: true,
+                        applied_adapters: Vec::new(),
+                        error: None,
+                    }
+                } else {
                     tokio::task::spawn_blocking(|| crate::dns::apply_dns("127.0.0.1", "127.0.0.1"))
                         .await
-                        .map_err(|error| format!("System DNS apply task failed: {error}"))?;
+                        .map_err(|error| format!("System DNS apply task failed: {error}"))?
+                };
                 if !applied_dns.success {
                     let snapshot = select_restore_snapshot(
                         previous_dns_snapshot.as_ref(),
@@ -814,7 +845,14 @@ impl DnsTransactionManager {
                     handle.stop().await;
 
                     return self
-                        .rollback_previous(app, app_state, previous_applied, &verified, &fw_err)
+                        .rollback_previous(
+                            app,
+                            app_state,
+                            previous_applied,
+                            &verified,
+                            &fw_err,
+                            false,
+                        )
                         .await;
                 }
 
@@ -922,8 +960,15 @@ impl DnsTransactionManager {
                 tracing::error!(
                     "Forwarder spawn failed: {spawn_context}. Initiating DNS rollback..."
                 );
-                self.rollback_previous(app, app_state, previous_applied, &verified, &spawn_context)
-                    .await
+                self.rollback_previous(
+                    app,
+                    app_state,
+                    previous_applied,
+                    &verified,
+                    &spawn_context,
+                    true,
+                )
+                .await
             }
         }
     }
@@ -935,6 +980,7 @@ impl DnsTransactionManager {
         previous_applied: Option<AppliedDnsConfig>,
         failed_candidate: &VerifiedDnsConfig,
         reason: &str,
+        kill_switch_still_active: bool,
     ) -> Result<DnsTransactionOutcome, String> {
         let mut rollback_failure_detail = "previous forwarder could not be restored".to_string();
         let prev_ks_ownership = previous_applied
@@ -987,80 +1033,100 @@ impl DnsTransactionManager {
                         ));
                     }
                     if let Some(ownership) = &prev.kill_switch_ownership {
-                        let ownership_clone = ownership.clone();
-                        let app_for_ks = app.clone();
-                        let ks_restore_res = run_blocking("DNS rollback Kill Switch", move || {
-                            let prev_plan = rebuild_owned_kill_switch_plan(&ownership_clone);
-                            let executor = SystemFirewallExecutor::new(ownership_clone.platform);
-                            apply_plan_with_metadata(&executor, &prev_plan, |restored_ownership| {
-                                save_kill_switch_metadata(&app_for_ks, restored_ownership)
-                            })
-                            .map(|_| ())
-                            .map_err(|error| error.to_string())
-                        })
-                        .await;
-                        if let Err(error) = ks_restore_res {
-                            rollback_failure_detail = format!(
-                                "previous Kill Switch firewall/metadata restore failed: {error}"
-                            );
-                            handle.stop().await;
-                            self.state
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .clear_applied();
-                            let app_for_total_fail = app.clone();
-                            let ownership_for_cleanup = ownership.clone();
-                            let snapshot_opt = crate::dns::load_dns_restore_snapshot(app)?;
-                            run_blocking("DNS rollback total failure cleanup", move || {
-                                disable_kill_switch_then_restore_dns(
-                                    || {
-                                        let prev_plan =
-                                            rebuild_owned_kill_switch_plan(&ownership_for_cleanup);
-                                        let executor =
-                                            SystemFirewallExecutor::new(ownership_for_cleanup.platform);
-                                        disable_plan_verified(
-                                            &executor,
-                                            &prev_plan,
-                                            || clear_kill_switch_metadata(&app_for_total_fail),
-                                            || {},
-                                        )
-                                        .map_err(|err| format!("Kill Switch cleanup failed: {err}"))
-                                    },
-                                    || {
-                                        if let Some(snapshot) = snapshot_opt.as_ref() {
-                                            restore_snapshot_verified(
-                                                || {
-                                                    let restored =
-                                                        crate::dns::restore_dns_snapshot(snapshot);
-                                                    restored.success.then_some(()).ok_or_else(|| {
-                                                        format!(
-                                                            "snapshot restore failed: {:?}",
-                                                            restored.error
-                                                        )
-                                                    })
-                                                },
-                                                || {
-                                                    crate::dns::clear_dns_restore_snapshot(
-                                                        &app_for_total_fail,
-                                                    )
-                                                },
+                        if !kill_switch_still_active {
+                            let ownership_clone = ownership.clone();
+                            let app_for_ks = app.clone();
+                            let ks_restore_res =
+                                run_blocking("DNS rollback Kill Switch", move || {
+                                    let prev_plan =
+                                        rebuild_owned_kill_switch_plan(&ownership_clone);
+                                    let executor =
+                                        SystemFirewallExecutor::new(ownership_clone.platform);
+                                    apply_plan_with_metadata(
+                                        &executor,
+                                        &prev_plan,
+                                        |restored_ownership| {
+                                            save_kill_switch_metadata(
+                                                &app_for_ks,
+                                                restored_ownership,
                                             )
-                                        } else {
-                                            Ok(())
-                                        }
-                                    },
-                                )
-                            })
-                            .await
-                            .map_err(|err| {
-                                format!(
-                                    "DNS candidate apply failed ({reason}); {rollback_failure_detail}; {err}"
-                                )
-                            })?;
-                            crate::engine::manager::set_kill_switch_enabled(false);
-                            return Err(format!(
-                                "DNS candidate apply failed ({reason}) AND rollback failed: {rollback_failure_detail}"
-                            ));
+                                        },
+                                    )
+                                    .map(|_| ())
+                                    .map_err(|error| error.to_string())
+                                })
+                                .await;
+                            if let Err(error) = ks_restore_res {
+                                rollback_failure_detail = format!(
+                                    "previous Kill Switch firewall/metadata restore failed: {error}"
+                                );
+                                handle.stop().await;
+                                self.state
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .clear_applied();
+                                let app_for_total_fail = app.clone();
+                                let ownership_for_cleanup = ownership.clone();
+                                let snapshot_opt = crate::dns::load_dns_restore_snapshot(app)?;
+                                run_blocking("DNS rollback total failure cleanup", move || {
+                                    disable_kill_switch_then_restore_dns(
+                                        || {
+                                            let prev_plan = rebuild_owned_kill_switch_plan(
+                                                &ownership_for_cleanup,
+                                            );
+                                            let executor = SystemFirewallExecutor::new(
+                                                ownership_for_cleanup.platform,
+                                            );
+                                            disable_plan_verified(
+                                                &executor,
+                                                &prev_plan,
+                                                || clear_kill_switch_metadata(&app_for_total_fail),
+                                                || {},
+                                            )
+                                            .map_err(|err| {
+                                                format!("Kill Switch cleanup failed: {err}")
+                                            })
+                                        },
+                                        || {
+                                            if let Some(snapshot) = snapshot_opt.as_ref() {
+                                                restore_snapshot_verified(
+                                                    || {
+                                                        let restored =
+                                                            crate::dns::restore_dns_snapshot(
+                                                                snapshot,
+                                                            );
+                                                        restored.success.then_some(()).ok_or_else(
+                                                            || {
+                                                                format!(
+                                                                    "snapshot restore failed: {:?}",
+                                                                    restored.error
+                                                                )
+                                                            },
+                                                        )
+                                                    },
+                                                    || {
+                                                        crate::dns::clear_dns_restore_snapshot(
+                                                            &app_for_total_fail,
+                                                        )
+                                                    },
+                                                )
+                                            } else {
+                                                Ok(())
+                                            }
+                                        },
+                                    )
+                                })
+                                .await
+                                .map_err(|err| {
+                                    format!(
+                                        "DNS candidate apply failed ({reason}); {rollback_failure_detail}; {err}"
+                                    )
+                                })?;
+                                crate::engine::manager::set_kill_switch_enabled(false);
+                                return Err(format!(
+                                    "DNS candidate apply failed ({reason}) AND rollback failed: {rollback_failure_detail}"
+                                ));
+                            }
                         }
                     }
 

@@ -149,8 +149,8 @@ describe('M4.3 — Store concurrency, rollback isolation, cross-window dedup & s
     expect(calls).toHaveLength(1);
     expect(calls[0].payload).toMatchObject({
       adblock: true,
-      enabled: true,
     });
+    expect(calls[0].payload).not.toHaveProperty('enabled');
   });
 
   it('BUG-04: bypass rejection rolls back optimistic state and ignores stale catch blocks', async () => {

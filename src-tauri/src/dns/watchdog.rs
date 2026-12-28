@@ -132,6 +132,17 @@ pub fn spawn_dns_watchdog(
                             std::collections::BTreeMap::new(),
                         ),
                     );
+                    if let Err(err) = crate::settings::patch_runtime_fields(
+                        &app_handle,
+                        &[
+                            ("killSwitch", serde_json::Value::Bool(false)),
+                            ("dnsForwarderEnabled", serde_json::Value::Bool(false)),
+                        ],
+                    ) {
+                        tracing::warn!(
+                            "Watchdog rollback could not persist updated DNS/Kill Switch flags: {err}"
+                        );
+                    }
                     let _ = app_handle.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
                     let _ = app_handle.emit(
                         crate::ipc::EVENT_DNS_AUTO_APPLIED,

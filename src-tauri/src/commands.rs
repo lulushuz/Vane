@@ -577,18 +577,8 @@ pub(crate) async fn start_dns_forwarder_runtime(
     endpoint: DoHEndpoint,
 ) -> Result<ForwarderStatus, String> {
     let settings = crate::dns::forwarder::read_dns_settings(app);
-    let runtime_settings = crate::settings::read_runtime_settings(app).ok().flatten();
-    let effective_socks_raw = if !settings.socks5_proxy.trim().is_empty() {
-        settings.socks5_proxy.as_str()
-    } else {
-        runtime_settings
-            .as_ref()
-            .map(|s| s.proxy_socks5.as_str())
-            .unwrap_or("")
-    };
-    let socks5 = socks_candidate_from_str(effective_socks_raw)?;
-    let kill_switch = crate::engine::manager::kill_switch_enabled()
-        || runtime_settings.as_ref().is_some_and(|s| s.kill_switch);
+    let socks5 = socks_candidate_from_str(&settings.socks5_proxy)?;
+    let kill_switch = crate::engine::manager::kill_switch_enabled();
     let candidate = crate::dns::DnsConfigCandidate {
         enabled: true,
         protocol: settings.protocol.clone(),
@@ -626,13 +616,23 @@ pub(crate) async fn start_dns_forwarder_runtime(
         health_target,
         app.clone(),
     );
-    Ok(forwarder_status(
+    let status = forwarder_status(
         true,
         handle.port,
         handle.endpoint.url().to_string(),
         watchdog,
         app,
-    ))
+    );
+    drop(guard);
+    if let Err(err) = crate::settings::patch_runtime_fields(
+        app,
+        &[("dnsForwarderEnabled", serde_json::Value::Bool(true))],
+    ) {
+        tracing::warn!("Could not persist dnsForwarderEnabled=true: {err}");
+    }
+    let _ = app.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
+    let _ = app.emit("sync_dns_forwarder_enabled", true);
+    Ok(status)
 }
 #[tauri::command]
 pub async fn stop_doh_forwarder(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
@@ -651,7 +651,18 @@ pub async fn stop_doh_forwarder(app: AppHandle, state: State<'_, AppState>) -> R
         .dns_transaction_manager
         .apply_candidate(candidate, &app, state.inner())
         .await?;
+    if let Err(err) = crate::settings::patch_runtime_fields(
+        &app,
+        &[
+            ("killSwitch", serde_json::Value::Bool(false)),
+            ("dnsForwarderEnabled", serde_json::Value::Bool(false)),
+        ],
+    ) {
+        tracing::warn!("Could not persist stopped DNS/Kill Switch flags: {err}");
+    }
     let _ = app.emit("dns_status_changed", ());
+    let _ = app.emit("sync_kill_switch", false);
+    let _ = app.emit("sync_dns_forwarder_enabled", false);
     Ok(())
 }
 #[tauri::command]
@@ -819,18 +830,7 @@ pub async fn get_geoip_data(
     state: State<'_, AppState>,
 ) -> Result<IpWhoIsResponse, String> {
     const MAX_GEOIP_BYTES: usize = 64 * 1024;
-    let saved_proxy = {
-        let dns_settings = crate::dns::forwarder::read_dns_settings(&app);
-        if !dns_settings.socks5_proxy.trim().is_empty() {
-            dns_settings.socks5_proxy
-        } else {
-            crate::settings::read_runtime_settings(&app)
-                .ok()
-                .flatten()
-                .map(|s| s.proxy_socks5)
-                .unwrap_or_default()
-        }
-    };
+    let saved_proxy = crate::dns::forwarder::read_dns_settings(&app).socks5_proxy;
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5));
@@ -1110,6 +1110,7 @@ pub async fn sync_dns_settings(
         health_check_targets: health_check_targets.clone(),
     };
 
+    let prev_socks5 = crate::dns::forwarder::read_dns_settings(&app).socks5_proxy;
     if !is_enabled && !forwarder_currently_active {
         let rev = state.dns_transaction_manager.next_revision();
         let verified = crate::dns::verify_dns_config(candidate, rev)
@@ -1127,6 +1128,20 @@ pub async fn sync_dns_settings(
         };
         crate::dns::forwarder::update_dns_settings_cache(settings.clone())
             .map_err(|e| IpcError::validation(OPERATION, "DNS_CONFIG_INVALID", e))?;
+        if settings.socks5_proxy != prev_socks5 {
+            if let Ok(mut cached) = state.cached_geoip.lock() {
+                *cached = None;
+            }
+        }
+        if let Some(ks) = kill_switch {
+            crate::engine::manager::set_kill_switch_enabled(ks);
+            if let Err(err) = crate::settings::patch_runtime_fields(
+                &app,
+                &[("killSwitch", serde_json::Value::Bool(ks))],
+            ) {
+                tracing::warn!("Could not persist killSwitch preference: {err}");
+            }
+        }
         let result = DnsConfigStatus {
             protocol: settings.protocol,
             adblock: settings.adblock,
@@ -1239,6 +1254,35 @@ pub async fn sync_dns_settings(
         rollback_succeeded: outcome.rollback_succeeded,
         superseded: outcome.superseded,
     };
+
+    if result.socks5_proxy != prev_socks5 {
+        if let Ok(mut cached) = state.cached_geoip.lock() {
+            *cached = None;
+        }
+    }
+    if outcome.stage == crate::dns::DnsApplyStage::RolledBack {
+        if let Err(err) = crate::settings::patch_runtime_fields(
+            &app,
+            &[
+                (
+                    "dnsProtocol",
+                    serde_json::Value::String(result.protocol.clone()),
+                ),
+                ("dnsAdBlock", serde_json::Value::Bool(result.adblock)),
+                ("dnsCache", serde_json::Value::Bool(result.cache)),
+                (
+                    "proxySocks5",
+                    serde_json::Value::String(result.socks5_proxy.clone()),
+                ),
+                (
+                    "dnsForwarderEnabled",
+                    serde_json::Value::Bool(result.forwarder_active),
+                ),
+            ],
+        ) {
+            tracing::warn!("Could not persist rolled-back DNS settings: {err}");
+        }
+    }
 
     if emit_event.unwrap_or(true) {
         if let Err(error) = app.emit("dns_config_synced", result.clone()) {
@@ -1637,6 +1681,7 @@ pub async fn sync_bypass_config(
     }
 
     let mut started_forwarder_for_ks = false;
+    let mut ks_toggled_on_running_forwarder: Option<(bool, bool)> = None;
     {
         let _sync_guard = state.dns_sync.lock().await;
         let forwarder_active = match state.forwarder.lock() {
@@ -1724,6 +1769,7 @@ pub async fn sync_bypass_config(
                     error,
                 ));
             }
+            ks_toggled_on_running_forwarder = Some((active_ks_applied, prev_watchdog));
             if let Ok(mut guard) = state.forwarder.lock() {
                 if let Some(handle) = guard.as_mut() {
                     let target = dns_settings
@@ -1743,6 +1789,69 @@ pub async fn sync_bypass_config(
         }
     }
 
+    let rollback_dns_ks_change = || async {
+        let _sync_guard = state.dns_sync.lock().await;
+        if started_forwarder_for_ks {
+            let rollback_dns = crate::dns::DnsConfigCandidate {
+                enabled: false,
+                protocol: "doh".into(),
+                provider: Some(current_dns_provider_name(&app, state.inner())),
+                adblock: false,
+                cache_enabled: false,
+                socks5: None,
+                kill_switch: false,
+                health_check_targets: crate::dns::forwarder::current_health_check_targets(),
+            };
+            let _ = state
+                .dns_transaction_manager
+                .apply_candidate(rollback_dns, &app, state.inner())
+                .await;
+            let _ = crate::settings::patch_runtime_fields(
+                &app,
+                &[("dnsForwarderEnabled", serde_json::Value::Bool(false))],
+            );
+            let _ = app.emit("sync_dns_forwarder_enabled", false);
+        } else if let Some((prev_ks, prev_watchdog)) = ks_toggled_on_running_forwarder {
+            let dns_settings = crate::dns::forwarder::read_dns_settings(&app);
+            let provider = current_dns_provider_name(&app, state.inner());
+            if let Ok(socks5) = socks_candidate_from_str(&dns_settings.socks5_proxy) {
+                let rollback_dns = crate::dns::DnsConfigCandidate {
+                    enabled: true,
+                    protocol: dns_settings.protocol.clone(),
+                    provider: Some(provider),
+                    adblock: dns_settings.adblock,
+                    cache_enabled: dns_settings.cache,
+                    socks5,
+                    kill_switch: prev_ks,
+                    health_check_targets: dns_settings.health_check_targets.clone(),
+                };
+                if state
+                    .dns_transaction_manager
+                    .apply_candidate(rollback_dns, &app, state.inner())
+                    .await
+                    .is_ok()
+                {
+                    if let Ok(mut guard) = state.forwarder.lock() {
+                        if let Some(handle) = guard.as_mut() {
+                            let target = dns_settings
+                                .health_check_targets
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_TARGET.to_string());
+                            handle.set_watchdog(
+                                prev_watchdog,
+                                state.http_client.clone(),
+                                dns_settings.protocol,
+                                target,
+                                app.clone(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    };
+
     crate::ipc::emit_structured_log(
         &app,
         crate::ipc::StructuredLogEvent::new(
@@ -1753,6 +1862,7 @@ pub async fn sync_bypass_config(
         ),
     );
     if let Err(error) = state.engine_manager.stop(&app).await {
+        rollback_dns_ks_change().await;
         restore_pre_restart_state();
         return Err(IpcError::runtime(
             OPERATION,
@@ -1826,23 +1936,7 @@ pub async fn sync_bypass_config(
                 "Candidate engine start failed: {candidate_err}. Initiating transactional rollback to previous configuration..."
             );
 
-            if started_forwarder_for_ks {
-                let _sync_guard = state.dns_sync.lock().await;
-                let rollback_dns = crate::dns::DnsConfigCandidate {
-                    enabled: false,
-                    protocol: "doh".into(),
-                    provider: Some(current_dns_provider_name(&app, state.inner())),
-                    adblock: false,
-                    cache_enabled: false,
-                    socks5: None,
-                    kill_switch: false,
-                    health_check_targets: crate::dns::forwarder::current_health_check_targets(),
-                };
-                let _ = state
-                    .dns_transaction_manager
-                    .apply_candidate(rollback_dns, &app, state.inner())
-                    .await;
-            }
+            rollback_dns_ks_change().await;
             if let Some(prev) = previous_applied.as_ref() {
                 crate::engine::manager::set_kill_switch_enabled(prev.verified.bypass.kill_switch);
             } else if let Some(prev) = previous_runtime_settings.as_ref() {
