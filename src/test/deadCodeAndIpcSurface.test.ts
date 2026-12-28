@@ -148,7 +148,7 @@ describe('M0.1 — Dead Frontend Code & Minimal Tauri IPC Surface', () => {
 
     const allKeys = [...new Set([...Object.keys(translations.tr), ...Object.keys(translations.en)])].sort();
     const unused = allKeys.filter((key) => {
-      const pattern = new RegExp(`\\b${key}\\b`);
+      const pattern = new RegExp(`\\bt\\.${key}\\b`);
       return !liveSources.some((src) => pattern.test(src));
     });
 

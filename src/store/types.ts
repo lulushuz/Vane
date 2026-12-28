@@ -8,8 +8,6 @@ export interface LogLine {
   level: 'info' | 'warn' | 'error';
 }
 
-export type AppTab = 'home' | 'logs' | 'custom' | 'test' | 'dns';
-
 export interface DnsProvider {
   id: string;
   name: string;
@@ -19,14 +17,12 @@ export interface DnsProvider {
 
 export interface UiSlice {
   logs: LogLine[];
-  activeTab: AppTab;
   language: 'tr' | 'en';
   hasHydrated: boolean;
   persistenceError: string | null;
   appendLog: (content: string, level?: LogLine['level']) => void;
   appendLogs: (entries: { content: string; level: LogLine['level'] }[]) => void;
   clearLogs: () => void;
-  setActiveTab: (tab: AppTab) => void;
   setLanguage: (lang: 'tr' | 'en') => Promise<void>;
   setHasHydrated: (val: boolean) => void;
 }

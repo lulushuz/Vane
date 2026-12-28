@@ -157,7 +157,6 @@ export function resetStoreToDefaults() {
     status: { variant: 'stopped' },
     presets: [],
     logs: [],
-    activeTab: 'home',
     dnsProviders: [],
     dnsSynced: false,
     advancedDirty: false,

@@ -5,7 +5,6 @@ export const translations = {
     dns: 'DNS',
     advanced: 'Gelişmiş',
     pattern: 'Desenler',
-    safety: 'Güvenlik & Proxy',
     logs: 'Loglar',
     feedback: 'Geri Bildirim',
 
@@ -50,7 +49,6 @@ export const translations = {
     addTargetAriaLabel: 'Sağlık kontrolü hedefi ekle',
     healthCheck: 'Sağlık Kontrolü Hedefleri',
     healthCheckDesc: 'watchdog için ağ erişimini test etmek üzere pinglenecek domain listesi.',
-    add: 'Ekle',
     invalidVersion: 'Yeni sürüm mevcut:',
     updateReady: 'hazır',
     update: 'Güncelle',
@@ -126,7 +124,6 @@ export const translations = {
     advancedTitle: 'Gelişmiş DPI Yapılandırması',
     unsavedWarning: 'Kaydedilmemiş değişiklikleriniz var!',
     resetDefault: 'Varsayılana Sıfırla',
-    invalidArgs: 'Geçersiz parametreler tespit edildi.',
 
     // Language
     language: 'Dil / Language',
@@ -137,7 +134,6 @@ export const translations = {
     dns: 'DNS',
     advanced: 'Advanced',
     pattern: 'Pattern',
-    safety: 'Safety & Proxy',
     logs: 'Logs',
     feedback: 'Feedback',
 
@@ -182,7 +178,6 @@ export const translations = {
     addTargetAriaLabel: 'Add health check target',
     healthCheck: 'Health check targets',
     healthCheckDesc: 'List of domains to ping to test network access for the watchdog.',
-    add: 'Add',
     invalidVersion: 'New version available:',
     updateReady: 'ready',
     update: 'Update',
@@ -258,7 +253,6 @@ export const translations = {
     advancedTitle: 'Advanced DPI Configuration',
     unsavedWarning: 'You have unsaved changes!',
     resetDefault: 'Reset Defaults',
-    invalidArgs: 'Invalid arguments detected.',
 
     // Language
     language: 'Language / Dil',

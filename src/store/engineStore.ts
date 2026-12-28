@@ -9,11 +9,11 @@ import { createDnsSlice } from './slices/dnsSlice';
 import { createEngineSlice } from './slices/engineSlice';
 import { createUiSlice } from './slices/uiSlice';
 import { createTauriStorage, primeCachedValue } from './storageAdapter';
-import type { AppTab, DnsProvider, EngineStore, LogLine } from './types';
+import type { DnsProvider, EngineStore, LogLine } from './types';
 
 export { DEFAULT_ADVANCED_CANDIDATE } from '../types/advanced';
 export type { AdvancedConfigCandidate } from '../types/advanced';
-export type { AppTab, DnsProvider, EngineStore, LogLine };
+export type { DnsProvider, EngineStore, LogLine };
 
 export const SETTINGS_STORAGE_KEY = 'vane-settings';
 

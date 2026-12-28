@@ -146,7 +146,6 @@ describe('Test Group K — Hydration and Persisted State Characterization', () =
     expect(partialState.dnsForwarderEnabled).toBeUndefined();
     expect(partialState.status).toBeUndefined();
     expect(partialState.logs).toBeUndefined();
-    expect(partialState.activeTab).toBeUndefined();
     expect(partialState.dnsSynced).toBeUndefined();
     expect(partialState.hasHydrated).toBeUndefined();
     expect(partialState.persistenceError).toBeUndefined();

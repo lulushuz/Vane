@@ -6,12 +6,10 @@ import type { EngineStore, LogLine, UiSlice } from '../types';
 
 export const createUiSlice: StateCreator<EngineStore, [], [], UiSlice> = (set) => ({
   logs: [],
-  activeTab: 'home',
   language: 'en',
   hasHydrated: false,
   persistenceError: null,
 
-  setActiveTab: (tab) => set({ activeTab: tab }),
   setHasHydrated: (hasHydrated) => set({ hasHydrated }),
   setLanguage: async (language) => {
     set({ language });
