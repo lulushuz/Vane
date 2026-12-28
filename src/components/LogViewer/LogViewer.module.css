@@ -125,15 +125,15 @@
   align-self: center;
 }
 
-.tagGeneric   { background: rgba(255, 255, 255, 0.06); color: #aaa; border: 1px solid rgba(255,255,255,0.1); }
-.tagSystem    { background: rgba(59, 130, 246, 0.12);  color: #60a5fa; border: 1px solid rgba(59,130,246,0.25); }
-.tagEngine    { background: rgba(139, 92, 246, 0.15);  color: #a78bfa; border: 1px solid rgba(139,92,246,0.3); }
-.tagDns       { background: rgba(16, 185, 129, 0.12);  color: #34d399; border: 1px solid rgba(16,185,129,0.3); }
-.tagSecurity  { background: rgba(245, 158, 11, 0.12);  color: #fbbf24; border: 1px solid rgba(245,158,11,0.3); }
-.tagUpdate    { background: rgba(236, 72, 153, 0.12);  color: #f472b6; border: 1px solid rgba(236,72,153,0.3); }
-.tagAdblock   { background: rgba(239, 68, 68, 0.12);   color: #f87171; border: 1px solid rgba(239,68,68,0.3); }
-.tagError     { background: rgba(220, 38, 38, 0.2);    color: #fca5a5; border: 1px solid rgba(239,68,68,0.4); }
-.tagWarn      { background: rgba(217, 119, 6, 0.15);   color: #fcd34d; border: 1px solid rgba(217,119,6,0.35); }
+.tagGeneric   { background: rgba(255, 255, 255, 0.06); color: var(--color-text-secondary); border: 1px solid var(--color-border-strong); }
+.tagSystem    { background: var(--color-accent-dim); color: var(--color-accent-light); border: 1px solid var(--color-border-accent); }
+.tagEngine    { background: var(--color-accent-dim); color: var(--color-accent-light); border: 1px solid var(--color-border-accent); }
+.tagDns       { background: var(--color-success-dim); color: var(--color-success-light); border: 1px solid rgba(16, 185, 129, 0.3); }
+.tagSecurity  { background: var(--color-warning-dim); color: var(--color-warning-light); border: 1px solid rgba(245, 158, 11, 0.3); }
+.tagUpdate    { background: var(--color-accent-dim); color: var(--color-accent-light); border: 1px solid var(--color-border-accent); }
+.tagAdblock   { background: var(--color-error-dim); color: var(--color-error-light); border: 1px solid rgba(239, 68, 68, 0.3); }
+.tagError     { background: var(--color-error-dim); color: var(--color-error-light); border: 1px solid rgba(239, 68, 68, 0.4); }
+.tagWarn      { background: var(--color-warning-dim); color: var(--color-warning-light); border: 1px solid rgba(245, 158, 11, 0.35); }
 
 /* Level renkleri */
 .content--info  { color: var(--color-text-secondary); }

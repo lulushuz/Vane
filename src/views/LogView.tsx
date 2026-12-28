@@ -149,14 +149,14 @@ export function LogView() {
               <stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
             </linearGradient>
             <linearGradient id="txGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.15" />
-              <stop offset="100%" stopColor="#3b82f6" stopOpacity="0.0" />
+              <stop offset="0%" stopColor="#5c7cfa" stopOpacity="0.15" />
+              <stop offset="100%" stopColor="#5c7cfa" stopOpacity="0.0" />
             </linearGradient>
           </defs>
           <path d={rxAreaD} fill="url(#rxGrad)" />
           <path d={txAreaD} fill="url(#txGrad)" />
           <path d={rxPathD} fill="none" stroke="#10b981" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          <path d={txPathD} fill="none" stroke="#3b82f6" strokeWidth="1.2" strokeDasharray="2,2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={txPathD} fill="none" stroke="#5c7cfa" strokeWidth="1.2" strokeDasharray="2,2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
     );
@@ -212,8 +212,8 @@ export function LogView() {
               <span>{t.networkSpeed}</span>
             </div>
             <div style={{ display: 'flex', gap: 8, fontSize: 10 }}>
-              <span style={{ color: '#10b981', fontWeight: 600 }}>↓ {formatSpeed(currentRx)}</span>
-              <span style={{ color: '#3b82f6', fontWeight: 600 }}>↑ {formatSpeed(currentTx)}</span>
+              <span style={{ color: 'var(--color-success)', fontWeight: 600 }}>↓ {formatSpeed(currentRx)}</span>
+              <span style={{ color: 'var(--color-accent)', fontWeight: 600 }}>↑ {formatSpeed(currentTx)}</span>
             </div>
           </div>
           {renderSpeedChart(rxData, txData)}

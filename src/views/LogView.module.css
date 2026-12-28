@@ -43,22 +43,22 @@
 }
 
 .dnsIcon {
-  color: #5c7cfa;
+  color: var(--color-accent);
 }
 
 .netIcon {
-  color: #10b981;
+  color: var(--color-success);
 }
 
 .dnsValue {
-  color: #5c7cfa;
+  color: var(--color-accent);
   font-size: 11px;
   font-weight: 700;
   font-family: var(--font-mono);
 }
 
 .netValue {
-  color: #10b981;
+  color: var(--color-success);
   font-size: 11px;
   font-weight: 700;
   font-family: var(--font-mono);

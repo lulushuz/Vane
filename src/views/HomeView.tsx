@@ -6,6 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import { useEngineStore } from '../store/engineStore';
 import { Shield, RefreshCw, Wifi, Plus, X, Download, Globe } from 'lucide-react';
 import { translations } from '../utils/translations';
+import { CustomSelect } from '../components/CustomSelect/CustomSelect';
 import styles from './HomeView.module.css';
 import { DEFAULT_HEALTH_CHECK_TARGET } from '../types/ipc';
 
@@ -228,8 +229,8 @@ export function HomeView() {
       {/* ─── Güncelleme Bildirim Banner'ı ─────────────────────────── */}
       {updateInfo && (
         <div style={{
-          background: 'linear-gradient(90deg, rgba(59,130,246,0.15), rgba(139,92,246,0.15))',
-          border: '1px solid rgba(99,102,241,0.4)',
+          background: 'var(--color-accent-dim)',
+          border: '1px solid var(--color-border-accent)',
           borderRadius: 8,
           padding: '7px 12px',
           display: 'flex',
@@ -238,9 +239,9 @@ export function HomeView() {
           gap: 8,
           marginBottom: 4,
         }}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#a5b4fc' }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--color-accent-light)' }}>
             <Download size={12} />
-            New version available: <strong style={{ color: '#c7d2fe' }}>v{updateInfo.version}</strong>
+            New version available: <strong style={{ color: 'var(--color-text-primary)' }}>v{updateInfo.version}</strong>
           </span>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
@@ -252,8 +253,8 @@ export function HomeView() {
                 borderRadius: 5,
                 border: 'none',
                 cursor: 'pointer',
-                background: 'rgba(99,102,241,0.35)',
-                color: '#c7d2fe',
+                background: 'var(--color-accent-glow)',
+                color: 'var(--color-text-primary)',
                 transition: 'all 0.15s',
               }}
             >
@@ -261,7 +262,7 @@ export function HomeView() {
             </button>
             <button
               onClick={() => setUpdateInfo(null)}
-              style={{ background: 'transparent', border: 'none', color: 'rgba(255,255,255,0.4)', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+              style={{ background: 'transparent', border: 'none', color: 'var(--color-text-secondary)', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
               title="Close"
             >
               <X size={12} />
@@ -365,9 +366,9 @@ export function HomeView() {
               border: 'none',
               cursor: canManageAutostart ? 'pointer' : 'not-allowed',
               background: autostartEnabled
-                ? 'rgba(59,130,246,0.25)'
+                ? 'var(--color-accent-dim)'
                 : 'rgba(255,255,255,0.08)',
-              color: autostartEnabled ? '#60a5fa' : 'rgba(255,255,255,0.5)',
+              color: autostartEnabled ? 'var(--color-accent-light)' : 'var(--color-text-secondary)',
               transition: 'all 0.15s',
               opacity: !canManageAutostart ? 0.5 : 1,
             }}
@@ -378,13 +379,13 @@ export function HomeView() {
         </div>
 
         {showAdminWarning && (
-          <p style={{ fontSize: 10, color: '#f59e0b', margin: '4px 0 0', lineHeight: 1.4 }}>
+          <p style={{ fontSize: 10, color: 'var(--color-warning)', margin: '4px 0 0', lineHeight: 1.4 }}>
             {t.requiresAdmin}
           </p>
         )}
 
         {autostartError && (
-          <p style={{ fontSize: 10, color: '#ef4444', margin: '4px 0 0' }}>
+          <p style={{ fontSize: 10, color: 'var(--color-error)', margin: '4px 0 0' }}>
             {autostartError}
           </p>
         )}
@@ -395,9 +396,9 @@ export function HomeView() {
         <div className={styles.infoRow} style={{ justifyContent: 'space-between' }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 5 }} title={t.remoteSyncTooltip}>
             <Wifi size={12} style={{
-              color: remoteStatus === 'offline' ? '#f59e0b'
-                : remoteStatus === 'updated' ? '#22c55e'
-                : 'rgba(255,255,255,0.5)'
+              color: remoteStatus === 'offline' ? 'var(--color-warning)'
+                : remoteStatus === 'updated' ? 'var(--color-success)'
+                : 'var(--color-text-secondary)'
             }} />
             {t.remotePresets}
           </span>
@@ -436,7 +437,7 @@ export function HomeView() {
           <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 600 }}>
             {t.healthCheck}
           </span>
-          <p style={{ fontSize: 10, color: '#888', margin: 0 }}>
+          <p style={{ fontSize: 10, color: 'var(--color-text-secondary)', margin: 0 }}>
             {t.healthCheckDesc}
           </p>
 
@@ -458,7 +459,7 @@ export function HomeView() {
                 borderRadius: 4,
                 fontSize: 11
               }}>
-                <span style={{ color: '#ccc' }}>{target}</span>
+                <span style={{ color: 'var(--color-text-primary)' }}>{target}</span>
                 <button
                   onClick={() => {
                     if (healthCheckTargets.length <= 1) {
@@ -470,7 +471,7 @@ export function HomeView() {
                   style={{
                     background: 'transparent',
                     border: 'none',
-                    color: '#ef4444',
+                    color: 'var(--color-error)',
                     cursor: 'pointer',
                     display: 'flex',
                     alignItems: 'center',
@@ -500,10 +501,10 @@ export function HomeView() {
               }}
               style={{
                 flex: 1,
-                background: healthCheckTargets.length >= 5 ? 'rgba(0,0,0,0.1)' : 'rgba(0,0,0,0.2)',
-                border: '1px solid rgba(255,255,255,0.1)',
+                background: 'var(--color-bg-input)',
+                border: '1px solid var(--color-border-strong)',
                 borderRadius: 4,
-                color: healthCheckTargets.length >= 5 ? 'rgba(255,255,255,0.3)' : '#fff',
+                color: healthCheckTargets.length >= 5 ? 'var(--color-text-muted)' : 'var(--color-text-primary)',
                 padding: '4px 8px',
                 fontSize: 11,
                 outline: 'none',
@@ -514,8 +515,8 @@ export function HomeView() {
               onClick={handleAddTarget}
               disabled={!newTarget.trim() || healthCheckTargets.length >= 5}
               style={{
-                background: 'rgba(59,130,246,0.25)',
-                color: '#60a5fa',
+                background: 'var(--color-accent-dim)',
+                color: 'var(--color-accent-light)',
                 border: 'none',
                 borderRadius: 4,
                 padding: '0 8px',
@@ -536,27 +537,20 @@ export function HomeView() {
         {/* Language Selector */}
         <div className={styles.infoRow} style={{ justifyContent: 'space-between', marginTop: 4 }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-            <Globe size={12} style={{ color: 'rgba(255,255,255,0.5)' }} />
+            <Globe size={12} style={{ color: 'var(--color-text-secondary)' }} />
             {t.language}
           </span>
-          <select
+          <CustomSelect
+            compact
+            className={styles.languageSelect}
             value={language}
-            onChange={(e) => setLanguage(e.target.value as 'tr' | 'en')}
-            style={{
-              background: 'rgba(255,255,255,0.08)',
-              border: '1px solid rgba(255,255,255,0.1)',
-              borderRadius: 5,
-              padding: '2px 6px',
-              fontSize: 11,
-              fontWeight: 600,
-              color: 'white',
-              outline: 'none',
-              cursor: 'pointer',
-            }}
-          >
-            <option value="tr" style={{ background: '#18181b', color: 'white' }}>Türkçe</option>
-            <option value="en" style={{ background: '#18181b', color: 'white' }}>English</option>
-          </select>
+            ariaLabel={t.language}
+            options={[
+              { value: 'tr', label: 'Türkçe' },
+              { value: 'en', label: 'English' },
+            ]}
+            onChange={setLanguage}
+          />
         </div>
       </motion.div>
     </div>

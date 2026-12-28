@@ -3,7 +3,7 @@
   flex-direction: column;
   height: 100vh;
   background-color: var(--color-bg-primary);
-  color: #ffffff;
+  color: var(--color-text-primary);
   overflow: hidden;
   border: 1px solid var(--color-bg-primary);
 }
@@ -32,7 +32,7 @@
 .windowTitle {
   font-size: 11px;
   font-weight: 500;
-  color: #909296;
+  color: var(--color-text-secondary);
   letter-spacing: 0.02em;
   pointer-events: none;
 }
@@ -75,7 +75,7 @@
   width: 80px;
   height: 100%;
   background: var(--color-bg-primary);
-  border-right: 1px solid rgba(255, 255, 255, 0.05);
+  border-right: 1px solid var(--color-border);
   padding: 10px 0;
   gap: 6px;
   flex-shrink: 0;
@@ -85,7 +85,7 @@
   position: relative;
   background: transparent;
   border: none;
-  color: #909296;
+  color: var(--color-text-secondary);
   height: 64px;
   /* Düğme yüksekliği */
   cursor: pointer;
@@ -103,12 +103,12 @@
 
 .navItem:hover {
   background: rgba(255, 255, 255, 0.05);
-  color: #fff;
+  color: var(--color-text-primary);
 }
 
 .navItem.active {
-  color: #fff;
-  background: rgba(92, 124, 250, 0.12);
+  color: var(--color-text-primary);
+  background: var(--color-accent-dim);
   /* Hafif mavi arka plan */
 }
 
@@ -120,7 +120,7 @@
   transform: translateY(-50%);
   height: 24px;
   width: 3px;
-  background-color: #5c7cfa;
+  background-color: var(--color-accent);
   border-radius: 0 3px 3px 0;
   opacity: 0;
   transition: opacity 0.2s;
@@ -163,7 +163,7 @@
   align-items: center;
   justify-content: center;
   height: 100%;
-  color: #5c5f66;
+  color: var(--color-text-muted);
 }
 
 /* Scrollbar Tasarımı */
@@ -172,7 +172,7 @@
 }
 
 .viewWrapper::-webkit-scrollbar-thumb {
-  background: #2c2e33;
+  background: var(--color-border-strong);
   border-radius: 10px;
 }
 
@@ -184,7 +184,7 @@
   justify-content: center;
   gap: 10px;
   height: 100%;
-  color: #5c5f66;
+  color: var(--color-text-muted);
   user-select: none;
 }
 
@@ -196,11 +196,11 @@
 .comingSoonTitle {
   font-size: 17px;
   font-weight: 600;
-  color: #6b6e75;
+  color: var(--color-text-secondary);
   letter-spacing: 0.02em;
 }
 
 .comingSoonSub {
   font-size: 12px;
-  color: #484a4f;
+  color: var(--color-text-muted);
 }
