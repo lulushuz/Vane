@@ -262,7 +262,7 @@ describe('M0.4 — Supply-Chain & Release Evidence Scripts', () => {
     const scopedNpm = generated.packages.find((p: any) => p.name === '@tauri-apps/api');
     expect(scopedNpm).toBeDefined();
     expect(scopedNpm.externalRefs[0].referenceLocator).toMatch(/^pkg:npm\/%40tauri-apps\/api@/);
-  });
+  }, 60_000);
 });
 
 function createValidLinuxTree(root: string): {

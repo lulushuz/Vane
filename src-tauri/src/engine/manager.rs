@@ -253,6 +253,7 @@ impl EngineManager {
     }
 
     // Safely resolves binary path from Resource using binary integrity verifier
+    #[cfg(target_os = "linux")]
     pub(crate) fn resolve_binary_path(
         dispatcher: &impl EngineEventDispatcher,
     ) -> Result<std::path::PathBuf, EngineError> {
