@@ -55,11 +55,13 @@
     "windows": {
       "nsis": {
         "displayLanguageSelector": false,
-        "installMode": "perMachine"
+        "installMode": "perMachine",
+        "installerHooks": "packaging/windows/hooks.nsh"
       }
     },
     "linux": {
       "deb": {
+        "postRemoveScript": "packaging/linux/deb-postrm.sh",
         "depends": [
           "nftables",
           "iptables",
@@ -69,6 +71,7 @@
         ]
       },
       "rpm": {
+        "postRemoveScript": "packaging/linux/rpm-postun.sh",
         "depends": [
           "nftables",
           "iptables",

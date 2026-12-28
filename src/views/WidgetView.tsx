@@ -88,10 +88,15 @@ export function WidgetView() {
   };
 
   const closeWindow = async () => {
+    const windowObj = getCurrentWebviewWindow();
     try {
-      await getCurrentWebviewWindow().hide();
-    } catch (e) {
-      console.error('Failed to hide window', e);
+      await windowObj.close();
+    } catch {
+      try {
+        await windowObj.hide();
+      } catch (e) {
+        console.error('Failed to close or hide window', e);
+      }
     }
   };
 
@@ -111,7 +116,9 @@ export function WidgetView() {
           if (focused) {
             hasGainedFocus = true;
           } else if (!isGracePeriod && hasGainedFocus) {
-            windowObj.hide().catch((err) => console.error('Failed to hide window on blur:', err));
+            windowObj.close().catch(() => {
+              windowObj.hide().catch((err) => console.error('Failed to close or hide window on blur:', err));
+            });
           }
         });
         if (disposed) {

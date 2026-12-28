@@ -94,6 +94,65 @@ pub(crate) fn should_autostart_dns_forwarder(settings: &crate::settings::Runtime
     settings.kill_switch
 }
 
+pub(crate) fn should_prevent_exit_for_tray(code: Option<i32>) -> bool {
+    code.is_none()
+}
+
+pub(crate) fn position_main_window(window: &tauri::WebviewWindow) {
+    let _ = window.set_minimizable(false);
+    let _ = window.set_maximizable(false);
+
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let screen_size = monitor.size();
+        let scale = monitor.scale_factor();
+        let w = (320.0 * scale) as u32;
+        let h = (260.0 * scale) as u32;
+        let margin_x = (24.0 * scale) as u32;
+        let margin_y = (60.0 * scale) as u32;
+        let pos = tauri::PhysicalPosition::new(
+            screen_size.width.saturating_sub(w).saturating_sub(margin_x),
+            screen_size
+                .height
+                .saturating_sub(h)
+                .saturating_sub(margin_y),
+        );
+        let _ = window.set_position(pos);
+    }
+}
+
+pub(crate) fn show_or_create_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        position_main_window(&window);
+        let _ = window.show();
+        let _ = window.set_focus();
+        return;
+    }
+
+    match tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
+        .title("Vane")
+        .inner_size(320.0, 260.0)
+        .min_inner_size(320.0, 260.0)
+        .max_inner_size(320.0, 260.0)
+        .resizable(false)
+        .maximizable(false)
+        .decorations(false)
+        .transparent(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .build()
+    {
+        Ok(window) => {
+            position_main_window(&window);
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        Err(error) => {
+            tracing::error!("Failed to recreate main widget window: {error}");
+        }
+    }
+}
+
 /// Automatically resumes DPI bypass after an --autostart launch.
 /// Reads the persisted preset and starts the engine silently.
 async fn autostart_engine_with_last_preset(app: AppHandle) {
@@ -230,11 +289,7 @@ pub fn run() {
         // Multi-instance prevention MUST be the very first plugin registered
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             tracing::warn!("Second Vane instance detected — bringing window to front.");
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            show_or_create_main_window(app);
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -396,26 +451,13 @@ pub fn run() {
             let is_autostart = std::env::args()
                 .any(|arg| arg == "--autostart" || arg == "--minimized");
 
-            // Lock main widget position to the bottom right of the primary screen
+            // Lock main widget position to the bottom right of the primary screen,
+            // or destroy the initial hidden WebView on autostart to keep tray-only RAM usage minimal.
             if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.set_minimizable(false);
-                let _ = main_win.set_maximizable(false);
-
-                if let Ok(Some(monitor)) = main_win.current_monitor() {
-                    let screen_size = monitor.size();
-                    let scale = monitor.scale_factor();
-                    let w = (320.0 * scale) as u32;
-                    let h = (260.0 * scale) as u32;
-                    let margin_x = (24.0 * scale) as u32;
-                    let margin_y = (60.0 * scale) as u32;
-                    let pos = tauri::PhysicalPosition::new(
-                        screen_size.width.saturating_sub(w).saturating_sub(margin_x),
-                        screen_size.height.saturating_sub(h).saturating_sub(margin_y),
-                    );
-                    let _ = main_win.set_position(pos);
-                }
-
-                if !is_autostart {
+                if is_autostart {
+                    let _ = main_win.destroy();
+                } else {
+                    position_main_window(&main_win);
                     let _ = main_win.show();
                     let _ = main_win.set_focus();
                 }
@@ -435,20 +477,14 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            match event {
-                tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if window.label() == "main" {
-                        // Keep engine running in background when main window is closed
-                        api.prevent_close();
-                        let _ = window.hide();
-                    }
+            if let tauri::WindowEvent::Destroyed = event {
+                if window.label() == "main" {
+                    // RunEvent::Exit is the single shutdown owner. Closing the main widget
+                    // destroys only its WebView while the tray keeps the app alive.
+                    tracing::debug!(
+                        "Main window destroyed; engine cleanup is deferred to application exit."
+                    );
                 }
-                tauri::WindowEvent::Destroyed if window.label() == "main" => {
-                    // RunEvent::Exit is the single shutdown owner. Starting a second
-                    // asynchronous stop here could let process teardown race app exit.
-                    tracing::debug!("Main window destroyed; engine cleanup is deferred to application exit.");
-                }
-                _ => {}
             }
         })
         // Expose only commands actively invoked by the live WebView to minimize the IPC attack surface.
@@ -499,33 +535,43 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Tauri could not be started");
 
-    app.run(|app_handle: &AppHandle, event: tauri::RunEvent| {
-        if let tauri::RunEvent::Exit = event {
-            tracing::info!("Tauri application closing (RunEvent::Exit). Stopping engine...");
-            if let Some(state) = app_handle.try_state::<AppState>() {
-                let _ = tauri::async_runtime::block_on(state.engine_manager.stop(app_handle));
-                let candidate = crate::dns::DnsConfigCandidate {
-                    enabled: false,
-                    protocol: "doh".into(),
-                    provider: Some("cloudflare".into()),
-                    adblock: false,
-                    cache_enabled: false,
-                    socks5: None,
-                    kill_switch: false,
-                    health_check_targets: Vec::new(),
-                };
-                if let Err(error) =
-                    tauri::async_runtime::block_on(state.dns_transaction_manager.apply_candidate(
-                        candidate,
-                        app_handle,
-                        state.inner(),
-                    ))
-                {
-                    tracing::error!("Application exit DNS transaction rollback failed: {error}");
+    app.run(
+        |app_handle: &AppHandle, event: tauri::RunEvent| match event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                if should_prevent_exit_for_tray(code) {
+                    api.prevent_exit();
                 }
             }
-        }
-    });
+            tauri::RunEvent::Exit => {
+                tracing::info!("Tauri application closing (RunEvent::Exit). Stopping engine...");
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    let _ = tauri::async_runtime::block_on(state.engine_manager.stop(app_handle));
+                    let candidate = crate::dns::DnsConfigCandidate {
+                        enabled: false,
+                        protocol: "doh".into(),
+                        provider: Some("cloudflare".into()),
+                        adblock: false,
+                        cache_enabled: false,
+                        socks5: None,
+                        kill_switch: false,
+                        health_check_targets: Vec::new(),
+                    };
+                    if let Err(error) = tauri::async_runtime::block_on(
+                        state.dns_transaction_manager.apply_candidate(
+                            candidate,
+                            app_handle,
+                            state.inner(),
+                        ),
+                    ) {
+                        tracing::error!(
+                            "Application exit DNS transaction rollback failed: {error}"
+                        );
+                    }
+                }
+            }
+            _ => {}
+        },
+    );
 }
 
 #[cfg(test)]
@@ -559,5 +605,12 @@ mod startup_state_tests {
             ..Default::default()
         };
         assert!(should_autostart_dns_forwarder(&with_kill_switch));
+    }
+
+    #[test]
+    fn tray_prevents_exit_only_when_no_explicit_exit_code_is_set() {
+        assert!(should_prevent_exit_for_tray(None));
+        assert!(!should_prevent_exit_for_tray(Some(0)));
+        assert!(!should_prevent_exit_for_tray(Some(1)));
     }
 }
