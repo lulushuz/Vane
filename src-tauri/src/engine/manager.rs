@@ -385,11 +385,21 @@ impl EngineManager {
                     &dispatcher_clone,
                 );
                 tracing::info!(
+                    structured = true,
                     "Engine started: preset='{}', pid={}, revision={}",
                     prepared.verified.preset.id,
                     pid,
                     prepared.verified.revision.get()
                 );
+                let mut log_params = std::collections::BTreeMap::new();
+                log_params.insert("preset".into(), prepared.verified.preset.id.clone());
+                log_params.insert("pid".into(), pid.to_string());
+                crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
+                    crate::ipc::StructuredLogCode::EngineStarted,
+                    crate::ipc::LogCategory::Engine,
+                    crate::ipc::LogLevel::Info,
+                    log_params,
+                ));
 
                 let generation_counter = self.generation.clone();
                 tokio::spawn(async move {
@@ -524,7 +534,13 @@ impl EngineManager {
             Ok(()) => {
                 *state = EngineState::Idle;
                 self.set_status(EngineStatus::Stopped, dispatcher);
-                tracing::info!("Engine stopped.");
+                tracing::info!(structured = true, "Engine stopped.");
+                crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
+                    crate::ipc::StructuredLogCode::EngineStopped,
+                    crate::ipc::LogCategory::Engine,
+                    crate::ipc::LogLevel::Info,
+                    std::collections::BTreeMap::new(),
+                ));
                 Ok(())
             }
             Err(error) => {

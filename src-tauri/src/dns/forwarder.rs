@@ -728,14 +728,41 @@ pub fn update_dns_settings_cache(mut settings: DnsSettings) -> Result<(), String
         if let Ok(mut guard) = PROXY_CLIENT_CACHE.write() {
             *guard = Some((settings.socks5_proxy.clone(), client));
         }
-        tracing::info!("DNS upstream connection verified: SOCKS5H client created; hostname resolution will occur through the proxy.");
+        tracing::info!(
+            structured = true,
+            "DNS upstream connection verified: SOCKS5H client created; hostname resolution will occur through the proxy."
+        );
+        crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
+            crate::ipc::StructuredLogCode::DnsSocks5hVerified,
+            crate::ipc::LogCategory::Dns,
+            crate::ipc::LogLevel::Info,
+            std::collections::BTreeMap::new(),
+        ));
     }
     if !settings.cache {
         clear_dns_cache();
-        tracing::info!("Smart DNS Cache is disabled and all RAM cache entries were cleared.");
+        tracing::info!(
+            structured = true,
+            "Smart DNS Cache is disabled and all RAM cache entries were cleared."
+        );
+        crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
+            crate::ipc::StructuredLogCode::DnsCacheDisabled,
+            crate::ipc::LogCategory::Dns,
+            crate::ipc::LogLevel::Info,
+            std::collections::BTreeMap::new(),
+        ));
     } else {
         init_dns_cache();
-        tracing::info!("Smart DNS Cache is enabled with TTL aging and a 5000-entry LRU limit.");
+        tracing::info!(
+            structured = true,
+            "Smart DNS Cache is enabled with TTL aging and a 5000-entry LRU limit."
+        );
+        crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
+            crate::ipc::StructuredLogCode::DnsCacheEnabled,
+            crate::ipc::LogCategory::Dns,
+            crate::ipc::LogLevel::Info,
+            std::collections::BTreeMap::new(),
+        ));
     }
     if let Ok(mut guard) = DNS_SETTINGS_CACHE.write() {
         *guard = Some(settings);

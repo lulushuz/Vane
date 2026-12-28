@@ -4,6 +4,7 @@ export const DEFAULT_HEALTH_CHECK_TARGET = 'example.com';
 
 export const IPC_EVENTS = {
   LOG_BATCH: 'log_batch',
+  LOG_STRUCTURED: 'log_structured',
   ENGINE_STATUS: 'engine_status',
   DNS_STATUS_CHANGED: 'dns_status_changed',
   DNS_AUTO_APPLIED: 'dns_auto_applied',
@@ -20,6 +21,63 @@ export const IPC_EVENTS = {
 } as const;
 
 export const DNS_WATCHDOG_ROLLBACK_CODE = 'DNS_WATCHDOG_TRANSACTION_ROLLBACK_COMPLETED' as const;
+
+export const LOG_CATEGORIES = [
+  'ENGINE',
+  'DNS',
+  'PATTERN',
+  'SECURITY',
+  'SYSTEM',
+  'ADBLOCK',
+  'UPDATE',
+] as const;
+
+export type LogCategory = (typeof LOG_CATEGORIES)[number];
+
+export type StructuredLogLevel = 'info' | 'warn' | 'error';
+
+export const STRUCTURED_LOG_CODES = [
+  'ENGINE_STARTED',
+  'ENGINE_STOPPED',
+  'ENGINE_ALREADY_RUNNING',
+  'ENGINE_START_FAILED_KILL_SWITCH_ROLLBACK',
+  'ENGINE_STOP_KILL_SWITCH_CLEANUP_FAILED',
+  'DNS_AUTO_GUARD_APPLIED',
+  'DNS_AUTO_GUARD_FAILED',
+  'DNS_FORWARDER_VERIFIED',
+  'DNS_FORWARDER_STOPPED',
+  'DNS_FORWARDER_ALREADY_ACTIVE',
+  'DNS_FORWARDER_RESTARTED',
+  'DNS_FORWARDER_STARTED_FOR_KILL_SWITCH',
+  'DNS_STARTUP_RECOVERY_RESTORED',
+  'DNS_WATCHDOG_ENABLED',
+  'DNS_WATCHDOG_DISABLED',
+  'DNS_WATCHDOG_PROBE_FAILED',
+  'DNS_WATCHDOG_ROLLBACK_TRIGGERED',
+  'DNS_WATCHDOG_ROLLBACK_COMPLETED',
+  'DNS_CACHE_ENABLED',
+  'DNS_CACHE_DISABLED',
+  'DNS_SOCKS5H_VERIFIED',
+  'DNS_KILL_SWITCH_APPLIED',
+  'DNS_KILL_SWITCH_CLEANUP_COMPLETED',
+  'PATTERN_VERIFIED_ALL',
+  'PATTERN_VERIFIED_WHITELIST',
+  'PATTERN_VERIFIED_BLACKLIST',
+  'PATTERN_SAVED',
+  'PATTERN_RESTARTING_ENGINE',
+  'SETTINGS_BACKUP_RECOVERED',
+  'NETWORK_CHANGED',
+] as const;
+
+export type StructuredLogCode = (typeof STRUCTURED_LOG_CODES)[number];
+
+export interface StructuredLogEvent {
+  code: StructuredLogCode;
+  category: LogCategory;
+  level: StructuredLogLevel;
+  timestampMs: number;
+  params: Record<string, string>;
+}
 
 export const BYPASS_APPLY_STAGES = [
   'prepared',

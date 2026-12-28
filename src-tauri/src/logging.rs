@@ -18,6 +18,14 @@ pub fn set_app_handle(handle: AppHandle) {
     }
 }
 
+pub fn emit_structured_log_global(event: crate::ipc::StructuredLogEvent) {
+    if let Ok(guard) = APP_HANDLE.lock() {
+        if let Some(handle) = &*guard {
+            crate::ipc::emit_structured_log(handle, event);
+        }
+    }
+}
+
 struct FrontendTracingLayer;
 
 impl<S> Layer<S> for FrontendTracingLayer
@@ -25,22 +33,38 @@ where
     S: Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
 {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
-        struct StringVisitor(String);
-        impl tracing::field::Visit for StringVisitor {
+        struct EventVisitor {
+            message: String,
+            structured: bool,
+        }
+        impl tracing::field::Visit for EventVisitor {
+            fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+                if field.name() == "structured" && value {
+                    self.structured = true;
+                }
+            }
             fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
                 if field.name() == "message" {
-                    self.0 = value.to_string();
+                    self.message = value.to_string();
                 }
             }
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
                 if field.name() == "message" {
-                    self.0 = format!("{:?}", value);
+                    self.message = format!("{:?}", value);
                 }
             }
         }
 
-        let mut visitor = StringVisitor(String::new());
+        let mut visitor = EventVisitor {
+            message: String::new(),
+            structured: false,
+        };
         event.record(&mut visitor);
+
+        // Structured runtime events are emitted on `log_structured`; avoid duplicating raw strings on `log_batch`.
+        if visitor.structured {
+            return;
+        }
 
         let metadata = event.metadata();
         let target = metadata.target();
@@ -75,8 +99,8 @@ where
             }
         };
 
-        if !visitor.0.is_empty() {
-            let log_line = format!("[{}] {}", tag, visitor.0);
+        if !visitor.message.is_empty() {
+            let log_line = format!("[{}] {}", tag, visitor.message);
             if let Ok(guard) = APP_HANDLE.lock() {
                 if let Some(handle) = &*guard {
                     let _ = handle.emit("log_batch", vec![log_line]);

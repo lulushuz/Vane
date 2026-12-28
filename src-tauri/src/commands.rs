@@ -282,19 +282,27 @@ pub async fn start_engine_with_dns_guard(
             .await
         {
             Ok(_) => {
-                let _ = app.emit(
-                    "log_batch",
-                    vec![
-                        "[DNS] 🛡️ ISS varsayılan DNS engellemesi tespit edildi. Sistem DNS'i otomatik olarak Cloudflare (1.1.1.1) olarak ayarlandı.".to_string(),
-                    ],
+                crate::ipc::emit_structured_log(
+                    &app,
+                    crate::ipc::StructuredLogEvent::new(
+                        crate::ipc::StructuredLogCode::DnsAutoGuardApplied,
+                        crate::ipc::LogCategory::Dns,
+                        crate::ipc::LogLevel::Info,
+                        std::collections::BTreeMap::new(),
+                    ),
                 );
             }
             Err(e) => {
-                let _ = app.emit(
-                    "log_batch",
-                    vec![format!(
-                        "[UYARI] ⚠️ Sistem DNS'i otomatik ayarlanamadı: {e}"
-                    )],
+                let mut params = std::collections::BTreeMap::new();
+                params.insert("error".into(), e.to_string());
+                crate::ipc::emit_structured_log(
+                    &app,
+                    crate::ipc::StructuredLogEvent::new(
+                        crate::ipc::StructuredLogCode::DnsAutoGuardFailed,
+                        crate::ipc::LogCategory::Dns,
+                        crate::ipc::LogLevel::Warn,
+                        params,
+                    ),
                 );
             }
         }
@@ -310,21 +318,24 @@ pub async fn start_engine_with_dns_guard(
     match start_res {
         Ok(()) => {}
         Err(EngineError::AlreadyRunning) => {
-            tracing::info!("Engine already running with active configuration, returning current status idempotently.");
+            tracing::info!(
+                structured = true,
+                "Engine already running with active configuration, returning current status idempotently."
+            );
+            crate::ipc::emit_structured_log(
+                &app,
+                crate::ipc::StructuredLogEvent::new(
+                    crate::ipc::StructuredLogCode::EngineAlreadyRunning,
+                    crate::ipc::LogCategory::Engine,
+                    crate::ipc::LogLevel::Info,
+                    std::collections::BTreeMap::new(),
+                ),
+            );
         }
         Err(e) => return Err(e),
     }
 
     let status = state.engine_manager.current_status();
-    if let EngineStatus::Ready { pid, .. } = status {
-        let _ = app.emit(
-            "log_batch",
-            vec![
-                format!("[MOTOR] 🚀 DPI Bypass motoru başarıyla aktifleştirildi (Profil: {}, PID: {}).", preset.label, pid),
-                "[DNS] 🟢 Güvenli DNS doğrulaması tamamlandı. Tüm TCP 80/443 paketleri çözümleniyor.".to_string(),
-            ],
-        );
-    }
 
     let _ = app.emit("dns_status_changed", ());
 
@@ -976,7 +987,23 @@ pub async fn set_dns_watchdog(
         guard.take()
     };
     let Some(handle) = existing else {
-        tracing::info!("DNS watchdog setting saved; forwarder is not running.");
+        tracing::info!(
+            structured = true,
+            "DNS watchdog setting saved; forwarder is not running."
+        );
+        crate::ipc::emit_structured_log(
+            &app,
+            crate::ipc::StructuredLogEvent::new(
+                if enabled {
+                    crate::ipc::StructuredLogCode::DnsWatchdogEnabled
+                } else {
+                    crate::ipc::StructuredLogCode::DnsWatchdogDisabled
+                },
+                crate::ipc::LogCategory::Dns,
+                crate::ipc::LogLevel::Info,
+                std::collections::BTreeMap::new(),
+            ),
+        );
         return Ok(forwarder_status(
             false,
             DOH_FORWARDER_DEFAULT_PORT,
@@ -995,7 +1022,23 @@ pub async fn set_dns_watchdog(
             ));
         }
     };
-    tracing::info!("DNS watchdog runtime state was changed and verified: enabled={enabled}.");
+    tracing::info!(
+        structured = true,
+        "DNS watchdog runtime state was changed and verified: enabled={enabled}."
+    );
+    crate::ipc::emit_structured_log(
+        &app,
+        crate::ipc::StructuredLogEvent::new(
+            if enabled {
+                crate::ipc::StructuredLogCode::DnsWatchdogEnabled
+            } else {
+                crate::ipc::StructuredLogCode::DnsWatchdogDisabled
+            },
+            crate::ipc::LogCategory::Dns,
+            crate::ipc::LogLevel::Info,
+            std::collections::BTreeMap::new(),
+        ),
+    );
     Ok(status)
 }
 
@@ -1452,6 +1495,19 @@ pub async fn sync_bypass_config(
             active_preset_id,
         };
 
+        let mut log_params = std::collections::BTreeMap::new();
+        log_params.insert("mode".into(), result.mode.clone());
+        log_params.insert("count".into(), result.domain_count.to_string());
+        log_params.insert("restarted".into(), result.engine_restarted.to_string());
+        crate::ipc::emit_structured_log(
+            &app,
+            crate::ipc::StructuredLogEvent::new(
+                crate::ipc::StructuredLogCode::PatternSaved,
+                crate::ipc::LogCategory::Pattern,
+                crate::ipc::LogLevel::Info,
+                log_params,
+            ),
+        );
         let _ = app.emit("bypass_config_synced", result.clone());
         return Ok(result);
     }
@@ -1494,6 +1550,15 @@ pub async fn sync_bypass_config(
         }
     }
 
+    crate::ipc::emit_structured_log(
+        &app,
+        crate::ipc::StructuredLogEvent::new(
+            crate::ipc::StructuredLogCode::PatternRestartingEngine,
+            crate::ipc::LogCategory::Pattern,
+            crate::ipc::LogLevel::Info,
+            std::collections::BTreeMap::new(),
+        ),
+    );
     if let Err(error) = state.engine_manager.stop(&app).await {
         restore_pre_restart_state();
         return Err(IpcError::runtime(
@@ -1547,6 +1612,19 @@ pub async fn sync_bypass_config(
                 active_preset_id,
             };
 
+            let mut log_params = std::collections::BTreeMap::new();
+            log_params.insert("mode".into(), result.mode.clone());
+            log_params.insert("count".into(), result.domain_count.to_string());
+            log_params.insert("restarted".into(), result.engine_restarted.to_string());
+            crate::ipc::emit_structured_log(
+                &app,
+                crate::ipc::StructuredLogEvent::new(
+                    crate::ipc::StructuredLogCode::PatternSaved,
+                    crate::ipc::LogCategory::Pattern,
+                    crate::ipc::LogLevel::Info,
+                    log_params,
+                ),
+            );
             let _ = app.emit("bypass_config_synced", result.clone());
             Ok(result)
         }
