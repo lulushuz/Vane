@@ -807,6 +807,23 @@ async fn run_tcp_forwarder_loop(
     }
 }
 
+pub(crate) fn current_health_check_targets() -> Vec<String> {
+    DNS_SETTINGS_CACHE
+        .read()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .map(|settings| settings.health_check_targets.clone())
+        })
+        .filter(|targets| !targets.is_empty())
+        .unwrap_or_else(|| vec![crate::dns::DEFAULT_HEALTH_CHECK_TARGET.to_string()])
+}
+
+pub(crate) fn build_bootstrap_doh_client(endpoint: DoHEndpoint) -> Result<reqwest::Client, String> {
+    DohUpstreamClient::direct(endpoint).map(|upstream| upstream.client)
+}
+
 pub(crate) fn current_doh_client(default_client: &reqwest::Client) -> Option<reqwest::Client> {
     let settings = DNS_SETTINGS_CACHE
         .read()

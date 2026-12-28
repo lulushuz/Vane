@@ -183,32 +183,21 @@ pub async fn apply_dns_settings(
             ),
         });
     }
-    let provider = match (primary.as_str(), secondary.as_str()) {
+    let _provider = match (primary.as_str(), secondary.as_str()) {
         ("1.1.1.1", "1.0.0.1") => "cloudflare",
         ("8.8.8.8", "8.8.4.4") => "google",
         _ => return Ok(ApplyDnsResult { success: false, applied_adapters: vec![], error: Some("Only an explicitly selected encrypted DNS provider may mutate DNS through the transaction manager.".into()) }),
     };
-    let candidate = crate::dns::DnsConfigCandidate {
-        enabled: true,
-        protocol: "doh".into(),
-        provider: Some(provider.into()),
-        adblock: false,
-        cache_enabled: true,
-        socks5: None,
-        kill_switch: false,
-    };
     match state
         .dns_transaction_manager
-        .apply_candidate(candidate, &app, state.inner())
+        .apply_plain_system_dns(&primary, &secondary, &app, state.inner())
         .await
     {
-        Ok(_) => {
-            let _ = app.emit("dns_status_changed", ());
-            Ok(ApplyDnsResult {
-                success: true,
-                applied_adapters: vec![],
-                error: None,
-            })
+        Ok(result) => {
+            if result.success {
+                let _ = app.emit("dns_status_changed", ());
+            }
+            Ok(result)
         }
         Err(error) => Ok(ApplyDnsResult {
             success: false,
@@ -239,27 +228,16 @@ pub async fn reset_dns_settings(
             ),
         });
     }
-    let candidate = crate::dns::DnsConfigCandidate {
-        enabled: false,
-        protocol: "doh".into(),
-        provider: Some("cloudflare".into()),
-        adblock: false,
-        cache_enabled: false,
-        socks5: None,
-        kill_switch: false,
-    };
     match state
         .dns_transaction_manager
-        .apply_candidate(candidate, &app, state.inner())
+        .reset_plain_system_dns(&app, state.inner())
         .await
     {
-        Ok(_) => {
-            let _ = app.emit("dns_status_changed", ());
-            Ok(ApplyDnsResult {
-                success: true,
-                applied_adapters: vec![],
-                error: None,
-            })
+        Ok(result) => {
+            if result.success {
+                let _ = app.emit("dns_status_changed", ());
+            }
+            Ok(result)
         }
         Err(error) => Ok(ApplyDnsResult {
             success: false,
@@ -287,6 +265,7 @@ pub async fn start_engine_with_dns_guard(
         .unwrap_or(false);
     let dns_ok = forwarder_active || is_using_trusted_dns();
     if !dns_ok {
+        let _sync_guard = state.dns_sync.lock().await;
         let candidate = crate::dns::DnsConfigCandidate {
             enabled: true,
             protocol: "doh".into(),
@@ -647,7 +626,7 @@ pub(crate) async fn start_dns_forwarder_runtime(
     let settings = crate::dns::forwarder::read_dns_settings(app);
     let candidate = crate::dns::DnsConfigCandidate {
         enabled: true,
-        protocol: settings.protocol,
+        protocol: settings.protocol.clone(),
         provider: Some(match endpoint {
             DoHEndpoint::Cloudflare => "cloudflare".into(),
             DoHEndpoint::Google => "google".into(),
@@ -670,6 +649,21 @@ pub(crate) async fn start_dns_forwarder_runtime(
         .as_mut()
         .ok_or_else(|| "DNS transaction completed without an owned forwarder.".to_string())?;
     handle.watchdog_enabled = watchdog;
+    if watchdog {
+        let health_target = settings
+            .health_check_targets
+            .first()
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_TARGET.to_string());
+        crate::dns::spawn_dns_watchdog(
+            state.http_client.clone(),
+            handle.endpoint,
+            settings.protocol.clone(),
+            health_target,
+            handle.shutdown.clone(),
+            app.clone(),
+        );
+    }
     Ok(forwarder_status(
         true,
         handle.port,
@@ -985,6 +979,7 @@ pub async fn sync_dns_settings(
     state: State<'_, AppState>,
 ) -> Result<DnsConfigStatus, IpcError> {
     const OPERATION: &str = "sync_dns_settings";
+    let _sync_guard = state.dns_sync.lock().await;
 
     let socks_cand = if !socks5_proxy.trim().is_empty() {
         let normalized = crate::dns::forwarder::normalize_socks5_proxy(&socks5_proxy)
