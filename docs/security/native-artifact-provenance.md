@@ -20,8 +20,8 @@ This document records the upstream provenance, expected binary integrity metrics
 
 | Artifact ID | Relative Path | Size (Bytes) | SHA-256 Digest | Purpose | License |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`builtin-presets`** | `presets/builtin.json` | 5,332 | `6716028522e795b1245d982598f296b2014cd9ecfdcedab4196fc057d697b551` | Default curated bypass strategies | MIT / Apache-2.0 |
-| **`remote-presets-template`** | `presets/remote_template.json` | 4,414 | `0f93fe72f68416a7cf0d2d4a0a7eb3dd5d2eb75e46233b42bdbc3bf6202b9187` | Remote preset signature template | MIT / Apache-2.0 |
+| **`builtin-presets`** | `presets/builtin.json` | 5,141 | `b7c0d604460a6d900b7ffbe7ff56d0cef187983d60dff3f3aa7c99d784960829` | Default curated bypass strategies | GPL-3.0-only |
+| **`remote-presets-template`** | `presets/remote_template.json` | 4,414 | `0f93fe72f68416a7cf0d2d4a0a7eb3dd5d2eb75e46233b42bdbc3bf6202b9187` | Remote preset signature template | GPL-3.0-only |
 
 ---
 

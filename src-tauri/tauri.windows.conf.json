@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "resources": {
+      "binaries/winws-x86_64-pc-windows-msvc.exe": "binaries/winws-x86_64-pc-windows-msvc.exe",
+      "binaries/WinDivert64.sys": "binaries/WinDivert64.sys",
+      "binaries/WinDivert.dll": "binaries/WinDivert.dll",
+      "binaries/cygwin1.dll": "binaries/cygwin1.dll"
+    }
+  }
+}

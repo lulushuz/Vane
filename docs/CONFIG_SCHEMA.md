@@ -1,6 +1,6 @@
 # Vane Configuration Contract
 
-This document describes the configuration contract implemented by Vane 2.0.8. It distinguishes persisted UI intent from backend-validated runtime state. Items under **Remaining work** are not claimed as implemented.
+This document describes the configuration contract implemented by Vane 0.2.0. It distinguishes persisted UI intent from backend-validated runtime state. Items under **Remaining work** are not claimed as implemented.
 
 ## Ownership and sources of truth
 

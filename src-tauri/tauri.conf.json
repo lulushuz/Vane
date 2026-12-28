@@ -31,7 +31,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' https://ipwho.is https://raw.githubusercontent.com https://api.github.com https://cloudflare-dns.com https://dns.google; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost"
+      "csp": "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost"
     }
   },
   "bundle": {
@@ -47,7 +47,6 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "binaries/*": "binaries/",
       "../presets/builtin.json": "presets/builtin.json",
       "../presets/remote_template.json": "presets/remote_template.json",
       "../LICENSE": "LICENSE",
@@ -81,9 +80,6 @@
     }
   },
   "plugins": {
-    "shell": {
-      "open": "^https://"
-    },
     "updater": {
       "endpoints": [
         "https://github.com/lulushuz/Vane/releases/latest/download/latest.json"
