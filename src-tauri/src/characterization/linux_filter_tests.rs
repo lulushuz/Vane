@@ -216,21 +216,21 @@ mod tests {
 }
 #[test]
 fn production_linux_path_does_not_contain_global_table_cleanup() {
-    let source = include_str!("../engine/manager.rs");
+    let source = include_str!("../engine/manager.rs").replace("\r\n", "\n");
     assert!(!source.contains("nft delete table"));
     assert!(!source.contains("vane_mangle"));
 }
 
 #[test]
 fn production_linux_path_does_not_use_hardcoded_queue_200() {
-    let source = include_str!("../engine/manager.rs");
+    let source = include_str!("../engine/manager.rs").replace("\r\n", "\n");
     assert!(!source.contains("queue-num 200"));
     assert!(!source.contains("--qnum=200"));
 }
 
 #[test]
 fn linux_engine_stages_filter_before_resolving_binary_in_spawn_blocking() {
-    let source = include_str!("../engine/manager.rs");
+    let source = include_str!("../engine/manager.rs").replace("\r\n", "\n");
     let fn_start = source
         .find("async fn spawn_and_run_prepared")
         .expect("spawn_and_run_prepared must exist");

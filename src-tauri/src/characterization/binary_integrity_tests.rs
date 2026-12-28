@@ -145,6 +145,8 @@ mod tests {
             "Expected valid_res ok, got {:?}",
             valid_res.err()
         );
+        // Release the Windows FILE_SHARE_READ anti-TOCTOU lock handle before tampering with the fixture.
+        drop(valid_res);
 
         // Tamper with one byte
         {
