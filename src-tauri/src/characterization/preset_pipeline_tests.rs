@@ -174,9 +174,9 @@ mod tests {
             verified.supported_platforms.windows,
             PlatformSupport::Supported
         );
-        assert!(matches!(
+        assert_eq!(
             verified.supported_platforms.linux,
-            PlatformSupport::Unsupported { .. }
-        ));
+            PlatformSupport::Supported
+        );
     }
 }

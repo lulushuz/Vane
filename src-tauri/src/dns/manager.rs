@@ -479,7 +479,7 @@ pub fn get_active_adapters() -> Vec<NetworkAdapter> {
     query_windows_adapters(true)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(any(test, not(target_os = "windows")))]
 fn is_ignored_linux_adapter(conn_type: &str, device: &str) -> bool {
     matches!(
         conn_type,
@@ -545,9 +545,214 @@ fn nmcli_ignore_auto_dns_is_dhcp(conn_name: &str, key: &str) -> bool {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn list_active_linux_adapters() -> Result<Vec<NetworkAdapter>, String> {
-    let nmcli = resolve_nmcli_path()?;
-    let output = std::process::Command::new(&nmcli)
+fn resolve_resolvectl_path() -> Result<PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::security::system_bin::linux_resolvectl_path()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("resolvectl is only supported on Linux.".into())
+    }
+}
+
+#[cfg(any(test, not(target_os = "windows")))]
+fn parse_resolvectl_status(stdout: &str) -> Vec<NetworkAdapter> {
+    struct LinkSection {
+        name: String,
+        current_dns: Vec<String>,
+        dns_servers: Vec<String>,
+        has_dns_scope: bool,
+        has_default_route: bool,
+        has_catchall_domain: bool,
+        in_dns_servers: bool,
+        in_dns_domain: bool,
+    }
+
+    fn push_dns_tokens(target: &mut Vec<String>, value: &str) {
+        for token in value.split_whitespace() {
+            let ip_part = token.split('#').next().unwrap_or(token).trim();
+            if ip_part.parse::<std::net::IpAddr>().is_ok()
+                && !target.iter().any(|existing| existing == ip_part)
+            {
+                target.push(ip_part.to_string());
+            }
+        }
+    }
+
+    fn finalize_section(section: LinkSection, out: &mut Vec<NetworkAdapter>) {
+        if is_ignored_linux_adapter("", &section.name) {
+            return;
+        }
+        let mut combined = Vec::new();
+        for ip in section.current_dns.into_iter().chain(section.dns_servers) {
+            if !combined.iter().any(|existing| existing == &ip) {
+                combined.push(ip);
+            }
+        }
+        let mut v4 = Vec::new();
+        let mut v6 = Vec::new();
+        for ip in combined {
+            match ip.parse::<std::net::IpAddr>() {
+                Ok(std::net::IpAddr::V4(_)) => v4.push(ip),
+                Ok(std::net::IpAddr::V6(_)) => v6.push(ip),
+                Err(_) => {}
+            }
+        }
+        if !section.has_default_route && !section.has_dns_scope && v4.is_empty() && v6.is_empty() {
+            return;
+        }
+        let is_static_override = section.has_catchall_domain;
+        out.push(NetworkAdapter {
+            name: section.name.clone(),
+            current_primary_dns: v4.first().cloned(),
+            current_secondary_dns: v4.get(1).cloned(),
+            is_dhcp: v4.is_empty() || !is_static_override,
+            current_primary_dns_v6: v6.first().cloned(),
+            current_secondary_dns_v6: v6.get(1).cloned(),
+            is_dhcp_v6: v6.is_empty() || !is_static_override,
+            device: Some(section.name),
+        });
+    }
+
+    let mut adapters = Vec::new();
+    let mut current: Option<LinkSection> = None;
+
+    for raw_line in stdout.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !raw_line.starts_with(char::is_whitespace)
+            && (trimmed == "Global" || trimmed.starts_with("Link "))
+        {
+            if let Some(section) = current.take() {
+                finalize_section(section, &mut adapters);
+            }
+            if let Some(rest) = trimmed.strip_prefix("Link ") {
+                if let (Some(open), Some(close)) = (rest.find('('), rest.find(')')) {
+                    if close > open + 1 {
+                        let ifname = rest[open + 1..close].trim();
+                        if !ifname.is_empty() {
+                            current = Some(LinkSection {
+                                name: ifname.to_string(),
+                                current_dns: Vec::new(),
+                                dns_servers: Vec::new(),
+                                has_dns_scope: false,
+                                has_default_route: false,
+                                has_catchall_domain: false,
+                                in_dns_servers: false,
+                                in_dns_domain: false,
+                            });
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        let Some(section) = current.as_mut() else {
+            continue;
+        };
+        if let Some((key, value)) = trimmed.split_once(':').filter(|(k, v)| {
+            (v.is_empty() || v.starts_with(' '))
+                && !k.is_empty()
+                && k.bytes().all(|b| b.is_ascii_alphabetic() || b == b' ')
+        }) {
+            let key = key.trim();
+            let value = value.trim();
+            section.in_dns_servers = false;
+            section.in_dns_domain = false;
+            match key {
+                "Current Scopes" => {
+                    section.has_dns_scope = value.split_whitespace().any(|tok| tok == "DNS");
+                }
+                "Protocols" => {
+                    section.has_default_route =
+                        value.split_whitespace().any(|tok| tok == "+DefaultRoute");
+                }
+                "Current DNS Server" => {
+                    push_dns_tokens(&mut section.current_dns, value);
+                }
+                "DNS Servers" => {
+                    push_dns_tokens(&mut section.dns_servers, value);
+                    section.in_dns_servers = true;
+                }
+                "DNS Domain" => {
+                    if value.split_whitespace().any(|tok| tok == "~.") {
+                        section.has_catchall_domain = true;
+                    }
+                    section.in_dns_domain = true;
+                }
+                _ => {}
+            }
+        } else if section.in_dns_servers {
+            push_dns_tokens(&mut section.dns_servers, trimmed);
+        } else if section.in_dns_domain && trimmed.split_whitespace().any(|tok| tok == "~.") {
+            section.has_catchall_domain = true;
+        }
+    }
+
+    if let Some(section) = current.take() {
+        finalize_section(section, &mut adapters);
+    }
+    adapters
+}
+
+#[cfg(any(test, not(target_os = "windows")))]
+fn build_resolvectl_dns_args(
+    link: &str,
+    primary: &str,
+    secondary: &str,
+    ipv6_pair: Option<(&str, &str)>,
+) -> Vec<String> {
+    let mut args = vec!["dns".to_string(), link.to_string(), primary.to_string()];
+    if !secondary.is_empty() && secondary != primary {
+        args.push(secondary.to_string());
+    }
+    if let Some((p6, s6)) = ipv6_pair {
+        if !p6.is_empty() {
+            args.push(p6.to_string());
+            if !s6.is_empty() && s6 != p6 {
+                args.push(s6.to_string());
+            }
+        }
+    }
+    args
+}
+
+#[cfg(any(test, not(target_os = "windows")))]
+fn build_resolvectl_domain_args(link: &str) -> Vec<String> {
+    vec!["domain".to_string(), link.to_string(), "~.".to_string()]
+}
+
+#[cfg(not(target_os = "windows"))]
+enum LinuxDnsBackend {
+    Nmcli(PathBuf, Vec<NetworkAdapter>),
+    Resolvectl(PathBuf, Vec<NetworkAdapter>),
+}
+
+#[cfg(not(target_os = "windows"))]
+fn list_active_resolvectl_adapters(
+    resolvectl: &std::path::Path,
+) -> Result<Vec<NetworkAdapter>, String> {
+    let output = std::process::Command::new(resolvectl)
+        .arg("status")
+        .output()
+        .map_err(|error| format!("Failed to execute resolvectl: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "resolvectl status failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_resolvectl_status(&stdout))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn list_active_nmcli_adapters(nmcli: &std::path::Path) -> Result<Vec<NetworkAdapter>, String> {
+    let output = std::process::Command::new(nmcli)
         .args([
             "-t",
             "-f",
@@ -559,7 +764,7 @@ fn list_active_linux_adapters() -> Result<Vec<NetworkAdapter>, String> {
         .output()
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
-                "nmcli command not found (NetworkManager is required for system DNS management)."
+                "nmcli command not found (NetworkManager or systemd-resolved is required for system DNS management)."
                     .to_string()
             } else {
                 format!("Failed to execute nmcli: {error}")
@@ -585,12 +790,12 @@ fn list_active_linux_adapters() -> Result<Vec<NetworkAdapter>, String> {
                 continue;
             }
 
-            let (primary, secondary) = std::process::Command::new(&nmcli)
+            let (primary, secondary) = std::process::Command::new(nmcli)
                 .args(["-t", "-f", "IP4.DNS", "device", "show", device])
                 .output()
                 .map(|d_out| parse_nmcli_dns_values(&d_out.stdout))
                 .unwrap_or((None, None));
-            let (primary_v6, secondary_v6) = std::process::Command::new(&nmcli)
+            let (primary_v6, secondary_v6) = std::process::Command::new(nmcli)
                 .args(["-t", "-f", "IP6.DNS", "device", "show", device])
                 .output()
                 .map(|d_out| parse_nmcli_dns_values(&d_out.stdout))
@@ -612,6 +817,46 @@ fn list_active_linux_adapters() -> Result<Vec<NetworkAdapter>, String> {
         }
     }
     Ok(adapters)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn detect_linux_dns_backend() -> Result<LinuxDnsBackend, String> {
+    let nmcli_err = match resolve_nmcli_path() {
+        Ok(nmcli) => match list_active_nmcli_adapters(&nmcli) {
+            Ok(adapters) if !adapters.is_empty() => {
+                return Ok(LinuxDnsBackend::Nmcli(nmcli, adapters));
+            }
+            Ok(_) => "No active NetworkManager connection found.".to_string(),
+            Err(err) => err,
+        },
+        Err(err) => err,
+    };
+
+    match resolve_resolvectl_path() {
+        Ok(resolvectl) => match list_active_resolvectl_adapters(&resolvectl) {
+            Ok(adapters) if !adapters.is_empty() => {
+                tracing::info!(
+                    "Using systemd-resolved (resolvectl) fallback for system DNS management ({} active link(s)).",
+                    adapters.len()
+                );
+                Ok(LinuxDnsBackend::Resolvectl(resolvectl, adapters))
+            }
+            Ok(_) => Err(format!(
+                "{nmcli_err} Fallback systemd-resolved check found no active DNS link."
+            )),
+            Err(resolvectl_err) => Err(format!("{nmcli_err} {resolvectl_err}")),
+        },
+        Err(_) => Err(nmcli_err),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn list_active_linux_adapters() -> Result<Vec<NetworkAdapter>, String> {
+    match detect_linux_dns_backend()? {
+        LinuxDnsBackend::Nmcli(_, adapters) | LinuxDnsBackend::Resolvectl(_, adapters) => {
+            Ok(adapters)
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -796,6 +1041,40 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
 }
 
 #[cfg(not(target_os = "windows"))]
+fn apply_resolvectl_dns_for_link(
+    resolvectl: &std::path::Path,
+    link: &str,
+    primary: &str,
+    secondary: &str,
+    ipv6_pair: Option<(&str, &str)>,
+) -> Result<(), String> {
+    let dns_args = build_resolvectl_dns_args(link, primary, secondary, ipv6_pair);
+    let dns_out = std::process::Command::new(resolvectl)
+        .args(&dns_args)
+        .output()
+        .map_err(|e| format!("resolvectl dns failed for '{link}': {e}"))?;
+    if !dns_out.status.success() {
+        return Err(format!(
+            "resolvectl dns failed for '{link}': {}",
+            String::from_utf8_lossy(&dns_out.stderr).trim()
+        ));
+    }
+
+    let domain_args = build_resolvectl_domain_args(link);
+    let domain_out = std::process::Command::new(resolvectl)
+        .args(&domain_args)
+        .output()
+        .map_err(|e| format!("resolvectl domain failed for '{link}': {e}"))?;
+    if !domain_out.status.success() {
+        return Err(format!(
+            "resolvectl domain failed for '{link}': {}",
+            String::from_utf8_lossy(&domain_out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
     let primary = primary.trim();
     let secondary = secondary.trim();
@@ -807,8 +1086,8 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
         };
     }
 
-    let nmcli = match resolve_nmcli_path() {
-        Ok(path) => path,
+    let backend = match detect_linux_dns_backend() {
+        Ok(backend) => backend,
         Err(error) => {
             return ApplyDnsResult {
                 success: false,
@@ -817,60 +1096,59 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
             };
         }
     };
-    let adapters = match list_active_linux_adapters() {
-        Ok(list) => list,
-        Err(error) => {
-            return ApplyDnsResult {
-                success: false,
-                applied_adapters: vec![],
-                error: Some(error),
-            };
-        }
-    };
-    if adapters.is_empty() {
-        return ApplyDnsResult {
-            success: false,
-            applied_adapters: vec![],
-            error: Some("No active NetworkManager connection found.".into()),
-        };
-    }
 
     let mut applied = vec![];
     let mut errors = Vec::new();
-
-    let dns_string = format_linux_dns_list(primary, secondary);
     let ipv6_pair = ipv6_pair_for_ipv4(primary, secondary);
 
-    for adapter in &adapters {
-        let mod_res = if let Some((p6, s6)) = ipv6_pair {
-            let dns6_string = if s6 == p6 {
-                p6.to_string()
-            } else {
-                format!("{p6} {s6}")
-            };
-            let both_res = std::process::Command::new(&nmcli)
-                .args([
-                    "con",
-                    "mod",
-                    &adapter.name,
-                    "ipv4.dns",
-                    &dns_string,
-                    "ipv4.ignore-auto-dns",
-                    "yes",
-                    "ipv6.dns",
-                    &dns6_string,
-                    "ipv6.ignore-auto-dns",
-                    "yes",
-                ])
-                .output();
-            match both_res {
-                Ok(o) if o.status.success() => Ok(o),
-                Ok(o) => {
-                    tracing::warn!(
-                        "nmcli IPv4+IPv6 DNS update failed for '{}': {}; retrying IPv4-only.",
-                        adapter.name,
-                        String::from_utf8_lossy(&o.stderr).trim()
-                    );
+    match backend {
+        LinuxDnsBackend::Nmcli(nmcli, adapters) => {
+            let dns_string = format_linux_dns_list(primary, secondary);
+            for adapter in &adapters {
+                let mod_res = if let Some((p6, s6)) = ipv6_pair {
+                    let dns6_string = if s6 == p6 {
+                        p6.to_string()
+                    } else {
+                        format!("{p6} {s6}")
+                    };
+                    let both_res = std::process::Command::new(&nmcli)
+                        .args([
+                            "con",
+                            "mod",
+                            &adapter.name,
+                            "ipv4.dns",
+                            &dns_string,
+                            "ipv4.ignore-auto-dns",
+                            "yes",
+                            "ipv6.dns",
+                            &dns6_string,
+                            "ipv6.ignore-auto-dns",
+                            "yes",
+                        ])
+                        .output();
+                    match both_res {
+                        Ok(o) if o.status.success() => Ok(o),
+                        Ok(o) => {
+                            tracing::warn!(
+                                "nmcli IPv4+IPv6 DNS update failed for '{}': {}; retrying IPv4-only.",
+                                adapter.name,
+                                String::from_utf8_lossy(&o.stderr).trim()
+                            );
+                            std::process::Command::new(&nmcli)
+                                .args([
+                                    "con",
+                                    "mod",
+                                    &adapter.name,
+                                    "ipv4.dns",
+                                    &dns_string,
+                                    "ipv4.ignore-auto-dns",
+                                    "yes",
+                                ])
+                                .output()
+                        }
+                        Err(e) => Err(e),
+                    }
+                } else {
                     std::process::Command::new(&nmcli)
                         .args([
                             "con",
@@ -882,37 +1160,39 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
                             "yes",
                         ])
                         .output()
-                }
-                Err(e) => Err(e),
-            }
-        } else {
-            std::process::Command::new(&nmcli)
-                .args([
-                    "con",
-                    "mod",
-                    &adapter.name,
-                    "ipv4.dns",
-                    &dns_string,
-                    "ipv4.ignore-auto-dns",
-                    "yes",
-                ])
-                .output()
-        };
+                };
 
-        match mod_res {
-            Ok(o) if o.status.success() => {
-                apply_nmcli_connection_changes(&adapter.name, adapter.device.as_deref());
-                applied.push(adapter.name.clone());
+                match mod_res {
+                    Ok(o) if o.status.success() => {
+                        apply_nmcli_connection_changes(&adapter.name, adapter.device.as_deref());
+                        applied.push(adapter.name.clone());
+                    }
+                    Ok(o) => errors.push(format!(
+                        "nmcli DNS apply failed for '{}': {}",
+                        adapter.name,
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )),
+                    Err(e) => errors.push(format!(
+                        "nmcli DNS apply failed for '{}': {e}",
+                        adapter.name
+                    )),
+                }
             }
-            Ok(o) => errors.push(format!(
-                "nmcli DNS apply failed for '{}': {}",
-                adapter.name,
-                String::from_utf8_lossy(&o.stderr).trim()
-            )),
-            Err(e) => errors.push(format!(
-                "nmcli DNS apply failed for '{}': {e}",
-                adapter.name
-            )),
+        }
+        LinuxDnsBackend::Resolvectl(resolvectl, adapters) => {
+            for adapter in &adapters {
+                let link = adapter.device.as_deref().unwrap_or(&adapter.name);
+                match apply_resolvectl_dns_for_link(
+                    &resolvectl,
+                    link,
+                    primary,
+                    secondary,
+                    ipv6_pair,
+                ) {
+                    Ok(()) => applied.push(adapter.name.clone()),
+                    Err(err) => errors.push(err),
+                }
+            }
         }
     }
 
@@ -1117,8 +1397,8 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
     if adapters.is_empty() {
         return reset_dns_to_dhcp();
     }
-    let nmcli = match resolve_nmcli_path() {
-        Ok(path) => path,
+    let backend = match detect_linux_dns_backend() {
+        Ok(backend) => backend,
         Err(error) => {
             return ApplyDnsResult {
                 success: false,
@@ -1127,61 +1407,43 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
             };
         }
     };
-    let active_map: std::collections::HashMap<String, Option<String>> =
-        list_active_linux_adapters()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| (a.name, a.device))
-            .collect();
 
     let mut applied = Vec::new();
     let mut errors = Vec::new();
 
-    for adapter in adapters {
-        let (dns_arg, ignore_auto) = match (
-            adapter.is_dhcp,
-            adapter.current_primary_dns.as_deref(),
-            adapter.current_secondary_dns.as_deref(),
-        ) {
-            (true, _, _) | (false, None, _) => (String::new(), "no"),
-            (false, Some(p), Some(s)) if !s.is_empty() && s != p => (format!("{p} {s}"), "yes"),
-            (false, Some(p), _) => (p.to_string(), "yes"),
-        };
-        let (dns6_arg, ignore_auto_v6) = match (
-            adapter.is_dhcp_v6,
-            adapter.current_primary_dns_v6.as_deref(),
-            adapter.current_secondary_dns_v6.as_deref(),
-        ) {
-            (true, _, _) | (false, None, _) => (String::new(), "no"),
-            (false, Some(p), Some(s)) if !s.is_empty() && s != p => (format!("{p} {s}"), "yes"),
-            (false, Some(p), _) => (p.to_string(), "yes"),
-        };
+    match backend {
+        LinuxDnsBackend::Nmcli(nmcli, active_list) => {
+            let active_map: std::collections::HashMap<String, Option<String>> = active_list
+                .into_iter()
+                .map(|a| (a.name, a.device))
+                .collect();
 
-        // Always persist restored settings via `nmcli con mod` even for disconnected profiles.
-        let both_res = std::process::Command::new(&nmcli)
-            .args([
-                "con",
-                "mod",
-                &adapter.name,
-                "ipv4.dns",
-                &dns_arg,
-                "ipv4.ignore-auto-dns",
-                ignore_auto,
-                "ipv6.dns",
-                &dns6_arg,
-                "ipv6.ignore-auto-dns",
-                ignore_auto_v6,
-            ])
-            .output();
-        let mod_res = match both_res {
-            Ok(o) if o.status.success() => Ok(o),
-            Ok(o) => {
-                tracing::warn!(
-                    "nmcli IPv4+IPv6 DNS restore failed for '{}': {}; retrying IPv4-only.",
-                    adapter.name,
-                    String::from_utf8_lossy(&o.stderr).trim()
-                );
-                std::process::Command::new(&nmcli)
+            for adapter in adapters {
+                let (dns_arg, ignore_auto) = match (
+                    adapter.is_dhcp,
+                    adapter.current_primary_dns.as_deref(),
+                    adapter.current_secondary_dns.as_deref(),
+                ) {
+                    (true, _, _) | (false, None, _) => (String::new(), "no"),
+                    (false, Some(p), Some(s)) if !s.is_empty() && s != p => {
+                        (format!("{p} {s}"), "yes")
+                    }
+                    (false, Some(p), _) => (p.to_string(), "yes"),
+                };
+                let (dns6_arg, ignore_auto_v6) = match (
+                    adapter.is_dhcp_v6,
+                    adapter.current_primary_dns_v6.as_deref(),
+                    adapter.current_secondary_dns_v6.as_deref(),
+                ) {
+                    (true, _, _) | (false, None, _) => (String::new(), "no"),
+                    (false, Some(p), Some(s)) if !s.is_empty() && s != p => {
+                        (format!("{p} {s}"), "yes")
+                    }
+                    (false, Some(p), _) => (p.to_string(), "yes"),
+                };
+
+                // Always persist restored settings via `nmcli con mod` even for disconnected profiles.
+                let both_res = std::process::Command::new(&nmcli)
                     .args([
                         "con",
                         "mod",
@@ -1190,33 +1452,101 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
                         &dns_arg,
                         "ipv4.ignore-auto-dns",
                         ignore_auto,
+                        "ipv6.dns",
+                        &dns6_arg,
+                        "ipv6.ignore-auto-dns",
+                        ignore_auto_v6,
                     ])
-                    .output()
-            }
-            Err(e) => Err(e),
-        };
+                    .output();
+                let mod_res = match both_res {
+                    Ok(o) if o.status.success() => Ok(o),
+                    Ok(o) => {
+                        tracing::warn!(
+                            "nmcli IPv4+IPv6 DNS restore failed for '{}': {}; retrying IPv4-only.",
+                            adapter.name,
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        );
+                        std::process::Command::new(&nmcli)
+                            .args([
+                                "con",
+                                "mod",
+                                &adapter.name,
+                                "ipv4.dns",
+                                &dns_arg,
+                                "ipv4.ignore-auto-dns",
+                                ignore_auto,
+                            ])
+                            .output()
+                    }
+                    Err(e) => Err(e),
+                };
 
-        match mod_res {
-            Ok(o) if o.status.success() => {
-                // Only reapply live if the profile is currently active.
-                if let Some(active_dev) = active_map.get(&adapter.name) {
-                    apply_nmcli_connection_changes(
-                        &adapter.name,
-                        active_dev.as_deref().or(adapter.device.as_deref()),
-                    );
+                match mod_res {
+                    Ok(o) if o.status.success() => {
+                        // Only reapply live if the profile is currently active.
+                        if let Some(active_dev) = active_map.get(&adapter.name) {
+                            apply_nmcli_connection_changes(
+                                &adapter.name,
+                                active_dev.as_deref().or(adapter.device.as_deref()),
+                            );
+                        }
+                        applied.push(adapter.name.clone());
+                    }
+                    Ok(o) => errors.push(format!(
+                        "DNS restore failed for '{}': {}",
+                        adapter.name,
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => errors.push(
+                        "nmcli command not found (NetworkManager or systemd-resolved is required for system DNS management)."
+                            .to_string(),
+                    ),
+                    Err(e) => errors.push(format!("DNS restore failed for '{}': {e}", adapter.name)),
                 }
-                applied.push(adapter.name.clone());
             }
-            Ok(o) => errors.push(format!(
-                "DNS restore failed for '{}': {}",
-                adapter.name,
-                String::from_utf8_lossy(&o.stderr).trim()
-            )),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => errors.push(
-                "nmcli command not found (NetworkManager is required for system DNS management)."
-                    .to_string(),
-            ),
-            Err(e) => errors.push(format!("DNS restore failed for '{}': {e}", adapter.name)),
+        }
+        LinuxDnsBackend::Resolvectl(resolvectl, _) => {
+            for adapter in adapters {
+                let link = adapter.device.as_deref().unwrap_or(&adapter.name);
+                if adapter.is_dhcp || adapter.current_primary_dns.is_none() {
+                    match std::process::Command::new(&resolvectl)
+                        .args(["revert", link])
+                        .output()
+                    {
+                        Ok(o) if o.status.success() => applied.push(adapter.name.clone()),
+                        Ok(o) => errors.push(format!(
+                            "resolvectl revert failed for '{link}': {}",
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        )),
+                        Err(e) => {
+                            errors.push(format!("resolvectl revert failed for '{link}': {e}"))
+                        }
+                    }
+                } else {
+                    let primary = adapter.current_primary_dns.as_deref().unwrap_or_default();
+                    let secondary = adapter.current_secondary_dns.as_deref().unwrap_or_default();
+                    let v6_pair = if !adapter.is_dhcp_v6 {
+                        adapter.current_primary_dns_v6.as_deref().map(|p6| {
+                            (
+                                p6,
+                                adapter.current_secondary_dns_v6.as_deref().unwrap_or(p6),
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    match apply_resolvectl_dns_for_link(
+                        &resolvectl,
+                        link,
+                        primary,
+                        secondary,
+                        v6_pair,
+                    ) {
+                        Ok(()) => applied.push(adapter.name.clone()),
+                        Err(err) => errors.push(err),
+                    }
+                }
+            }
         }
     }
 
@@ -1229,8 +1559,8 @@ pub fn restore_dns_snapshot(adapters: &[NetworkAdapter]) -> ApplyDnsResult {
 
 #[cfg(not(target_os = "windows"))]
 pub fn reset_dns_to_dhcp() -> ApplyDnsResult {
-    let nmcli = match resolve_nmcli_path() {
-        Ok(path) => path,
+    let backend = match detect_linux_dns_backend() {
+        Ok(backend) => backend,
         Err(error) => {
             return ApplyDnsResult {
                 success: false,
@@ -1239,51 +1569,13 @@ pub fn reset_dns_to_dhcp() -> ApplyDnsResult {
             };
         }
     };
-    let adapters = match list_active_linux_adapters() {
-        Ok(list) => list,
-        Err(error) => {
-            return ApplyDnsResult {
-                success: false,
-                applied_adapters: vec![],
-                error: Some(error),
-            };
-        }
-    };
-    if adapters.is_empty() {
-        return ApplyDnsResult {
-            success: false,
-            applied_adapters: vec![],
-            error: Some("No active NetworkManager connection found.".into()),
-        };
-    }
     let mut applied = vec![];
     let mut errors = Vec::new();
 
-    for adapter in &adapters {
-        let both_res = std::process::Command::new(&nmcli)
-            .args([
-                "con",
-                "mod",
-                &adapter.name,
-                "ipv4.dns",
-                "",
-                "ipv4.ignore-auto-dns",
-                "no",
-                "ipv6.dns",
-                "",
-                "ipv6.ignore-auto-dns",
-                "no",
-            ])
-            .output();
-        let mod_res = match both_res {
-            Ok(o) if o.status.success() => Ok(o),
-            Ok(o) => {
-                tracing::warn!(
-                    "nmcli IPv4+IPv6 DHCP reset failed for '{}': {}; retrying IPv4-only.",
-                    adapter.name,
-                    String::from_utf8_lossy(&o.stderr).trim()
-                );
-                std::process::Command::new(&nmcli)
+    match backend {
+        LinuxDnsBackend::Nmcli(nmcli, adapters) => {
+            for adapter in &adapters {
+                let both_res = std::process::Command::new(&nmcli)
                     .args([
                         "con",
                         "mod",
@@ -1292,23 +1584,64 @@ pub fn reset_dns_to_dhcp() -> ApplyDnsResult {
                         "",
                         "ipv4.ignore-auto-dns",
                         "no",
+                        "ipv6.dns",
+                        "",
+                        "ipv6.ignore-auto-dns",
+                        "no",
                     ])
-                    .output()
-            }
-            Err(e) => Err(e),
-        };
+                    .output();
+                let mod_res = match both_res {
+                    Ok(o) if o.status.success() => Ok(o),
+                    Ok(o) => {
+                        tracing::warn!(
+                            "nmcli IPv4+IPv6 DHCP reset failed for '{}': {}; retrying IPv4-only.",
+                            adapter.name,
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        );
+                        std::process::Command::new(&nmcli)
+                            .args([
+                                "con",
+                                "mod",
+                                &adapter.name,
+                                "ipv4.dns",
+                                "",
+                                "ipv4.ignore-auto-dns",
+                                "no",
+                            ])
+                            .output()
+                    }
+                    Err(e) => Err(e),
+                };
 
-        match mod_res {
-            Ok(o) if o.status.success() => {
-                apply_nmcli_connection_changes(&adapter.name, adapter.device.as_deref());
-                applied.push(adapter.name.clone());
+                match mod_res {
+                    Ok(o) if o.status.success() => {
+                        apply_nmcli_connection_changes(&adapter.name, adapter.device.as_deref());
+                        applied.push(adapter.name.clone());
+                    }
+                    Ok(o) => errors.push(format!(
+                        "DHCP reset failed for '{}': {}",
+                        adapter.name,
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )),
+                    Err(e) => errors.push(format!("DHCP reset failed for '{}': {e}", adapter.name)),
+                }
             }
-            Ok(o) => errors.push(format!(
-                "DHCP reset failed for '{}': {}",
-                adapter.name,
-                String::from_utf8_lossy(&o.stderr).trim()
-            )),
-            Err(e) => errors.push(format!("DHCP reset failed for '{}': {e}", adapter.name)),
+        }
+        LinuxDnsBackend::Resolvectl(resolvectl, adapters) => {
+            for adapter in &adapters {
+                let link = adapter.device.as_deref().unwrap_or(&adapter.name);
+                match std::process::Command::new(&resolvectl)
+                    .args(["revert", link])
+                    .output()
+                {
+                    Ok(o) if o.status.success() => applied.push(adapter.name.clone()),
+                    Ok(o) => errors.push(format!(
+                        "resolvectl revert failed for '{link}': {}",
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )),
+                    Err(e) => errors.push(format!("resolvectl revert failed for '{link}': {e}")),
+                }
+            }
         }
     }
 
@@ -1568,5 +1901,93 @@ mod tests {
         assert_eq!(decoded.current_primary_dns_v6, None);
         assert_eq!(decoded.current_secondary_dns_v6, None);
         assert_eq!(decoded.device, None);
+    }
+
+    #[test]
+    fn parse_resolvectl_status_skips_ignored_links_and_splits_v4_v6() {
+        let sample = r#"
+Global
+         Protocols: -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported
+       DNS Servers: 9.9.9.9
+
+Link 1 (lo)
+    Current Scopes: none
+         Protocols: -DefaultRoute -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported
+
+Link 2 (enp3s0)
+    Current Scopes: DNS
+         Protocols: +DefaultRoute -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported
+Current DNS Server: 1.1.1.1
+       DNS Servers: 1.1.1.1 1.0.0.1#cloudflare-dns.com
+                    2606:4700:4700::1111 2606:4700:4700::1001
+        DNS Domain: ~.
+
+Link 3 (docker0)
+    Current Scopes: DNS
+         Protocols: +DefaultRoute
+       DNS Servers: 172.17.0.1
+
+Link 4 (wlan0)
+    Current Scopes: DNS
+         Protocols: +DefaultRoute -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported
+       DNS Servers: 192.168.1.1
+
+Link 5 (veth1234abcd)
+    Current Scopes: none
+"#;
+        let parsed = parse_resolvectl_status(sample);
+        assert_eq!(parsed.len(), 2);
+
+        assert_eq!(parsed[0].name, "enp3s0");
+        assert_eq!(parsed[0].device.as_deref(), Some("enp3s0"));
+        assert_eq!(parsed[0].current_primary_dns.as_deref(), Some("1.1.1.1"));
+        assert_eq!(parsed[0].current_secondary_dns.as_deref(), Some("1.0.0.1"));
+        assert!(!parsed[0].is_dhcp);
+        assert_eq!(
+            parsed[0].current_primary_dns_v6.as_deref(),
+            Some("2606:4700:4700::1111")
+        );
+        assert_eq!(
+            parsed[0].current_secondary_dns_v6.as_deref(),
+            Some("2606:4700:4700::1001")
+        );
+        assert!(!parsed[0].is_dhcp_v6);
+
+        assert_eq!(parsed[1].name, "wlan0");
+        assert_eq!(
+            parsed[1].current_primary_dns.as_deref(),
+            Some("192.168.1.1")
+        );
+        assert_eq!(parsed[1].current_secondary_dns, None);
+        assert!(parsed[1].is_dhcp);
+        assert!(parsed[1].is_dhcp_v6);
+    }
+
+    #[test]
+    fn build_resolvectl_dns_args_deduplicates_and_formats_domain_override() {
+        assert_eq!(
+            build_resolvectl_dns_args("enp3s0", "127.0.0.1", "127.0.0.1", Some(("::1", "::1")),),
+            vec!["dns", "enp3s0", "127.0.0.1", "::1"]
+        );
+        assert_eq!(
+            build_resolvectl_dns_args(
+                "wlan0",
+                "1.1.1.1",
+                "1.0.0.1",
+                Some(("2606:4700:4700::1111", "2606:4700:4700::1001")),
+            ),
+            vec![
+                "dns",
+                "wlan0",
+                "1.1.1.1",
+                "1.0.0.1",
+                "2606:4700:4700::1111",
+                "2606:4700:4700::1001",
+            ]
+        );
+        assert_eq!(
+            build_resolvectl_domain_args("wlan0"),
+            vec!["domain", "wlan0", "~."]
+        );
     }
 }

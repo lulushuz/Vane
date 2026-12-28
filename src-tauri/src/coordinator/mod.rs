@@ -410,6 +410,9 @@ impl RuntimeCoordinator {
                         let live_forwarder =
                             state.forwarder.lock().map(|g| g.is_some()).unwrap_or(false);
                         let live_ks = crate::engine::manager::kill_switch_enabled();
+                        let prev = state.coordinator.current_settings();
+                        let changed = prev.dns_forwarder_enabled != live_forwarder
+                            || prev.kill_switch != live_ks;
                         state.coordinator.publish_snapshot(
                             &app,
                             state.inner(),
@@ -417,7 +420,7 @@ impl RuntimeCoordinator {
                                 s.dns_forwarder_enabled = live_forwarder;
                                 s.kill_switch = live_ks;
                             },
-                            false,
+                            changed,
                         );
                         let _ = reply.send(());
                     }

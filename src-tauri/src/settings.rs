@@ -454,53 +454,6 @@ pub fn remove_value(app: &AppHandle, key: &str) -> Result<(), String> {
     atomic_write(&primary, &backup, &store)
 }
 
-pub(crate) fn patch_runtime_fields_at_paths(
-    primary: &Path,
-    backup: &Path,
-    patches: &[(&str, Value)],
-) -> Result<(), String> {
-    if patches.is_empty() {
-        return Ok(());
-    }
-    let mut store = if primary.exists() || backup.exists() {
-        load_with_recovery(primary, backup)?
-    } else {
-        Map::new()
-    };
-
-    let mut payload: Value = match store.get(SETTINGS_KEY).and_then(Value::as_str) {
-        Some(raw) => serde_json::from_str(raw)
-            .map_err(|e| format!("Saved settings payload is invalid: {e}"))?,
-        None => serde_json::json!({ "state": {}, "version": 2 }),
-    };
-
-    let state_obj = payload
-        .get_mut("state")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| "Saved settings payload has no state object.".to_string())?;
-    for (field, value) in patches {
-        state_obj.insert((*field).to_string(), value.clone());
-    }
-
-    let serialized = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
-    store.insert(SETTINGS_KEY.to_string(), Value::String(serialized));
-    // Intentionally leave WINDOW_SNAPSHOTS at each window's last-seen state so a stale
-    // window saving an unrelated field does not appear to have changed the patched fields.
-    atomic_write(primary, backup, &store)
-}
-
-pub(crate) fn patch_runtime_fields(
-    app: &AppHandle,
-    patches: &[(&str, Value)],
-) -> Result<(), String> {
-    if patches.is_empty() {
-        return Ok(());
-    }
-    let _guard = lock()?;
-    let (primary, backup) = paths(app)?;
-    patch_runtime_fields_at_paths(&primary, &backup, patches)
-}
-
 pub fn read_zustand_state(app: &AppHandle) -> Result<Option<Value>, String> {
     let Some(raw) = get_value(app, "vane-settings")? else {
         return Ok(None);
@@ -875,34 +828,6 @@ mod tests {
         assert!(validate_ipc_payload(bad).is_err());
         let good = r#"{"state":{"proxySocks5":"127.0.0.1:1080"}}"#;
         assert!(validate_ipc_payload(good).is_ok());
-    }
-
-    #[test]
-    fn patch_runtime_fields_updates_disk_without_overwriting_ui_keys() {
-        let dir = TestDirectory::new();
-        let primary = dir.path().join("settings.json");
-        let backup = dir.path().join("settings.json.bak");
-        let initial = store_with_payload(
-            json!({"state": {"killSwitch": true, "language": "tr"}, "version": 2}),
-        );
-        atomic_write(&primary, &backup, &initial).unwrap();
-
-        super::patch_runtime_fields_at_paths(
-            &primary,
-            &backup,
-            &[
-                ("killSwitch", json!(false)),
-                ("dnsForwarderEnabled", json!(false)),
-            ],
-        )
-        .unwrap();
-
-        let disk = parse_store(&primary).unwrap();
-        let disk_payload: Value =
-            serde_json::from_str(disk.get(SETTINGS_KEY).unwrap().as_str().unwrap()).unwrap();
-        assert_eq!(disk_payload["state"]["killSwitch"], json!(false));
-        assert_eq!(disk_payload["state"]["dnsForwarderEnabled"], json!(false));
-        assert_eq!(disk_payload["state"]["language"], json!("tr"));
     }
 
     #[cfg(unix)]

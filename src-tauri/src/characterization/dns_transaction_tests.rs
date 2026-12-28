@@ -275,16 +275,31 @@ mod tests {
 
     #[test]
     fn every_public_dns_mutation_uses_transaction_manager() {
-        let commands = include_str!("../commands.rs");
+        let commands_mod = include_str!("../commands/mod.rs");
+        let commands_engine = include_str!("../commands/engine.rs");
+        let commands_presets = include_str!("../commands/presets.rs");
+        let commands_dns = include_str!("../commands/dns.rs");
+        let commands_bypass = include_str!("../commands/bypass.rs");
+        let commands_system = include_str!("../commands/system.rs");
         let app = include_str!("../lib.rs");
         let watchdog = include_str!("../dns/watchdog.rs");
         let coordinator = include_str!("../coordinator/mod.rs");
-        for source in [commands, app, watchdog, coordinator] {
+        for source in [
+            commands_mod,
+            commands_engine,
+            commands_presets,
+            commands_dns,
+            commands_bypass,
+            commands_system,
+            app,
+            watchdog,
+            coordinator,
+        ] {
             assert!(!source.contains("crate::dns::apply_dns("));
             assert!(!source.contains("crate::dns::restore_dns_snapshot("));
             assert!(!source.contains("crate::dns::reset_dns_to_dhcp("));
         }
-        assert!(commands.contains("dns_transaction_manager"));
+        assert!(commands_dns.contains("dns_transaction_manager"));
         assert!(watchdog.contains("coordinator.watchdog_rollback()"));
         assert!(coordinator.contains("dns_transaction_manager"));
     }
@@ -299,10 +314,10 @@ mod tests {
 
     #[test]
     fn watchdog_change_uses_transaction_snapshot_and_rollback() {
-        let commands = include_str!("../commands.rs");
+        let commands_dns = include_str!("../commands/dns.rs");
         let watchdog = include_str!("../dns/watchdog.rs");
-        assert!(commands.contains("start_dns_forwarder_runtime"));
-        assert!(commands.contains("apply_candidate(candidate"));
+        assert!(commands_dns.contains("start_dns_forwarder_runtime"));
+        assert!(commands_dns.contains("apply_candidate(candidate"));
         assert!(watchdog.contains("crate::ipc::DNS_WATCHDOG_ROLLBACK_CODE"));
         assert_eq!(
             crate::ipc::DNS_WATCHDOG_ROLLBACK_CODE,

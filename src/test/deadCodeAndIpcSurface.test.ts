@@ -6,7 +6,7 @@ import { translations } from '../utils/translations';
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const SRC_ROOT = path.resolve(__dirname, '..');
 const LIB_RS_PATH = path.join(REPO_ROOT, 'src-tauri/src/lib.rs');
-const COMMANDS_RS_PATH = path.join(REPO_ROOT, 'src-tauri/src/commands.rs');
+const COMMANDS_DIR_PATH = path.join(REPO_ROOT, 'src-tauri/src/commands');
 
 const PRUNED_DEAD_FILES = [
   'src/App.module.css',
@@ -127,14 +127,18 @@ describe('M0.1 — Dead Frontend Code & Minimal Tauri IPC Surface', () => {
     expect(existing).toEqual([]);
   });
 
-  it('registers every #[tauri::command] defined in commands.rs inside lib.rs generate_handler!', () => {
-    const commandsRs = fs.readFileSync(COMMANDS_RS_PATH, 'utf8');
-    const defined = [
-      ...commandsRs.matchAll(/#\[tauri::command\](?:\s*#\[[^\]]+\])*\s*pub\s+(?:async\s+)?fn\s+(\w+)/g),
-    ].map((match) => match[1]);
+  it('registers every #[tauri::command] defined in commands/*.rs inside lib.rs generate_handler!', () => {
+    const commandFiles = walkFiles(COMMANDS_DIR_PATH).filter((f) => f.endsWith('.rs'));
+    const defined = commandFiles.flatMap((file) => {
+      const src = fs.readFileSync(file, 'utf8');
+      return [
+        ...src.matchAll(/#\[tauri::command\](?:\s*#\[[^\]]+\])*\s*pub\s+(?:async\s+)?fn\s+(\w+)/g),
+      ].map((match) => match[1]);
+    });
     const registered = new Set(parseRegisteredIpcCommands());
     const unregistered = defined.filter((name) => !registered.has(name)).sort();
 
+    expect(commandFiles.length).toBeGreaterThan(0);
     expect(defined.length).toBeGreaterThan(0);
     expect(unregistered).toEqual([]);
   });

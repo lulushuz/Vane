@@ -1,28 +1,28 @@
-/*
-   Local DNS Forwarder with AdBlock, Cache, and DoH/DoT Protocols
-*/
-
-use futures::StreamExt;
+use hickory_resolver::net::{DnsError, NetError};
+use hickory_resolver::proto::op::{Message, MessageType, ResponseCode};
+use hickory_resolver::proto::rr::{rdata::A, RData, Record, RecordType};
+use hickory_resolver::proto::serialize::binary::{BinDecodable, BinEncodable};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
-use tauri::{AppHandle, Emitter, Manager};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
-use hickory_resolver::net::{DnsError, NetError};
-use hickory_resolver::proto::op::{Edns, Message, MessageType, ResponseCode};
-use hickory_resolver::proto::rr::{rdata::A, Name, RData, Record, RecordType};
-use hickory_resolver::proto::serialize::binary::{BinDecodable, BinEncodable};
-use hickory_resolver::TokioResolver;
+use super::adblock::{initialize_adblock, is_domain_blocked};
+use super::cache::{
+    clear_dns_cache, get_cached_dns, init_dns_cache, set_cached_dns, should_cache_dns_response,
+    LAST_DNS_ENDPOINT,
+};
+use super::doh::{
+    read_bounded_dns_response, read_dns_settings, BoundedResponseError, DoHEndpoint,
+    DohUpstreamClient, DNS_RUNTIME_STATE,
+};
+use super::dot::{attach_dot_edns_if_requested, clear_dot_resolvers, get_or_create_dot_resolver};
 
 pub const DOH_FORWARDER_DEFAULT_PORT: u16 = 53;
 
@@ -249,276 +249,6 @@ async fn bind_unprivileged_linux_loopback_sockets(
     }))
 }
 
-// Endpoint options for the DoH/DoT upstream resolver.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum DoHEndpoint {
-    Cloudflare,
-    Google,
-}
-
-impl DoHEndpoint {
-    pub fn hostname(&self) -> &'static str {
-        match self {
-            Self::Cloudflare => "cloudflare-dns.com",
-            Self::Google => "dns.google",
-        }
-    }
-
-    pub fn url(&self) -> &'static str {
-        match self {
-            Self::Cloudflare => "https://cloudflare-dns.com/dns-query",
-            Self::Google => "https://dns.google/dns-query",
-        }
-    }
-
-    pub fn bootstrap_socket_addrs(&self) -> Vec<SocketAddr> {
-        match self {
-            Self::Cloudflare => ["1.1.1.1:443", "1.0.0.1:443"],
-            Self::Google => ["8.8.8.8:443", "8.8.4.4:443"],
-        }
-        .into_iter()
-        .map(|address| address.parse().expect("static bootstrap address is valid"))
-        .collect()
-    }
-}
-
-// ─── ADBLOCK (HOSTS FILTERING) ───
-static ADBLOCK_LIST: RwLock<Option<HashSet<String>>> = RwLock::new(None);
-
-fn is_valid_adblock_hostname(domain: &str) -> bool {
-    if domain.is_empty() || domain.len() > 253 || !domain.contains('.') {
-        return false;
-    }
-    if matches!(
-        domain,
-        "localhost" | "localhost.localdomain" | "local" | "broadcasthost"
-    ) {
-        return false;
-    }
-    let mut labels = domain.split('.');
-    let mut last_label = "";
-    for label in &mut labels {
-        if label.is_empty()
-            || label.len() > 63
-            || label.starts_with('-')
-            || label.ends_with('-')
-            || !label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            return false;
-        }
-        last_label = label;
-    }
-    // Reject bare numeric IP literals (e.g. 0.0.0.0) as hostnames; punycode TLDs contain ASCII letters.
-    last_label.bytes().any(|b| b.is_ascii_alphabetic())
-}
-
-pub fn parse_hosts_file(content: &str) -> HashSet<String> {
-    let mut set = HashSet::new();
-    for raw_line in content.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 2 {
-            let ip = parts[0];
-            if ip == "0.0.0.0" || ip == "127.0.0.1" || ip == "::" {
-                for domain in &parts[1..] {
-                    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-                    if is_valid_adblock_hostname(&domain) {
-                        set.insert(domain);
-                    }
-                }
-            }
-        }
-    }
-    set
-}
-
-pub fn initialize_adblock(app_handle: &AppHandle) {
-    let mut should_refresh = true;
-    if let Ok(app_data) = app_handle.path().app_data_dir() {
-        let cache_path = app_data.join("adblock_cache.txt");
-        if cache_path.exists() {
-            if let Ok(text) = std::fs::read_to_string(&cache_path) {
-                let set = parse_hosts_file(&text);
-                if let Ok(mut guard) = ADBLOCK_LIST.write() {
-                    *guard = Some(set);
-                }
-                tracing::info!("AdBlock listesi önbellekten yüklendi.");
-                should_refresh = std::fs::metadata(&cache_path)
-                    .and_then(|metadata| metadata.modified())
-                    .and_then(|modified| modified.elapsed().map_err(std::io::Error::other))
-                    .map(|age| age > std::time::Duration::from_secs(24 * 60 * 60))
-                    .unwrap_or(true);
-            }
-        }
-    }
-
-    // List is empty initially
-    if let Ok(mut guard) = ADBLOCK_LIST.write() {
-        if guard.is_none() {
-            *guard = Some(HashSet::new());
-        }
-    }
-
-    // Spawn download in background
-    if should_refresh {
-        let handle = app_handle.clone();
-        tokio::spawn(async move {
-            update_adblock_list(handle).await;
-        });
-    }
-}
-
-fn is_allowed_adblock_redirect_url(url: &reqwest::Url) -> bool {
-    url.scheme() == "https"
-        && matches!(
-            url.host_str(),
-            Some("raw.githubusercontent.com" | "objects.githubusercontent.com")
-        )
-}
-
-fn build_adblock_redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 3 {
-            return attempt.error("Too many redirects while fetching AdBlock list");
-        }
-        if !is_allowed_adblock_redirect_url(attempt.url()) {
-            return attempt.error("Rejected redirect to disallowed host or non-HTTPS scheme");
-        }
-        attempt.follow()
-    })
-}
-
-pub async fn update_adblock_list(app_handle: AppHandle) {
-    let Ok(app_data) = app_handle.path().app_data_dir() else {
-        return;
-    };
-    let cache_path = app_data.join("adblock_cache.txt");
-
-    let url = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts";
-    let socks5_proxy = current_socks5_proxy();
-    let mut builder = reqwest::Client::builder()
-        .redirect(build_adblock_redirect_policy())
-        .timeout(std::time::Duration::from_secs(15));
-    if !socks5_proxy.is_empty() {
-        match reqwest::Proxy::all(format!("socks5h://{socks5_proxy}")) {
-            Ok(proxy) => {
-                builder = builder.proxy(proxy);
-            }
-            Err(err) => {
-                tracing::error!("AdBlock download cancelled due to invalid SOCKS5 proxy: {err}");
-                return;
-            }
-        }
-    }
-    let Ok(client) = builder.build() else {
-        tracing::error!("Could not build HTTP client for AdBlock download.");
-        return;
-    };
-    match client
-        .get(url)
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await
-    {
-        Ok(resp) => {
-            if resp.status().is_success() {
-                const MAX_BLOCKLIST_BYTES: usize = 12 * 1024 * 1024;
-                let content_type_ok = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok())
-                    .map(|value| {
-                        value.starts_with("text/plain")
-                            || value.starts_with("application/octet-stream")
-                    })
-                    .unwrap_or(false);
-                if !content_type_ok {
-                    tracing::error!("AdBlock/malware list was rejected because the server returned an unexpected content type.");
-                    return;
-                }
-                if resp
-                    .content_length()
-                    .is_some_and(|length| length > MAX_BLOCKLIST_BYTES as u64)
-                {
-                    tracing::error!("AdBlock/malware list was rejected because it exceeds the 12 MiB safety limit.");
-                    return;
-                }
-                let mut stream = resp.bytes_stream();
-                let mut data = Vec::new();
-                while let Some(chunk) = stream.next().await {
-                    let Ok(chunk) = chunk else {
-                        tracing::error!(
-                            "AdBlock/malware list download ended with an invalid chunk."
-                        );
-                        return;
-                    };
-                    if data.len() + chunk.len() > MAX_BLOCKLIST_BYTES {
-                        tracing::error!("AdBlock/malware list was rejected because it exceeds the 12 MiB safety limit.");
-                        return;
-                    }
-                    data.extend_from_slice(&chunk);
-                }
-                if let Ok(text) = String::from_utf8(data) {
-                    let set = parse_hosts_file(&text);
-                    if set.len() < 10_000 {
-                        tracing::error!("AdBlock/malware list validation failed: only {} valid domains were found.", set.len());
-                        return;
-                    }
-                    let _ = std::fs::create_dir_all(&app_data);
-                    if let Err(e) =
-                        crate::settings::atomic_replace_bytes(&cache_path, text.as_bytes())
-                    {
-                        tracing::error!("AdBlock önbellek dosyası yazılamadı: {}", e);
-                    } else {
-                        if let Ok(mut guard) = ADBLOCK_LIST.write() {
-                            *guard = Some(set);
-                        }
-                        tracing::info!("Combined ad and malware domain list was validated and updated atomically.");
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            tracing::warn!(
-                "AdBlock listesi indirilemedi (çevrimdışı veya zaman aşımı): {}",
-                e
-            );
-        }
-    }
-}
-
-fn is_domain_blocked_in_set(set: &HashSet<String>, domain: &str) -> bool {
-    let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
-    if set.contains(&normalized) {
-        return true;
-    }
-    // Check parent subdomains without ever matching a bare TLD.
-    let parts: Vec<&str> = normalized.split('.').collect();
-    for i in 1..parts.len().saturating_sub(1) {
-        let parent = parts[i..].join(".");
-        if set.contains(&parent) {
-            return true;
-        }
-    }
-    false
-}
-
-fn is_domain_blocked(domain: &str) -> bool {
-    let guard = match ADBLOCK_LIST.read() {
-        Ok(g) => g,
-        Err(_) => return false,
-    };
-    let Some(ref set) = *guard else {
-        return false;
-    };
-    is_domain_blocked_in_set(set, domain)
-}
-
 fn is_private_lan_dns_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => v4.is_private(),
@@ -548,405 +278,6 @@ fn select_private_lan_fallback_dns(
         .filter_map(|raw| raw.parse::<std::net::IpAddr>().ok())
         .find(|&ip| is_private_lan_dns_ip(ip))
     })
-}
-
-fn should_cache_dns_response(message: &Message) -> bool {
-    matches!(
-        message.metadata.response_code,
-        ResponseCode::NoError | ResponseCode::NXDomain
-    )
-}
-
-#[derive(Debug)]
-pub(crate) enum BoundedResponseError {
-    TooLarge,
-    Body(String),
-}
-
-pub(crate) async fn read_bounded_dns_response(
-    response: reqwest::Response,
-    max_bytes: usize,
-) -> Result<bytes::Bytes, BoundedResponseError> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > max_bytes as u64)
-    {
-        return Err(BoundedResponseError::TooLarge);
-    }
-    let mut stream = response.bytes_stream();
-    let mut data = Vec::new();
-    while let Some(chunk_result) = stream.next().await {
-        let chunk = chunk_result.map_err(|error| BoundedResponseError::Body(error.to_string()))?;
-        if chunk.len() > max_bytes.saturating_sub(data.len()) {
-            return Err(BoundedResponseError::TooLarge);
-        }
-        data.extend_from_slice(&chunk);
-    }
-    Ok(bytes::Bytes::from(data))
-}
-
-// ─── DNS CACHE ───
-static CACHE_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
-
-fn monotonic_secs_since_epoch(now: std::time::Instant) -> u64 {
-    let epoch = CACHE_EPOCH.get_or_init(std::time::Instant::now);
-    now.saturating_duration_since(*epoch).as_secs()
-}
-
-struct CacheEntry {
-    response_bytes: bytes::Bytes,
-    stored_at: std::time::Instant,
-    expires_at: std::time::Instant,
-    last_used_secs: AtomicU64,
-}
-
-static DNS_CACHE: RwLock<Option<HashMap<String, CacheEntry>>> = RwLock::new(None);
-static LAST_DNS_ENDPOINT: RwLock<Option<DoHEndpoint>> = RwLock::new(None);
-
-pub fn init_dns_cache() {
-    if let Ok(mut guard) = DNS_CACHE.write() {
-        if guard.is_none() {
-            *guard = Some(HashMap::new());
-        }
-    }
-}
-
-pub fn clear_dns_cache() {
-    if let Ok(mut guard) = DNS_CACHE.write() {
-        if let Some(cache) = guard.as_mut() {
-            cache.clear();
-        }
-    }
-}
-
-fn get_cached_dns(key: &str) -> Option<bytes::Bytes> {
-    let guard = DNS_CACHE.read().ok()?;
-    let cache = guard.as_ref()?;
-    let now = std::time::Instant::now();
-    let entry = cache.get(key)?;
-    if now >= entry.expires_at {
-        return None;
-    }
-    entry
-        .last_used_secs
-        .store(monotonic_secs_since_epoch(now), Ordering::Relaxed);
-    let elapsed = now
-        .saturating_duration_since(entry.stored_at)
-        .as_secs()
-        .min(u32::MAX as u64) as u32;
-    let mut message = Message::from_bytes(&entry.response_bytes).ok()?;
-    for record in &mut message.answers {
-        record.ttl = record.ttl.saturating_sub(elapsed);
-    }
-    for record in &mut message.authorities {
-        record.ttl = record.ttl.saturating_sub(elapsed);
-    }
-    for record in &mut message.additionals {
-        record.ttl = record.ttl.saturating_sub(elapsed);
-    }
-    message.to_bytes().ok().map(bytes::Bytes::from)
-}
-
-fn set_cached_dns(key: String, response_bytes: bytes::Bytes, ttl: u32) {
-    if let Ok(mut guard) = DNS_CACHE.write() {
-        if let Some(ref mut cache) = *guard {
-            let now = std::time::Instant::now();
-            cache.retain(|_, entry| entry.expires_at > now);
-            if cache.len() >= 5000 {
-                if let Some(oldest) = cache
-                    .iter()
-                    .min_by_key(|(_, entry)| entry.last_used_secs.load(Ordering::Relaxed))
-                    .map(|(key, _)| key.clone())
-                {
-                    cache.remove(&oldest);
-                }
-            }
-            let expires_at = now + std::time::Duration::from_secs(ttl.max(1) as u64);
-            cache.insert(
-                key,
-                CacheEntry {
-                    response_bytes,
-                    stored_at: now,
-                    expires_at,
-                    last_used_secs: AtomicU64::new(monotonic_secs_since_epoch(now)),
-                },
-            );
-        }
-    }
-}
-
-// ─── RESOLVERS POOL FOR DoT ───
-static DOT_RESOLVER_CLOUDFLARE: RwLock<Option<TokioResolver>> = RwLock::new(None);
-static DOT_RESOLVER_GOOGLE: RwLock<Option<TokioResolver>> = RwLock::new(None);
-
-fn build_dot_resolver(endpoint: DoHEndpoint) -> Result<TokioResolver, String> {
-    let (ips, name) = match endpoint {
-        DoHEndpoint::Cloudflare => (
-            [
-                std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)),
-                std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 0, 0, 1)),
-            ],
-            "cloudflare-dns.com",
-        ),
-        DoHEndpoint::Google => (
-            [
-                std::net::IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, 8)),
-                std::net::IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 4, 4)),
-            ],
-            "dns.google",
-        ),
-    };
-    let nameservers = ips
-        .into_iter()
-        .map(|ip| NameServerConfig::tls(ip, Arc::<str>::from(name)))
-        .collect();
-    let config = ResolverConfig::from_parts(None, Vec::new(), nameservers);
-    let mut opts = ResolverOpts::default();
-    opts.cache_size = 0;
-    opts.use_hosts_file = hickory_resolver::config::ResolveHosts::Never;
-    opts.max_active_requests = 128;
-    TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
-        .with_options(opts)
-        .build()
-        .map_err(|error| error.to_string())
-}
-
-pub(crate) fn clear_dot_resolvers() {
-    if let Ok(mut guard) = DOT_RESOLVER_CLOUDFLARE.write() {
-        *guard = None;
-    }
-    if let Ok(mut guard) = DOT_RESOLVER_GOOGLE.write() {
-        *guard = None;
-    }
-}
-
-fn get_or_create_dot_resolver(endpoint: DoHEndpoint) -> Option<TokioResolver> {
-    let lock = match endpoint {
-        DoHEndpoint::Cloudflare => &DOT_RESOLVER_CLOUDFLARE,
-        DoHEndpoint::Google => &DOT_RESOLVER_GOOGLE,
-    };
-
-    if let Ok(guard) = lock.read() {
-        if let Some(ref r) = *guard {
-            return Some(r.clone());
-        }
-    }
-
-    let resolver = build_dot_resolver(endpoint).ok()?;
-    if let Ok(mut guard) = lock.write() {
-        *guard = Some(resolver.clone());
-    }
-    Some(resolver)
-}
-
-// ─── SETTINGS READING & CACHING ───
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DnsSettings {
-    pub protocol: String,
-    pub adblock: bool,
-    pub cache: bool,
-    pub socks5_proxy: String,
-    pub health_check_targets: Vec<String>,
-}
-
-struct DnsRuntimeConfigSnapshot {
-    settings: DnsSettings,
-    proxy_client: Option<reqwest::Client>,
-}
-
-static DNS_RUNTIME_STATE: RwLock<Option<DnsRuntimeConfigSnapshot>> = RwLock::new(None);
-
-fn current_socks5_proxy() -> String {
-    DNS_RUNTIME_STATE
-        .read()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(|s| s.settings.socks5_proxy.clone()))
-        .unwrap_or_default()
-}
-
-pub fn normalize_socks5_proxy(value: &str) -> Result<String, String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return Ok(String::new());
-    }
-    let value = value
-        .strip_prefix("socks5h://")
-        .or_else(|| value.strip_prefix("socks5://"))
-        .unwrap_or(value);
-    if value.contains('@') {
-        return Err("SOCKS5 credentials are not stored in application settings; use a credential-free local proxy.".into());
-    }
-    let (raw_host, port_str) = value
-        .rsplit_once(':')
-        .ok_or_else(|| "SOCKS5 proxy must use host:port format.".to_string())?;
-    let port = port_str
-        .parse::<u16>()
-        .map_err(|_| "SOCKS5 proxy port is invalid.".to_string())?;
-    if port == 0 || raw_host.is_empty() {
-        return Err("SOCKS5 proxy host or port is invalid.".into());
-    }
-
-    let unbracketed_host = raw_host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(raw_host);
-
-    let is_valid_ip = unbracketed_host.parse::<std::net::IpAddr>().is_ok();
-    let is_valid_domain = unbracketed_host.len() <= 253
-        && unbracketed_host.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        });
-
-    if !is_valid_ip && !is_valid_domain {
-        return Err("SOCKS5 proxy host is invalid.".into());
-    }
-
-    if let Ok(std::net::IpAddr::V6(_)) = unbracketed_host.parse::<std::net::IpAddr>() {
-        Ok(format!("[{unbracketed_host}]:{port}"))
-    } else {
-        Ok(format!("{unbracketed_host}:{port}"))
-    }
-}
-
-pub fn update_dns_settings_cache(mut settings: DnsSettings) -> Result<(), String> {
-    settings.socks5_proxy = normalize_socks5_proxy(&settings.socks5_proxy)?;
-    if settings.protocol == "dot" && !settings.socks5_proxy.is_empty() {
-        return Err("SOCKS5 upstream is supported with DoH only; DoT would bypass the proxy and was rejected.".into());
-    }
-    let proxy_client = if settings.socks5_proxy.is_empty() {
-        tracing::info!("DNS upstream connection verified: direct encrypted transport.");
-        None
-    } else {
-        let proxy = reqwest::Proxy::all(format!("socks5h://{}", settings.socks5_proxy))
-            .map_err(|e| format!("SOCKS5 proxy configuration is invalid: {e}"))?;
-        let client = reqwest::Client::builder()
-            .proxy(proxy)
-            .timeout(std::time::Duration::from_secs(5))
-            .build()
-            .map_err(|e| format!("SOCKS5 DNS client could not be created: {e}"))?;
-        tracing::info!(
-            structured = true,
-            "DNS upstream connection verified: SOCKS5H client created; hostname resolution will occur through the proxy."
-        );
-        crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
-            crate::ipc::StructuredLogCode::DnsSocks5hVerified,
-            crate::ipc::LogCategory::Dns,
-            crate::ipc::LogLevel::Info,
-            std::collections::BTreeMap::new(),
-        ));
-        Some(client)
-    };
-    let should_clear_cache = {
-        let mut guard = DNS_RUNTIME_STATE
-            .write()
-            .map_err(|_| "DNS runtime state lock poisoned.".to_string())?;
-        let changed = guard.as_ref().is_some_and(|prev| {
-            prev.settings.protocol != settings.protocol
-                || prev.settings.adblock != settings.adblock
-                || prev.settings.socks5_proxy != settings.socks5_proxy
-        });
-        let disable_cache = !settings.cache;
-        *guard = Some(DnsRuntimeConfigSnapshot {
-            settings: settings.clone(),
-            proxy_client,
-        });
-        changed || disable_cache
-    };
-    if should_clear_cache {
-        clear_dns_cache();
-        if !settings.cache {
-            tracing::info!(
-                structured = true,
-                "Smart DNS Cache is disabled and all RAM cache entries were cleared."
-            );
-            crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
-                crate::ipc::StructuredLogCode::DnsCacheDisabled,
-                crate::ipc::LogCategory::Dns,
-                crate::ipc::LogLevel::Info,
-                std::collections::BTreeMap::new(),
-            ));
-        }
-    } else {
-        init_dns_cache();
-        tracing::info!(
-            structured = true,
-            "Smart DNS Cache is enabled with TTL aging and a 5000-entry LRU limit."
-        );
-        crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
-            crate::ipc::StructuredLogCode::DnsCacheEnabled,
-            crate::ipc::LogCategory::Dns,
-            crate::ipc::LogLevel::Info,
-            std::collections::BTreeMap::new(),
-        ));
-    }
-    Ok(())
-}
-
-pub fn read_dns_settings(app: &AppHandle) -> DnsSettings {
-    if let Ok(guard) = DNS_RUNTIME_STATE.read() {
-        if let Some(ref cached) = *guard {
-            return cached.settings.clone();
-        }
-    }
-
-    let default_settings = DnsSettings {
-        protocol: "doh".to_string(),
-        adblock: false,
-        cache: true,
-        socks5_proxy: "".to_string(),
-        health_check_targets: vec![crate::dns::DEFAULT_HEALTH_CHECK_TARGET.to_string()],
-    };
-    let res = match crate::settings::read_runtime_settings(app) {
-        Ok(Some(settings)) => DnsSettings {
-            protocol: if settings.dns_protocol == "dot" {
-                "dot".into()
-            } else {
-                "doh".into()
-            },
-            adblock: settings.dns_ad_block,
-            cache: settings.dns_cache,
-            socks5_proxy: settings.proxy_socks5,
-            health_check_targets: if settings.health_check_targets.is_empty() {
-                vec![crate::dns::DEFAULT_HEALTH_CHECK_TARGET.into()]
-            } else {
-                settings.health_check_targets
-            },
-        },
-        Ok(None) => default_settings,
-        Err(error) => {
-            tracing::error!("DNS settings could not be read safely; defaults are displayed but protected startup must not proceed: {error}");
-            default_settings
-        }
-    };
-    let proxy_client = if !res.socks5_proxy.is_empty() && res.protocol != "dot" {
-        normalize_socks5_proxy(&res.socks5_proxy)
-            .ok()
-            .filter(|addr| !addr.is_empty())
-            .and_then(|addr| reqwest::Proxy::all(format!("socks5h://{addr}")).ok())
-            .and_then(|proxy| {
-                reqwest::Client::builder()
-                    .proxy(proxy)
-                    .timeout(std::time::Duration::from_secs(5))
-                    .build()
-                    .ok()
-            })
-    } else {
-        None
-    };
-    if let Ok(mut guard) = DNS_RUNTIME_STATE.write() {
-        if guard.is_none() {
-            *guard = Some(DnsRuntimeConfigSnapshot {
-                settings: res.clone(),
-                proxy_client,
-            });
-        }
-    }
-    res
 }
 
 pub struct ForwarderHandle {
@@ -1287,53 +618,6 @@ async fn run_tcp_forwarder_loop(
     while join_set.join_next().await.is_some() {}
 }
 
-pub(crate) fn current_health_check_targets() -> Vec<String> {
-    DNS_RUNTIME_STATE
-        .read()
-        .ok()
-        .and_then(|guard| {
-            guard
-                .as_ref()
-                .map(|snap| snap.settings.health_check_targets.clone())
-        })
-        .filter(|targets| !targets.is_empty())
-        .unwrap_or_else(|| vec![crate::dns::DEFAULT_HEALTH_CHECK_TARGET.to_string()])
-}
-
-pub(crate) fn build_bootstrap_doh_client(endpoint: DoHEndpoint) -> Result<reqwest::Client, String> {
-    DohUpstreamClient::direct(endpoint).map(|upstream| upstream.client)
-}
-
-pub(crate) fn current_doh_client(default_client: &reqwest::Client) -> Option<reqwest::Client> {
-    let guard = DNS_RUNTIME_STATE.read().ok()?;
-    let Some(snap) = guard.as_ref() else {
-        return Some(default_client.clone());
-    };
-    if snap.settings.socks5_proxy.is_empty() {
-        return Some(default_client.clone());
-    }
-    snap.proxy_client.clone()
-}
-
-pub(crate) async fn probe_dot_upstream(endpoint: DoHEndpoint, domain: &str) -> bool {
-    let Some(resolver) = get_or_create_dot_resolver(endpoint) else {
-        return false;
-    };
-    let fqdn = format!("{}.", domain.trim_end_matches('.'));
-    let Ok(name) = Name::from_utf8(fqdn) else {
-        return false;
-    };
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        resolver.lookup(name, RecordType::A),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .map(|response| response.answers().iter().next().is_some())
-    .unwrap_or(false)
-}
-
 async fn run_forwarder_loop(
     app: AppHandle,
     socket: Arc<UdpSocket>,
@@ -1519,15 +803,6 @@ fn build_servfail_response(query: &Message) -> Result<bytes::Bytes, String> {
         .map_err(|error| error.to_string())
 }
 
-fn attach_dot_edns_if_requested(request: &Message, response: &mut Message) {
-    if let Some(req_edns) = request.edns.as_ref() {
-        let mut resp_edns = Edns::new();
-        resp_edns.set_max_payload(req_edns.max_payload().clamp(512, 1232));
-        resp_edns.set_version(0);
-        response.edns = Some(resp_edns);
-    }
-}
-
 async fn proxy_dns_query(
     app: AppHandle,
     client: &DohUpstreamClient,
@@ -1708,6 +983,39 @@ async fn proxy_dns_query(
         return Ok(bytes::Bytes::from(response_bytes));
     }
     Err(DnsForwardError::UnsupportedQuery)
+}
+
+#[derive(Debug)]
+enum DnsForwardError {
+    InvalidQuery(String),
+    UnsupportedQuery,
+    BootstrapUnavailable(String),
+    UpstreamConnect(String),
+    UpstreamHttpStatus(u16),
+    UpstreamContentType,
+    UpstreamBody(String),
+    UpstreamMalformedDns(String),
+    UpstreamResponseTooLarge,
+    DotResolution(String),
+    Internal(String),
+}
+
+impl std::fmt::Display for DnsForwardError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidQuery(e) => write!(f, "invalid_query: {e}"),
+            Self::UnsupportedQuery => f.write_str("unsupported_query"),
+            Self::BootstrapUnavailable(e) => write!(f, "bootstrap_unavailable: {e}"),
+            Self::UpstreamConnect(e) => write!(f, "upstream_connect: {e}"),
+            Self::UpstreamHttpStatus(s) => write!(f, "upstream_http_status: {s}"),
+            Self::UpstreamContentType => f.write_str("upstream_content_type"),
+            Self::UpstreamBody(e) => write!(f, "upstream_body: {e}"),
+            Self::UpstreamMalformedDns(e) => write!(f, "upstream_malformed_dns: {e}"),
+            Self::UpstreamResponseTooLarge => f.write_str("upstream_response_too_large"),
+            Self::DotResolution(e) => write!(f, "dot_resolution: {e}"),
+            Self::Internal(e) => write!(f, "internal: {e}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1920,62 +1228,11 @@ mod bind_retry_tests {
     }
 }
 
-#[derive(Clone)]
-struct DohUpstreamClient {
-    endpoint: DoHEndpoint,
-    client: reqwest::Client,
-}
-
-impl DohUpstreamClient {
-    fn direct(endpoint: DoHEndpoint) -> Result<Self, String> {
-        let bootstrap = endpoint.bootstrap_socket_addrs();
-        let client = reqwest::Client::builder()
-            .resolve_to_addrs(endpoint.hostname(), &bootstrap)
-            .timeout(std::time::Duration::from_secs(5))
-            .user_agent("Vane-DNS-Forwarder/1.0")
-            .build()
-            .map_err(|error| format!("DoH bootstrap client build failed: {error}"))?;
-        Ok(Self { endpoint, client })
-    }
-}
-
-#[derive(Debug)]
-enum DnsForwardError {
-    InvalidQuery(String),
-    UnsupportedQuery,
-    BootstrapUnavailable(String),
-    UpstreamConnect(String),
-    UpstreamHttpStatus(u16),
-    UpstreamContentType,
-    UpstreamBody(String),
-    UpstreamMalformedDns(String),
-    UpstreamResponseTooLarge,
-    DotResolution(String),
-    Internal(String),
-}
-
-impl std::fmt::Display for DnsForwardError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidQuery(e) => write!(f, "invalid_query: {e}"),
-            Self::UnsupportedQuery => f.write_str("unsupported_query"),
-            Self::BootstrapUnavailable(e) => write!(f, "bootstrap_unavailable: {e}"),
-            Self::UpstreamConnect(e) => write!(f, "upstream_connect: {e}"),
-            Self::UpstreamHttpStatus(s) => write!(f, "upstream_http_status: {s}"),
-            Self::UpstreamContentType => f.write_str("upstream_content_type"),
-            Self::UpstreamBody(e) => write!(f, "upstream_body: {e}"),
-            Self::UpstreamMalformedDns(e) => write!(f, "upstream_malformed_dns: {e}"),
-            Self::UpstreamResponseTooLarge => f.write_str("upstream_response_too_large"),
-            Self::DotResolution(e) => write!(f, "dot_resolution: {e}"),
-            Self::Internal(e) => write!(f, "internal: {e}"),
-        }
-    }
-}
-
 #[cfg(test)]
-mod bootstrap_and_error_response_tests {
+mod server_tests {
     use super::*;
     use hickory_resolver::proto::op::{MessageType, OpCode, Query};
+    use hickory_resolver::proto::rr::Name;
 
     fn query() -> Message {
         let mut query = Message::new(0x1234, MessageType::Query, OpCode::Query);
@@ -1985,56 +1242,6 @@ mod bootstrap_and_error_response_tests {
             RecordType::A,
         ));
         query
-    }
-
-    #[test]
-    fn cloudflare_direct_client_uses_bootstrap_addresses() {
-        assert_eq!(
-            DoHEndpoint::Cloudflare.bootstrap_socket_addrs(),
-            vec![
-                "1.1.1.1:443".parse().unwrap(),
-                "1.0.0.1:443".parse().unwrap()
-            ]
-        );
-        assert!(DohUpstreamClient::direct(DoHEndpoint::Cloudflare).is_ok());
-    }
-
-    #[test]
-    fn google_direct_client_uses_bootstrap_addresses() {
-        assert_eq!(
-            DoHEndpoint::Google.bootstrap_socket_addrs(),
-            vec![
-                "8.8.8.8:443".parse().unwrap(),
-                "8.8.4.4:443".parse().unwrap()
-            ]
-        );
-        assert!(DohUpstreamClient::direct(DoHEndpoint::Google).is_ok());
-    }
-
-    #[test]
-    fn bootstrap_client_preserves_endpoint_hostname() {
-        assert_eq!(DoHEndpoint::Cloudflare.hostname(), "cloudflare-dns.com");
-        assert!(DoHEndpoint::Cloudflare
-            .url()
-            .starts_with("https://cloudflare-dns.com/"));
-    }
-
-    #[test]
-    fn direct_doh_does_not_require_system_dns_resolution() {
-        for endpoint in [DoHEndpoint::Cloudflare, DoHEndpoint::Google] {
-            assert_eq!(endpoint.bootstrap_socket_addrs().len(), 2);
-            assert!(endpoint
-                .bootstrap_socket_addrs()
-                .iter()
-                .all(|address| address.ip().is_ipv4()));
-        }
-    }
-
-    #[test]
-    fn socks5h_path_does_not_force_local_bootstrap_resolution() {
-        let proxy_url = "socks5h://127.0.0.1:1080";
-        assert!(reqwest::Proxy::all(proxy_url).is_ok());
-        assert!(proxy_url.starts_with("socks5h://"));
     }
 
     #[test]
@@ -2057,60 +1264,6 @@ mod bootstrap_and_error_response_tests {
             response.queries[0].name().to_ascii().trim_end_matches('.'),
             query.queries[0].name().to_ascii().trim_end_matches('.')
         );
-    }
-
-    #[test]
-    fn normalize_socks5_proxy_supports_ipv4_ipv6_and_domains() {
-        assert_eq!(
-            normalize_socks5_proxy("127.0.0.1:1080").unwrap(),
-            "127.0.0.1:1080"
-        );
-        assert_eq!(
-            normalize_socks5_proxy("socks5://127.0.0.1:1080").unwrap(),
-            "127.0.0.1:1080"
-        );
-        assert_eq!(
-            normalize_socks5_proxy("socks5h://[::1]:1080").unwrap(),
-            "[::1]:1080"
-        );
-        assert_eq!(normalize_socks5_proxy("[::1]:9050").unwrap(), "[::1]:9050");
-        assert_eq!(
-            normalize_socks5_proxy("localhost:1080").unwrap(),
-            "localhost:1080"
-        );
-        assert_eq!(normalize_socks5_proxy("").unwrap(), "");
-
-        assert!(normalize_socks5_proxy("user:pass@127.0.0.1:1080").is_err());
-        assert!(normalize_socks5_proxy("127.0.0.1:0").is_err());
-        assert!(normalize_socks5_proxy("not a valid proxy").is_err());
-    }
-
-    #[test]
-    fn adblock_hosts_parser_strips_inline_comments_accepts_ipv6_and_guards_tlds() {
-        let hosts = "
-            # header comment
-            0.0.0.0 ads.example.com # inline comment
-            127.0.0.1 tracker.example.org
-            :: telemetry.example.net # ipv6 sinkhole
-            0.0.0.0 com # bare TLD must be ignored
-            0.0.0.0 localhost
-            0.0.0.0 bad_host.example.com
-            0.0.0.0 192.168.1.1
-        ";
-        let set = parse_hosts_file(hosts);
-        assert!(set.contains("ads.example.com"));
-        assert!(set.contains("tracker.example.org"));
-        assert!(set.contains("telemetry.example.net"));
-        assert!(!set.contains("com"));
-        assert!(!set.contains("localhost"));
-        assert!(!set.contains("bad_host.example.com"));
-        assert!(!set.contains("192.168.1.1"));
-
-        // Even if a bare TLD were injected directly into the set, parent walk must never match it.
-        let mut with_tld = set.clone();
-        with_tld.insert("com".into());
-        assert!(is_domain_blocked_in_set(&with_tld, "sub.ads.example.com"));
-        assert!(!is_domain_blocked_in_set(&with_tld, "safe.example.com"));
     }
 
     #[test]
@@ -2191,22 +1344,9 @@ mod bootstrap_and_error_response_tests {
         assert_eq!(parsed.metadata.id, query_msg.metadata.id);
     }
 
-    #[test]
-    fn dns_cache_only_stores_noerror_and_nxdomain() {
-        let mut msg = Message::response(1, OpCode::Query);
-        msg.metadata.response_code = ResponseCode::NoError;
-        assert!(should_cache_dns_response(&msg));
-        msg.metadata.response_code = ResponseCode::NXDomain;
-        assert!(should_cache_dns_response(&msg));
-        msg.metadata.response_code = ResponseCode::ServFail;
-        assert!(!should_cache_dns_response(&msg));
-        msg.metadata.response_code = ResponseCode::Refused;
-        assert!(!should_cache_dns_response(&msg));
-    }
-
     #[tokio::test]
     async fn ipv6_loopback_forwarder_binding_is_not_linux_only() {
-        let src = include_str!("forwarder.rs");
+        let src = include_str!("server.rs");
         let fn_start = src
             .find("pub async fn spawn_doh_forwarder(")
             .expect("spawn_doh_forwarder exists");
@@ -2251,51 +1391,5 @@ mod bootstrap_and_error_response_tests {
                 panic!("unexpected IPv6 loopback bind error: {err}");
             }
         }
-    }
-
-    #[test]
-    fn adblock_redirect_url_allowlist_blocks_http_and_foreign_hosts() {
-        assert!(is_allowed_adblock_redirect_url(
-            &reqwest::Url::parse(
-                "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
-            )
-            .unwrap()
-        ));
-        assert!(is_allowed_adblock_redirect_url(
-            &reqwest::Url::parse("https://objects.githubusercontent.com/some/path").unwrap()
-        ));
-        assert!(!is_allowed_adblock_redirect_url(
-            &reqwest::Url::parse("http://raw.githubusercontent.com/StevenBlack/hosts/master/hosts")
-                .unwrap()
-        ));
-        assert!(!is_allowed_adblock_redirect_url(
-            &reqwest::Url::parse("https://evil.example/hosts").unwrap()
-        ));
-    }
-
-    #[test]
-    fn dot_response_preserves_edns_opt_record_when_requested() {
-        let mut query = Message::query();
-        query.metadata.id = 0x1234;
-        let mut req_edns = Edns::new();
-        req_edns.set_max_payload(4096);
-        req_edns.set_version(0);
-        query.edns = Some(req_edns);
-
-        let mut response = Message::response(query.metadata.id, query.metadata.op_code);
-        attach_dot_edns_if_requested(&query, &mut response);
-        let wire = response.to_bytes().expect("serialize DoT response");
-        let parsed = Message::from_bytes(&wire).expect("parse DoT response");
-        let resp_edns = parsed.edns.expect("OPT/EDNS record should be preserved");
-        assert_eq!(resp_edns.version(), 0);
-        assert_eq!(resp_edns.max_payload(), 1232);
-
-        let plain_query = Message::query();
-        let mut plain_response =
-            Message::response(plain_query.metadata.id, plain_query.metadata.op_code);
-        attach_dot_edns_if_requested(&plain_query, &mut plain_response);
-        let plain_wire = plain_response.to_bytes().expect("serialize plain response");
-        let plain_parsed = Message::from_bytes(&plain_wire).expect("parse plain response");
-        assert!(plain_parsed.edns.is_none());
     }
 }

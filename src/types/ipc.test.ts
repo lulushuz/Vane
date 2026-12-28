@@ -53,7 +53,7 @@ describe('normalizeIpcError', () => {
 describe('M4.1 — Rust <-> TypeScript IPC contract parity', () => {
   it('matches Rust enum variants 1:1 for BypassApplyStage, DnsApplyStage, and DnsForwarderState', () => {
     expect([...BYPASS_APPLY_STAGES]).toEqual(
-      extractSnakeCaseEnumVariants('src-tauri/src/commands.rs', 'BypassApplyStage'),
+      extractSnakeCaseEnumVariants('src-tauri/src/commands/bypass.rs', 'BypassApplyStage'),
     );
     expect([...DNS_APPLY_STAGES]).toEqual(
       extractSnakeCaseEnumVariants('src-tauri/src/dns/transaction.rs', 'DnsApplyStage'),
@@ -136,9 +136,14 @@ describe('M6.2 — Structured log events & i18n formatting parity', () => {
     }
   });
 
-  it('removes makeUnderstandable regex parser and raw Turkish log_batch emits in commands.rs', () => {
+  it('removes makeUnderstandable regex parser and raw Turkish log_batch emits in commands/*.rs', () => {
     const listenersTs = fs.readFileSync(path.join(REPO_ROOT, 'src/hooks/useEventListeners.ts'), 'utf8');
-    const commandsRs = fs.readFileSync(path.join(REPO_ROOT, 'src-tauri/src/commands.rs'), 'utf8');
+    const commandsDir = path.join(REPO_ROOT, 'src-tauri/src/commands');
+    const commandsRs = fs
+      .readdirSync(commandsDir)
+      .filter((name) => name.endsWith('.rs'))
+      .map((name) => fs.readFileSync(path.join(commandsDir, name), 'utf8'))
+      .join('\n');
 
     expect(listenersTs).not.toContain('makeUnderstandable');
     expect(listenersTs).toContain('IPC_EVENTS.LOG_STRUCTURED');

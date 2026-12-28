@@ -247,16 +247,8 @@ pub(crate) async fn autostart_engine_with_last_preset_inner(app: &AppHandle, sta
                     .dns_transaction_manager
                     .apply_candidate(rollback, app, state)
                     .await;
-                let _ = crate::settings::patch_runtime_fields(
-                    app,
-                    &[
-                        ("dnsForwarderEnabled", serde_json::Value::Bool(false)),
-                        ("killSwitch", serde_json::Value::Bool(false)),
-                    ],
-                );
+                crate::engine::manager::set_kill_switch_enabled(false);
                 let _ = app.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
-                let _ = app.emit("sync_dns_forwarder_enabled", false);
-                let _ = app.emit("sync_kill_switch", false);
                 tracing::warn!("Auto-start rollback completed through DnsTransactionManager.");
             }
         }

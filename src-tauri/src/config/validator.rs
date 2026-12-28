@@ -341,7 +341,6 @@ pub(crate) fn validate_preset(
     let mut has_repeats = false;
     let mut has_desync_spec = false;
     let mut has_split_method = false;
-    let mut is_udp_quic_only = false;
     let mut has_custom_ports = false;
 
     for arg in &preset.args {
@@ -464,11 +463,7 @@ pub(crate) fn validate_preset(
         }
 
         if let Some(ports) = arg.strip_prefix("--wf-udp=") {
-            if ports == "443" || ports == "50000-65535" {
-                if !preset.args.iter().any(|a| a.starts_with("--wf-tcp=")) {
-                    is_udp_quic_only = true;
-                }
-            } else {
+            if ports != "443" && ports != "50000-65535" {
                 has_custom_ports = true;
             }
         }
@@ -493,11 +488,7 @@ pub(crate) fn validate_preset(
     })?;
 
     // 4. Platform capability analysis
-    let linux_support = if is_udp_quic_only {
-        PlatformSupport::Unsupported {
-            reason: "Linux effective UDP packet filtering is not yet supported in current kernel netfilter rules".into(),
-        }
-    } else if has_custom_ports {
+    let linux_support = if has_custom_ports {
         PlatformSupport::Experimental
     } else {
         PlatformSupport::Supported
