@@ -42,16 +42,31 @@ We will acknowledge your report within **48 hours**, validate the vulnerability,
 
 ## Presets & Binary Verification
 
-Vane uses cryptographic signatures to verify presets and binary integrity. The official public key is:
+Vane uses separate Minisign Ed25519 public keys for application updates and remote preset manifests.
 
-### Minisign Public Key
+### Application Updater (Tauri) Public Key
+Key ID: `7C5B2A952B3E3C8E` (embedded in `src-tauri/tauri.conf.json` → `plugins.updater.pubkey`):
+
 ```text
-untrusted comment: minisign public key: 2A7CBD213C2CD2E8
-RWTo0iw8Ib18KoSGwlXjG4Hlz+oMjaFhN6077H5nNlTH6KuJogHeUra1
+untrusted comment: minisign public key: 7C5B2A952B3E3C8E
+RWSOPD4rlSpbfGeqBE+JNz4WPbI5E1Au0fFmiZwhd1SQRkrQT4RvPtwV
 ```
 
-You can verify download artifacts and remote preset payloads using this key with the `minisign` tool:
+### Remote Presets Manifest Public Key
+Embedded in `src-tauri/src/presets/remote.rs` → `MANIFEST_PUBLIC_KEY`:
+
+```text
+RWQo/mHXZdRyPdQNeH2YrFR8+knwokccmntw3cd24APtrqtxnbHGGaY7
+```
+
+Verify a downloaded remote preset payload with `minisign`:
 
 ```bash
-minisign -Vm <file> -P RWTo0iw8Ib18KoSGwlXjG4Hlz+oMjaFhN6077H5nNlTH6KuJogHeUra1
+minisign -Vm presets.json -x presets.json.minisig -P RWQo/mHXZdRyPdQNeH2YrFR8+knwokccmntw3cd24APtrqtxnbHGGaY7
+```
+
+Verify a release update artifact with `minisign`:
+
+```bash
+minisign -Vm <file> -P RWSOPD4rlSpbfGeqBE+JNz4WPbI5E1Au0fFmiZwhd1SQRkrQT4RvPtwV
 ```

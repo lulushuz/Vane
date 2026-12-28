@@ -38,17 +38,15 @@
   - [2.2. AdBlock DNS Filtreleme](#22-adblock-dns-filtreleme)
   - [2.3. Çift Yığın (Dual-Stack) DNS Kill Switch](#23-çift-yığın-dual-stack-dns-kill-switch)
   - [2.4. Otomatik Kurtarma Watchdog Gözlemcisi](#24-otomatik-kurtarma-watchdog-gözlemcisi)
-  - [2.5. Preset Optimize Edici (Optimizer)](#25-preset-optimize-edici-optimizer)
-  - [2.6. SOCKS5 Upstream Proxy](#26-socks5-upstream-proxy)
-  - [2.7. Uzaktan Preset Senkronizasyonu](#27-uzaktan-preset-senkronizasyonu)
-  - [2.8. Etiketli Günlük Konsolu](#28-etiketli-günlük-konsolu)
-  - [2.9. Platforma Duyarlı Otomatik Başlatma](#29-platforma-duyarlı-otomatik-başlatma)
-  - [2.10. Ağ Değişikliği Algılama](#210-ağ-değişikliği-algılama)
+  - [2.5. SOCKS5 Upstream Proxy](#25-socks5-upstream-proxy)
+  - [2.6. Uzaktan Preset Senkronizasyonu](#26-uzaktan-preset-senkronizasyonu)
+  - [2.7. Etiketli Günlük Konsolu](#27-etiketli-günlük-konsolu)
+  - [2.8. Platforma Duyarlı Otomatik Başlatma](#28-platforma-duyarlı-otomatik-başlatma)
+  - [2.9. Ağ Değişikliği Algılama](#29-ağ-değişikliği-algılama)
 - [3. Güvenlik ve Sistem Mimarisi](#3-güvenlik-ve-sistem-mimarisi)
   - [3.1. Tedarik Zinciri ve TOCTOU İkili Doğrulaması](#31-tedarik-zinciri-ve-toctou-i̇kili-doğrulaması)
   - [3.2. Yetki İzolasyonu ve Korumalı Alan Bütünlüğü](#32-yetki-i̇zolasyonu-ve-korumalı-alan-bütünlüğü)
   - [3.3. IPC ve WebView Sertleştirme](#33-ipc-ve-webview-sertleştirme)
-  - [3.4. Gizlilik Öncelikli Tanılama Paketi](#34-gizlilik-öncelikli-tanılama-paketi)
 - [4. Yerleşik Presetler ve Hızlı Engel Aşma Rehberi](#4-yerleşik-presetler-ve-hızlı-engel-aşma-rehberi)
 - [5. Linux ve Windows Güvenlik Duvarı Mimarisi](#5-linux-ve-windows-güvenlik-duvarı-mimarisi)
   - [5.1. Windows: WinDivert Hattı](#51-windows-windivert-hattı)
@@ -70,7 +68,7 @@
 
 ## 1. Vane Nedir?
 
-Vane, açık kaynaklı [zapret](https://github.com/bol-van/zapret) paket denetimi atlatma motorunu yöneten modern ve grafiksel bir masaüstü uygulamasıdır. Düşük seviyeli `winws` (Windows) ve `nfqws` (Linux) arka plan süreçlerini; Tauri v2, Rust, React 19 ve Zustand üzerine kurulu hafif bir kontrol paneline dönüştürür.
+Vane, açık kaynaklı [zapret](https://github.com/bol-van/zapret) paket denetimi atlatma motorunu yöneten modern ve grafiksel bir masaüstü uygulamasıdır. Düşük seviyeli `winws` (Windows) ve `nfqws` (Linux) arka plan süreçlerini; Tauri v2, Rust, React 18 ve Zustand üzerine kurulu hafif bir kontrol paneline dönüştürür.
 
 **Vane bir VPN değildir.** Trafiğinizi uzak bir sunucuya veya ticari proxy havuzuna yönlendirmez. Bunun yerine doğrudan yerel bilgisayarınızda çalışarak, giden bağlantıların el sıkışma paketlerini çekirdek seviyesinde mikro manipülasyonlara tabi tutar. Bu işlem, servis sağlayıcıların (İSS) Derin Paket İnceleme (DPI) donanımlarını yanıltır; bant genişliğinizde veya gecikme (ping) sürenizde kayıp yaşamadan engelli servislere erişmenizi sağlar.
 
@@ -78,14 +76,14 @@ Vane, açık kaynaklı [zapret](https://github.com/bol-van/zapret) paket denetim
 
 | Görev | Manuel Zapret Kurulumu | Vane ile |
 |-------|------------------------|----------|
-| **İkili Bütünlüğü** | Kontrolsüz yerel dosyalar | Minisign imzası + SHA-256 + çalıştırma öncesi TOCTOU doğrulaması |
+| **İkili Bütünlüğü** | Kontrolsüz yerel dosyalar | SHA-256 bildirimi + çalıştırma öncesi TOCTOU doğrulaması |
 | **Motor Başlatma** | 20+ karmaşık CLI bayrağı | Tek tıkla görsel başlatma ve durum takibi |
 | **DNS Şifreleme** | Karmaşık yerel stub ayarları | Dahili DoH / DoT şifreli DNS ve işlemsel geri alma (rollback) |
-| **DNS Sızıntı Koruması**| Harici araçlar veya kontrolsüz sızıntı | Çift Yığın (IPv4 + IPv6) Kill Switch |
+| **DNS Sızıntı Koruması** | Harici araçlar veya kontrolsüz sızıntı | Çift Yığın (IPv4 + IPv6) Kill Switch |
 | **Güvenlik Duvarı** | Manuel sürücü/iptables komutları | Otomatik nftables / iptables / WinDivert kural yönetimi |
 | **Çökme & Filtre Temizliği** | Kalan kurallar ve kopan internet | Windows Job Object + Linux Yetim Filtre Kurtarma (`linux-engine-filter.json`) |
 | **Preset Yönetimi** | Metin dosyalarını elle düzenleme | Görsel düzenleyici, `.vane` paketi içe/dışa aktarma, imzalı uzak senkronizasyon |
-| **Ağ Tanılaması** | Manuel curl, ping ve traceroute | Tek tıkla bağlantı sağlığı testi ve sansürlenmiş hata raporu dışa aktarma |
+| **Bağlantı Kontrolü** | Manuel curl veya ping testleri | Yapılandırılan hedefleri kontrol eden yerleşik sağlık rozeti |
 
 ---
 
@@ -93,14 +91,14 @@ Vane, açık kaynaklı [zapret](https://github.com/bol-van/zapret) paket denetim
 
 ### 2.1. DNS Guard: Yerel Şifreli DNS Çözücü
 
-DNS Guard, `127.0.0.127:5353` adresinde çalışan gömülü bir yerel DNS çözücüdür. İşletim sistemi ve tarayıcılar tarafından gönderilen standart açık metinli UDP/53 DNS sorgularını yakalayarak şifrelenmiş kanallara aktarır.
+DNS Guard, `127.0.0.1:53` adresinde (Linux'ta yetkisiz kullanıcıda loopback NAT ile `15353` veya uygun yüksek porta düşerek) çalışan gömülü bir yerel DNS çözücüdür. Standart açık metinli UDP/TCP 53 portu DNS sorgularını yakalayarak şifrelenmiş kanallara aktarır.
 
-| Sağlayıcı | Protokol | Uç Nokta | Durum |
-|-----------|----------|----------|-------|
-| **Cloudflare** | DoH / DoT | `https://cloudflare-dns.com/dns-query` | ✅ Destekleniyor |
-| **Google** | DoH / DoT | `https://dns.google/dns-query` | ✅ Destekleniyor |
-| **AdGuard** | DoH | `https://dns.adguard.com/dns-query` | ⏳ Planlandı |
-| **Özel (Custom)** | DoH / DoT | Kullanıcı tanımlı URL veya IP | ⏳ Planlandı |
+| Sağlayıcı | Mod | Uç Nokta / Sunucu | Durum |
+|-----------|-----|-------------------|-------|
+| **Cloudflare** | Yerel Yönlendirici (DoH / DoT) & Sistem DNS | `https://cloudflare-dns.com/dns-query` | ✅ Destekleniyor |
+| **Google** | Yerel Yönlendirici (DoH / DoT) & Sistem DNS | `https://dns.google/dns-query` | ✅ Destekleniyor |
+| **AdGuard** | Doğrudan Sistem DNS | `94.140.14.14` / `94.140.15.15` | ✅ Destekleniyor (doğrudan DNS) |
+| **Özel (Custom)** | Doğrudan Sistem DNS | Kullanıcı tanımlı IPv4 adres(ler)i | ✅ Destekleniyor (doğrudan DNS) |
 
 **Protokol ve Yetenek Özeti:**
 
@@ -109,10 +107,10 @@ DNS Guard, `127.0.0.127:5353` adresinde çalışan gömülü bir yerel DNS çöz
 | DNS-over-HTTPS (DoH) | ✅ Destekleniyor |
 | DNS-over-TLS (DoT) | ✅ Destekleniyor |
 | DNS-over-QUIC | ❌ Desteklenmiyor (DoH veya DoT kullanın) |
-| Bellek içi DNS önbelleği | ✅ Destekleniyor (TTL uyumlu) |
+| Bellek içi DNS önbelleği | ✅ Destekleniyor (TTL uyumlu, 5.000 kayıtlık LRU sınırı) |
 | Yerel alan adı yedek desteği (`.local`, `.lan`) | ✅ Destekleniyor |
 | Eş zamanlılık sınırı | 100 paralel asenkron işlem |
-| DoH için SOCKS5 proxy desteği | ✅ Destekleniyor |
+| DoH için SOCKS5 proxy desteği | ✅ Destekleniyor (`socks5h://`, kimlik doğrulamasız) |
 | Hata anında işlemsel geri alma | ✅ Destekleniyor (`DnsTransactionManager`) |
 
 > [!NOTE]
@@ -120,52 +118,50 @@ DNS Guard, `127.0.0.127:5353` adresinde çalışan gömülü bir yerel DNS çöz
 
 ### 2.2. AdBlock DNS Filtreleme
 
-DNS Guard, 100.000'den fazla reklam, telemetri ve zararlı yazılım alan adını içeren [StevenBlack hosts listesini](https://github.com/StevenBlack/hosts) entegre eder. Engellenen bir alan adı sorgulandığında, ağa istek çıkarılmadan doğrudan `0.0.0.0` (NXDOMAIN eşdeğeri) yanıtı verilir.
+DNS Guard, isteğe bağlı olarak 100.000'den fazla reklam, telemetri ve zararlı yazılım alan adını içeren [StevenBlack hosts listesini](https://github.com/StevenBlack/hosts) indirip önbelleğe alır. Etkinleştirildiğinde, engellenen bir alan adı sorgulandığında ağa istek çıkarılmadan doğrudan `0.0.0.0` yanıtı verilir.
 
 ### 2.3. Çift Yığın (Dual-Stack) DNS Kill Switch
 
-Klasik DNS şifreleme yöntemlerinde, sistemdeki bazı uygulamalar doğrudan harici bir DNS sunucusunun açık UDP 53 portuna sorgu göndererek sızıntıya neden olabilir. Vane Çift Yığın Kill Switch ile bu sızıntıları engeller:
+Klasik DNS şifreleme yöntemlerinde, sistemdeki bazı uygulamalar doğrudan harici bir DNS sunucusunun açık 53 portuna sorgu göndererek sızıntıya neden olabilir. Vane Çift Yığın Kill Switch ile bu sızıntıları engeller:
 - **Windows:** `netsh advfirewall` üzerinden tüm IPv4 (`0.0.0.0-127.0.0.0,127.0.0.2-255.255.255.255`) ve IPv6 (`::-::0,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`) açık DNS trafiğini engeller; yerel döngü trafiğine (`127.0.0.1` ve `::1`) dokunmaz.
-- **Linux:** Yetkili çalıştırıcı üzerinden `OUTPUT` zincirine eklenen `iptables` ve `ip6tables` kurallarıyla yerel döngü haricindeki tüm düz metin 53 portu isteklerini sessizce düşürür.
+- **Linux:** Root sahipli tipli `vane-net-helper` üzerinden `nftables` (birincil) veya `iptables`/`ip6tables` (yedek) kurallarıyla yerel döngü dışındaki düz metin 53 portu trafiğini engeller; DoH (`tcp dport 443`) ve DoT (`tcp dport 853`) trafiğini muaf tutar.
 
 ### 2.4. Otomatik Kurtarma Watchdog Gözlemcisi
 
-Watchdog arka plan süreci, yapılandırılan hedef alan adlarına (varsayılan: `discord.com`) yönelik bağlantı sağlığını sürekli test eder. Motor çöktüğünde veya mevcut parametreler bağlantı sağlayamaz hale geldiğinde motoru yeniden başlatır veya optimize ediciyi tetikler.
+Watchdog arka plan görevi, yapılandırılan hedef alan adını (varsayılan: `example.com`) etkin DoH veya DoT üst kaynağı üzerinden periyodik olarak sınar. Üç ardışık çözümleme hatasında `DnsTransactionManager` aracılığıyla sistem DNS ayarlarını geri yükler, Kill Switch ile yönlendiriciyi kapatır, güncel bayrakları diske yazar ve arayüzü bilgilendirir.
 
-### 2.5. Preset Optimize Edici (Optimizer)
+### 2.5. SOCKS5 Upstream Proxy
 
-Optimize edici, kütüphanenizdeki tüm presetleri gerçek dünya HTTP hedeflerine karşı otomatik olarak test eder. En hızlı ve kesintisiz yanıt veren preseti belirleyerek tek tıkla o yapılandırmaya geçmenizi sağlar.
+DoH uç noktalarının IP düzeyinde engellendiği ağlarda, DNS Guard'ın DoH sorguları kimlik doğrulamasız bir `socks5h://` upstream proxy üzerinden yönlendirilebilir; alan adı çözümlemesi proxy tarafında yapılır. Mevcut çözücüde DoT trafiği SOCKS5 üzerinden geçmediği için sızıntıyı önlemek amacıyla proxy etkinken DoT seçimi reddedilir.
 
-### 2.6. SOCKS5 Upstream Proxy
+### 2.6. Uzaktan Preset Senkronizasyonu
 
-DNS-over-HTTPS uç noktalarının dahi engellendiği sıkı sansürlü ağlarda, DNS Guard'ın şifreli sorguları kimlik doğrulamalı bir SOCKS5 proxy üzerinden tünellenebilir.
-
-### 2.7. Uzaktan Preset Senkronizasyonu
-
-Güvenilir preset tanımlarını uzak depolardan (GitHub Gist veya CDN) otomatik olarak çekebilirsiniz:
-- Açılışta yerel önbellekten sıfır ağ gecikmesi ile yüklenir.
-- Güncellemeler arka planda Minisign kriptografik imzalarıyla doğrulanır.
+Doğrulanmış preset tanımlarını yapılandırılmış uzak bildirimden otomatik olarak çekebilirsiniz:
+- Açılışta yerel önbellekten ağ gecikmesi beklemeden yüklenir.
+- Arka plan güncellemeleri Minisign kriptografik imzalarıyla doğrulanır.
 - Uzak presetler yerleşik varsayılan presetlerin üzerine yazamaz (çakışma koruması).
 
-### 2.8. Etiketli Günlük Konsolu
+### 2.7. Etiketli Günlük Konsolu
 
-Vane, süreç çıktısını gerçek zamanlı olarak kategorize eder:
-- `[MOTOR]`: Zapret paket motoru olayları.
-- `[DNS]`: DNS Guard sorgu ve önbellek işlemleri.
-- `[ADBLOCK]`: Reklam ve izleyici engelleme bildirimleri.
-- `[GÜVENLİK]`: Yetki kontrolleri, sanitizasyon ve bütünlük doğrulamaları.
-- `[SİSTEM]`: Otomatik başlatma ve ağ arabirimi geçişleri.
-- `[HATA]`: Kurtarılamayan hatalar ve kritik uyarılar.
+Vane, motor çıktısını ve yapılandırılmış çalışma zamanı olaylarını gerçek zamanlı olarak kategorize eder:
+- `[ENGINE]`: Zapret paket motoru yaşam döngüsü ve olayları.
+- `[DNS]`: DNS Guard sorgu, watchdog, proxy ve önbellek işlemleri.
+- `[PATTERN]`: Desen modu ve alan adı listesi güncellemeleri.
+- `[SECURITY]`: Kill Switch durum değişiklikleri ve yetki/bütünlük kontrolleri.
+- `[SYSTEM]`: Ayar kurtarma ve ağ değişikliği bildirimleri.
+- `[ADBLOCK]`: Reklam ve izleyici engelleme listesi bildirimleri.
+- `[ERROR]`: Hatalar ve kritik uyarılar.
 
-### 2.9. Platforma Duyarlı Otomatik Başlatma
+### 2.8. Platforma Duyarlı Otomatik Başlatma
 
-Vane, otomatik başlatma mantığını işletim sistemine göre uyarlar:
+Vane, oturum başlangıcı entegrasyonunu işletim sistemine göre uyarlar:
 - **Windows:** En yüksek ayrıcalık seviyesinde (`/rl highest`) Görev Zamanlayıcı görevi kaydeder; böylece her açılışta WinDivert sürücüsü için UAC onayı sormaz.
-- **Linux:** `systemd --user` servisi (`vane.service`) olarak root gerektirmeksizin kullanıcı oturumuna entegre olur.
+- **Linux:** XDG masaüstü otomatik başlatma girdisi (`~/.config/autostart/vane.desktop`) oluşturarak Vane'i sistem tepsisi modunda başlatır.
 
-### 2.10. Ağ Değişikliği Algılama
+### 2.9. Ağ Değişikliği Algılama
 
-Vane, ağ arabirimi değişikliklerini anlık olarak dinler (Windows'ta `WM_DEVICECHANGE`, Linux'ta netlink yönlendirme soketi). Wi-Fi'dan kablolu ağa geçildiğinde veya yeni bir adaptör takıldığında filtreler kesintisiz biçimde yeni arayüze uygulanır.
+- **Windows:** Ağ adaptörü değişikliklerini `WM_DEVICECHANGE` olayları üzerinden yoklama (polling) yükü olmadan dinler ve arayüzü bilgilendirir.
+- **Linux:** Otomatik netlink ağ değişikliği izleyici henüz uygulanmamıştır; DNS durumu açılışta ve kullanıcı işlemlerinde yenilenir.
 
 ---
 
@@ -175,16 +171,16 @@ Vane, ağ arabirimi değişikliklerini anlık olarak dinler (Windows'ta `WM_DEVI
 +--------------------------------------------------------------------------+
 |                             Vane Mimarisi                                |
 +--------------------------------------------------------------------------+
-|  [ Web UI: React 19 + Zustand ]                                          |
+|  [ Web UI: React 18 + Zustand ]                                          |
 |         |                                                                |
 |  [ Tauri IPC Köprüsü ] -- (Sıkı CSP, Yol & SSRF Beyaz Listesi)           |
 |         |                                                                |
-|  [ Rust Çekirdeği: EngineManager, DnsTransactionManager, Diagnostics ]   |
+|  [ Rust Çekirdeği: EngineManager, DnsTransactionManager, SettingsStore ] |
 |         |                                                                |
 |   +-----+--------------------------------+                               |
 |   | (Windows)                            | (Linux)                       |
 |   v                                      v                               |
-| [ WinDivert64.sys Sürücüsü ]       [ nftables / iptables Motoru ]        |
+| [ WinDivert64.sys Sürücüsü ]       [ Helper üzerinden nftables/iptables ]|
 | [ winws.exe Süreci ]               [ nfqws Süreci (İzole setcap) ]       |
 | [ Windows Job Object (Otomatik Son)] [ Yetim Filtre Kurtarma Takibi ]    |
 +--------------------------------------------------------------------------+
@@ -192,49 +188,44 @@ Vane, ağ arabirimi değişikliklerini anlık olarak dinler (Windows'ta `WM_DEVI
 
 ### 3.1. Tedarik Zinciri ve TOCTOU İkili Doğrulaması
 
-Vane, derleme anında ikili dosyaların SHA-256 özetlerini bildirime (`ContentArtifactManifest`) gömer. `winws.exe`, `WinDivert64.sys` veya `nfqws` süreçleri başlatılmadan hemen önce `Sha256ArtifactIntegrityVerifier` dosyayı diskten okur, boyutunu ve özetini doğrular.
-
-Bu kontrol doğrudan süreç çalıştırılmadan milisaniyeler önce yapıldığından, Denetim Zamanı - Kullanım Zamanı (TOCTOU) yarış durumları ve dosya değiştirme saldırıları engellenir.
+Vane, ikili dosyaların ve yerleşik içeriklerin SHA-256 özetleri ile boyutlarını bildirim dosyalarında (`src-tauri/security/native-artifacts.json` ve `content-artifacts.json`) tutar. `winws`, `WinDivert64.sys` veya `nfqws` başlatılmadan önce `Sha256ArtifactIntegrityVerifier` Unix'te izin/sahiplik kontrollerini, boyut ve SHA-256 özetini doğrular; Windows'ta doğrulama sırasında dosya tanıtıcısı kısıtlı paylaşımla kilitlenir. Uzaktan güncellemeler ve uzak presetler Minisign Ed25519 imzası gerektirir (bkz. [SECURITY.md](../../SECURITY.md)).
 
 ### 3.2. Yetki İzolasyonu ve Korumalı Alan Bütünlüğü
 
-- **Linux Yetki Sınırlandırması:** `pkexec setcap cap_net_admin,cap_net_raw+ep` yetkisi yalnızca izole edilmiş `nfqws` ikili dosyasına atanır. Asla ana Tauri ikilisine (`current_exe`) yetki verilmez. WebKitGTK ikililerine capability atanması `AT_SECURE=1` bayrağını etkinleştirerek bubblewrap (`bwrap`) render koruma alanının çökmesine yol açar. Vane, ana uygulamayı tamamen yetkisiz tutarak korur.
-- **Parametrik Komut Çalıştırma:** Kabuk enterpolasyonu (`sh -c`) tamamen kaldırılmıştır; tüm işlemler parametre dizileriyle doğrudan `pkexec` üzerinden yürütülür.
-- **Windows FFI İzolasyonu:** `unsafe` Rust kodları yalnızca 3 RAII modülüyle sınırlandırılmıştır (Job Object yönetimi `job.rs`, süreç belirteci yetki sorgusu ve servis yönetimi). Linux çekirdek mantığında hiçbir `unsafe` blok bulunmaz.
+- **Linux Yetki Sınırlandırması:** `pkexec setcap cap_net_admin,cap_net_raw+ep` yetkisi yalnızca izole edilmiş ve kopyalanmış `nfqws` ikili dosyasına atanır. Ana Tauri ikilisine (`current_exe`) hiçbir zaman capability verilmez; böylece WebKitGTK ve bubblewrap (`bwrap`) koruma alanı yetkisiz ve kararlı kalır.
+- **Tipli Ayrıcalıklı Yardımcı:** Linux güvenlik duvarı, Kill Switch ve DNS NAT işlemleri; `pkexec` ile kurulan root sahipli `vane-net-helper` POSIX betiğine sıkı biçimde doğrulanan konumsal argümanlarla çağrı yapılarak yürütülür (kullanıcı girdisi kabuk enterpolasyonuna girmez).
+- **Windows FFI İzolasyonu:** `unsafe` Rust kodları dar Win32 RAII/FFI sınırlarıyla kısıtlanmıştır (Job Object yönetimi `job.rs`, süreç belirteci yetki sorgusu ve canlılık kontrolü).
 
 ### 3.3. IPC ve WebView Sertleştirme
 
-- **Minimum İzin Politikası:** `default.json` yapılandırmasında `shell:allow-execute`, `fs:allow-read`, `fs:allow-write` gibi tehlikeli izinler kapalıdır.
-- **Dizin Atlama (Path Traversal) Koruması:** `resolve_safe_export_path`, dışa aktarma işlemlerini yalnızca izin verilen kullanıcı dizinleriyle (İndirilenler, Belgeler, Masaüstü, AppData) ve `.vane` / `.json` uzantılarıyla sınırlar.
-- **SSRF Koruması:** `get_engine_health` komutu en fazla 16 hedefle (`MAX_HEALTH_TARGETS`) sınırlandırılmıştır ve `is_public_ip` ile özel ağ IP'lerine sorgu atılması önlenir.
-- **Hostlist Doğrulaması:** `--hostlist` parametreleri yalnızca uygulama dizinindeki `.txt` dosyalarını kabul eder.
-
-### 3.4. Gizlilik Öncelikli Tanılama Paketi
-
-Tanılama paketi oluşturulurken `redaction.rs` motoru şu verileri otomatik olarak maskeler:
-- Genel IPv4 ve IPv6 adresleri.
-- Kullanıcı adları, ev dizini ve mutlak sistem yolları.
-- SOCKS5 kimlik bilgileri, API anahtarları ve yetkilendirme başlıkları.
-
-Oluşturulan tanılama paketleri, sembolik bağ saldırılarını önlemek amacıyla PID ve atomik sayaç içeren geçici dosyalarla (`.tmp-<pid>-<seq>`) atomik olarak yazılır (`create_new(true)`).
+- **Minimum İzin Politikası:** `default.json` yapılandırmasında `shell:allow-execute`, `fs:allow-read`, `fs:allow-write` kapalıdır; `dialog:default` ile pencere büyütme/küçültme izinleri yalnızca `settings` penceresiyle sınırlıdır.
+- **Dizin Atlama (Path Traversal) Koruması:** `resolve_safe_export_path`, dışa aktarma işlemlerini yalnızca İndirilenler, Belgeler, Masaüstü ve Temp dizinleriyle ve `.vane` / `.json` uzantılarıyla sınırlar.
+- **SSRF Koruması:** `get_engine_health` komutu en fazla 16 hedefle (`MAX_HEALTH_TARGETS`) sınırlandırılmıştır ve `is_public_ip` ile özel/loopback/CGNAT ağ IP'lerine sorgu atılması önlenir.
+- **Hostlist Doğrulaması:** Presetler keyfi `--hostlist=` veya `--hostlist-exclude=` yolu içeremez; Pattern modu kanonikleştirilmiş alan adı listelerini yalnızca Vane uygulama veri dizininde oluşturur.
 
 ---
 
 ## 4. Yerleşik Presetler ve Hızlı Engel Aşma Rehberi
 
-Vane, farklı engel türlerine göre optimize edilmiş hazır presetlerle gelir:
+Vane, [`presets/builtin.json`](../../presets/builtin.json) içinde tanımlı 12 yerleşik presetle gelir:
 
-| Preset ID | Preset Adı | Hedef Protokoller | Temel Evasion Stratejisi | Önerilen Kullanım Alanı |
-|-----------|------------|-------------------|--------------------------|-------------------------|
-| `tr-1` | **TR Standard** | TCP 80, 443 | `fake,multidisorder` + `autottl` + `badseq` | Genel web siteleri ve haber portalları |
-| `tr-2` | **TR Aggressive** | TCP 80, 443 | `fake,multidisorder` + `md5sig` + sabit TTL | Durumsal TCP yeniden birleştiren İSS'ler |
-| `tr-3` | **TR Fragment** | TCP 80, 443 | `multisplit` + `fakedsplit` | Sıkı TLS denetimi uygulayan ağlar |
-| `tr-4` | **TR Desync-HTTPS**| TCP 443 | Özel SNI kayıt bölme | Yalnızca HTTPS trafiğini denetleyen ağlar |
-| `tr-5` | **TR QUIC** | UDP 443 | `fakeknown` + `udplen` | YouTube 4K akışları ve QUIC protokolü |
-| `discord-voip` | **Discord & VoIP**| UDP 50000-65535 | UDP sahte paket enjeksiyonu | Discord sesli sohbet ve oyun ses trafiği |
+| Preset ID | Ad | Hedef Portlar | Temel Strateji | Kategori |
+|-----------|----|---------------|----------------|----------|
+| `default` | **Default** | TCP `80,443`, UDP `443` | `fake,multidisorder`, `split-pos=1`, `badseq`, `autottl` | `standard` |
+| `aggressive-ttl` | **Aggressive TTL Strict** | TCP `80,443` | `fake`, `ttl=5`, `badseq` | `desyncFake` |
+| `standard-split` | **Standard Split** | TCP `80,443` | `multisplit`, `split-pos=2` | `standard` |
+| `youtube-quic` | **YouTube & QUIC Focus** | UDP `443` | `fake`, `autottl` | `quic` |
+| `discord-voip` | **Discord & VoIP Fix** | UDP `50000-65535` | `fake`, `any-protocol`, `cutoff=d3` | `aggressive` |
+| `deep-fragmentation` | **Deep Fragmentation** | TCP `443` | `syndata,multisplit`, `md5sig`, `split-pos=1` | `fragment` |
+| `heavy-censorship` | **Heavy Censorship Evasion** | TCP `80,443` | `fake`, `repeats=6`, `any-protocol`, `cutoff=d3` | `aggressive` |
+| `lightweight-gaming` | **Lightweight Gaming** | TCP `443` | `multisplit`, `split-pos=1` | `desync` |
+| `oob-advanced` | **Faked Split Advanced** | TCP `443` | `fakedsplit`, `split-pos=1` | `desyncFake` |
+| `https-sni-ghost` | **HTTPS SNI Ghost** | TCP `443` | `syndata,fake`, `autottl`, `md5sig` | `fragment` |
+| `tr-1` | **TR 1 (Classic Split)** | TCP `80,443`, UDP `443` | `split`, `split-pos=4`, `md5sig`, `autottl` | `standard` |
+| `tr-2` | **TR 2 (MultiSplit Focus)** | TCP `80,443`, UDP `443` | `multisplit`, `split-pos=1`, `badseq`, `autottl` | `standard` |
 
 > [!TIP]
-> **Ayrıntılı Teknik Başvuru:** Paket akış şemaları, TCP segmentasyon yöntemleri, yanıltma modları (`badsum`, `badseq`, `md5sig`) ve tam parametre listesi için [DPI ve Zapret Dahili Protokol Referansı](../DPI_AND_ZAPRET_INTERNALS.tr.md) kılavuzunu inceleyebilirsiniz.
+> **Ayrıntılı Teknik Başvuru:** Paket akış şemaları, TCP segmentasyon yöntemleri, yanıltma modları (`badsum`, `badseq`, `md5sig`) ve parametre açıklamaları için [DPI ve Zapret Dahili Protokol Referansı](../DPI_AND_ZAPRET_INTERNALS.tr.md) kılavuzunu inceleyebilirsiniz.
 
 ---
 
@@ -247,10 +238,10 @@ Vane, farklı engel türlerine göre optimize edilmiş hazır presetlerle gelir:
 | Giden Paket                                                              |
 |       |                                                                  |
 |       v                                                                  |
-| [ nftables / iptables OUTPUT ]                                           |
+| [ vane-net-helper üzerinden nftables / iptables OUTPUT ]                 |
 |   |-- (oifname "lo" return) -------------> Yerel döngüyü atla            |
 |   |-- (mark 0x40000000 return) ----------> nfqws tarafından üretileni atla|
-|   +-- (tcp dport 80,443 / udp 50000-65535) -> NFQUEUE num 200 (bypass)   |
+|   +-- (tcp/udp hedef portları) ----------> NFQUEUE 1024..=61023 (bypass) |
 |                                                     |                    |
 |                                                     v                    |
 |                                            [ nfqws süreci ]              |
@@ -260,40 +251,22 @@ Vane, farklı engel türlerine göre optimize edilmiş hazır presetlerle gelir:
 
 ### 5.1. Windows: WinDivert Hattı
 
-Windows platformunda Vane, imzalı `WinDivert64.sys` çekirdek sürücüsüyle çalışan `winws.exe` sürecini yönetir. Süreç ömrü `KILL_ON_JOB_CLOSE` bayrağıyla bir Windows Job Object nesnesine bağlanır. Vane kapandığında veya çöktüğünde işletim sistemi sürücü filtrelerini ve süreci otomatik olarak temizler.
+Windows platformunda Vane, imzalı `WinDivert64.sys` çekirdek sürücüsüyle çalışan `winws-x86_64-pc-windows-msvc.exe` sürecini yönetir. Süreç ömrü `KILL_ON_JOB_CLOSE` bayrağıyla bir Windows Job Object nesnesine bağlanır. Vane kapandığında veya çöktüğünde işletim sistemi sürücü filtrelerini ve süreci otomatik olarak temizler.
 
 ### 5.2. Linux: Birincil nftables Arka Ucu
 
-Linux çekirdeği 5.x ve üzeri sistemlerde Vane birincil olarak `nftables` kullanır:
-- **Atomik Kurallar:** Kurallar işlem garantili (transactional) uygulanır.
-- **Yerel Döngü Muafiyeti:** `oifname "lo" return` kuralı sayesinde yerel DNS sorguları (`127.0.0.127:5353`) ve loopback trafiği bozulmaz.
-- **PortRange Korunumu:** `50000-65535` gibi geniş port aralıkları tekil porta indirgenmeden tam aralık olarak korunur.
-
-```nftables
-table inet vane_mangle {
-    chain output {
-        type filter hook output priority mangle; policy accept;
-        oifname "lo" return
-        mark 0x40000000 return
-        tcp dport { 80, 443 } queue num 200 bypass
-        udp dport { 443, 50000-65535 } queue num 200 bypass
-    }
-}
-```
+`nftables` bulunan Linux dağıtımlarında Vane kuralları `vane-net-helper` üzerinden yönetir:
+- **Nesil Bazlı Tablolar:** Her motor başlatılışında benzersiz `vane_tbl_<prefix>_g<generation>` tablo adı ve `1024..=61023` aralığında dinamik bir NFQUEUE numarası kullanılır; böylece gecikmeli temizlik görevleri yeni motor nesilleriyle çakışmaz.
+- **Yerel Döngü ve Mark Muafiyeti:** `oifname "lo" return` yerel DNS/loopback trafiğini korur; `meta mark and 0x40000000 == 0x40000000 return` yeniden enjeksiyon döngülerini engeller.
+- **Port Aralığı Korunumu:** `50000-65535` gibi port aralıkları tekil porta indirgenmeden korunur.
 
 ### 5.3. Linux: iptables Yedek Yaşam Döngüsü
 
-`nftables` bulunmayan sistemlerde Vane `iptables` zincirlerini devreye sokar:
-1. **Özel Zincir Oluşturma:** `VANE_OUTPUT` ve `VANE_INPUT` zincirleri oluşturulur.
-2. **Döngü Engelleme:** `nfqws` tarafından üretilen paketlerin tekrar yakalanmasını önlemek için `mark 0x40000000/0x40000000 -j ACCEPT` kuralı eklenir.
-3. **Kuyruk Yönlendirme:** Hedef portlar `NFQUEUE --queue-num 200 --queue-bypass` hedefine aktarılır.
-4. **Temizleme:** Kapanışta `OUTPUT` bağlantısı kaldırılır, kurallar temizlenir ve zincir silinir.
+`nftables` bulunmayan sistemlerde `vane-net-helper`, nesil bazlı özel `iptables` / `ip6tables` zincirleri oluşturur, `0x40000000` mark muafiyeti ile `NFQUEUE --queue-num <qnum> --queue-bypass` kurallarını ekler ve kapanışta zincirleri temiz biçimde kaldırır.
 
 ### 5.4. Yetim Kalan Filtre Kurtarma (Orphan Filter Recovery)
 
-Uygulama çalışırken elektrik kesintisi veya sistem çökmesi yaşanırsa:
-- Aktif filtre parametreleri `linux-engine-filter.json` dosyasında tutulur.
-- Açılışta dosya okunur, zincir isimleri `^[a-zA-Z0-9_-]{1,32}$` kuralına göre doğrulanır ve eski kurallar temizlenir.
+Linux güvenlik duvarı, DNS NAT ve Kill Switch sahiplik kayıtları kurallar uygulanmadan önce diske yazılır (`linux-engine-filter.json`, `linux-dns-nat.json` ve Kill Switch metaverisi). Açılışta kimlikler sıkı beyaz listelerle doğrulanır ve kalıntı kurallar yeni oturum başlamadan temizlenir.
 
 ---
 
@@ -304,21 +277,21 @@ Uygulama çalışırken elektrik kesintisi veya sistem çökmesi yaşanırsa:
 | Platform | Minimum İşletim Sistemi | Bağımlılıklar | Yetki Seviyesi |
 |----------|-------------------------|---------------|----------------|
 | **Windows** | Windows 10 (1809+) veya Windows 11 | Yok (WinDivert sürücüsü gömülüdür) | Yönetici (UAC izni) |
-| **Linux** | Ubuntu 22.04+, Debian 12+, Fedora 38+, Arch | `libwebkit2gtk-4.1`, `nftables` veya `iptables` | Standart kullanıcı (`pkexec` ile nfqws yetkilendirilir) |
+| **Linux** | Ubuntu 22.04+, Debian 12+, Fedora 38+, Arch | `libwebkit2gtk-4.1`, `nftables` veya `iptables`, `polkit`, `libcap`, `NetworkManager` | Standart kullanıcı (helper ve `nfqws` için `pkexec`) |
 
 ### 6.2. Kurulum Paketleri
 
 Resmi derlemeleri [GitHub Releases](https://github.com/lulushuz/Vane/releases) sayfasından edinebilirsiniz:
-- **Windows:** `Vane_0.2.0_x64-setup.exe` veya `.msi` kurulum paketini çalıştırın.
-- **Linux:** `vane_0.2.0_amd64.deb` paketini yükleyin veya `.AppImage` dosyasını çalıştırın:
+- **Windows:** `Vane_0.3.1_x64-setup.exe` (NSIS kurulum paketi).
+- **Linux:** `vane_0.3.1_amd64.deb`, `.rpm` paketi veya taşınabilir `.AppImage` dosyası.
 
 ```bash
 # Debian / Ubuntu kurulumu
-sudo dpkg -i vane_0.2.0_amd64.deb
+sudo dpkg -i vane_0.3.1_amd64.deb
 
 # AppImage çalıştırma
-chmod +x Vane_0.2.0_amd64.AppImage
-./Vane_0.2.0_amd64.AppImage
+chmod +x Vane_0.3.1_amd64.AppImage
+./Vane_0.3.1_amd64.AppImage
 ```
 
 ### 6.3. Derleme Adımları
@@ -342,22 +315,21 @@ npm run tauri build
 
 ### 6.4. Doğrulama Kapıları (Testler)
 
-Kod tabanında değişiklik yaparken tüm test paketlerinin başarıyla geçtiğinden emin olun:
+Kod tabanında değişiklik yaparken aşağıdaki doğrulama kapılarının geçtiğinden emin olun:
 
 ```bash
-# Rust test paketi (372 birim ve karakterizasyon testi)
-cd src-tauri
-cargo test --all-targets
+# Sürüm tutarlılığı ve artefakt bildirim doğrulaması
+node scripts/release/check-version.cjs
+node scripts/audit/update-artifact-manifest.js
 
-# Rust statik kod analizi (Clippy)
-cargo clippy --all-targets -- -D warnings
+# Rust biçimlendirme, Clippy ve birim/karakterizasyon testleri
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --locked
 
-# Frontend birim ve sözleşme testleri
-cd ..
-npm test -- --run
-
-# TypeScript tip denetimi
-npx tsc --noEmit
+# Frontend testleri, TypeScript denetimi ve üretim derlemesi
+npm test
+npm run build
 ```
 
 ---
@@ -369,8 +341,8 @@ npx tsc --noEmit
 | Belirti | Olası Neden | Çözüm Adımı |
 |---------|-------------|-------------|
 | **Windows'ta motor başlamıyor** | Başka bir WinDivert aracı açık | GoodbyeDPI veya benzeri yazılımları kapatın |
-| **DNS çözümlemesi çalışmıyor** | DoH uç noktası İSS tarafından engelli | DNS ayarlarından SOCKS5 upstream proxy özelliğini açın |
-| **Linux'ta başlatma sırasında korumalı alan hatası** | Ana ikiliye capability atanmış | `setcap` komutunun yalnızca `nfqws` ikilisine verildiğinden emin olun |
+| **DNS çözümlemesi çalışmıyor** | DoH uç noktası İSS tarafından engelli | DNS ayarlarından (DoH ile) SOCKS5 upstream proxy özelliğini açın |
+| **Linux'ta başlatma sırasında korumalı alan hatası** | Ana ikiliye capability atanmış | `setcap` komutunun yalnızca kopyalanmış `nfqws` ikilisine verildiğinden emin olun |
 | **Discord sesli sohbette takılma** | UDP port aralıkları kapalı | `discord-voip` presetini seçin |
 | **Gezinirken yüksek gecikme** | Pencere boyutu (`wssize`) çok düşük | `--wssize` değerini artırın veya standart presetlere dönün |
 | **Linux'ta yeniden başlatma sonrası kural kalması** | Önceki oturum düzensiz kapandı | Vane açılışta eski kuralları otomatik olarak temizler |
@@ -390,7 +362,7 @@ Paket manipülasyonu mantıksal ağ sınırları dahilinde çalışır:
 - **[StevenBlack/hosts](https://github.com/StevenBlack/hosts)**: Reklam ve izleyici engelleme listesi.
 - **[Minisign](https://jedisct1.github.io/minisign/)**: Kriptografik imza doğrulama kütüphanesi.
 
-Bu proje **GNU General Public License v3.0** (`GPL-3.0`) ile lisanslanmıştır. Detaylar için [LICENSE](../../LICENSE) dosyasına bakabilirsiniz.
+Bu proje **GNU General Public License v3.0 only** (`GPL-3.0-only`) ile lisanslanmıştır. Detaylar için [LICENSE](../../LICENSE) ve [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) dosyalarına bakabilirsiniz.
 
 ### 7.4. Topluluk ve Destek
 

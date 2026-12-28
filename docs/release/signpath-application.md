@@ -3,7 +3,7 @@
 ## Project Identity
 - **Project Name:** Vane
 - **Repository URL:** https://github.com/lulushuz/Vane
-- **License:** MIT License
+- **License:** GPL-3.0-only
 - **Target Platform:** Windows 11 x64 (Secondary: Linux x64)
 
 ## Project Overview
@@ -12,7 +12,7 @@ Vane is an open-source Desktop Network Bypass & Privacy Utility for Windows and 
 ## Technical Execution & Privilege Rationale
 - **Administrator Elevation:** Required solely for WinDivert driver initialization (kernel packet filtering) and local DNS forwarder socket binding.
 - **WinDivert Usage:** Enables user-space packet modification for desynchronization strategies without modifying permanent system system32 binaries.
-- **Process Ownership:** Vane manages only its dedicated sub-processes (`winws.exe`, `WinDivert64.sys`) tagged with unique installation UUIDs. Global process kills (`taskkill /F /IM`) and blanket firewall flushes are strictly prohibited.
+- **Process Ownership:** During runtime, Vane manages its spawned engine child process via Windows Job Objects (`KILL_ON_JOB_CLOSE`). During uninstallation (`src-tauri/packaging/windows/hooks.nsh`), Vane stops only its own executables (`vane-dpi.exe`, `winws-x86_64-pc-windows-msvc.exe`, `winws.exe`), stops the `WinDivert` service, and removes strictly `Vane-DNS-*` / `VaneDNSKillSwitch` firewall rules. Blanket firewall flushes are never performed.
 
 ## Security & Tedarik Zinciri Güvenliği
 - **Build System:** Sealed GitHub Actions CI workflows (`.github/workflows/releases.yml`).

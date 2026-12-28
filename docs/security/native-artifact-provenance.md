@@ -30,4 +30,4 @@ This document records the upstream provenance, expected binary integrity metrics
 | Public Key Identifier | Source / Location | Purpose & Consumer | Fail-Closed Policy |
 | :--- | :--- | :--- | :--- |
 | `TauriUpdaterRelease` | `tauri.conf.json -> plugins.updater.pubkey` | Verifies Tauri release bundle signatures before installation | Unsigned updates rejected |
-| `RemotePresetSignature` | `src-tauri/src/presets/mod.rs -> MINISIGN_PUBLIC_KEY` | Verifies Minisign signatures of remote strategy JSON payloads | Invalid signatures rejected |
+| `RemotePresetSignature` | `src-tauri/src/presets/remote.rs -> MANIFEST_PUBLIC_KEY` | Verifies Minisign signatures of remote strategy JSON payloads | Invalid signatures rejected |
