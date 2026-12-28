@@ -1,4 +1,4 @@
-name: "Archey Vane: Production Release"
+name: "Archey Vane: Verified Production Release"
 
 on:
   push:
@@ -13,27 +13,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-latest
-          - platform: ubuntu-latest
-    runs-on: ${{ matrix.platform }}
-    timeout-minutes: 60
-    environment: release
+  # ---------------------------------------------------------------------------
+  # Stage 1: Quality & Security Gates (read-only permissions, no signing keys)
+  # ---------------------------------------------------------------------------
+  quality-gates-frontend:
+    name: "Stage 1: Frontend, Manifest & Supply-Chain Gates"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-
-      - name: Install Linux desktop dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -41,20 +30,10 @@ jobs:
           node-version: 22.20.0
           cache: 'npm'
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.93.0
-
-      - name: Rust Cache (Build Speed Optimization)
-        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-        with:
-          workspaces: src-tauri
-
-      - name: Install Dependencies
+      - name: Install dependencies
         run: npm ci
 
-      - name: Verify Version and Tag Consistency
+      - name: Verify version and tag consistency
         shell: bash
         run: |
           node scripts/release/check-version.cjs
@@ -69,36 +48,412 @@ jobs:
             exit 1
           fi
 
-      - name: Validate Bundled Zapret Binaries
+      - name: Verify native and content artifact manifests
+        run: node scripts/audit/update-artifact-manifest.js
+
+      - name: Check shell script syntax
         shell: bash
         run: |
-          if [ "$RUNNER_OS" == "Windows" ]; then
-            WINWS="src-tauri/binaries/winws-x86_64-pc-windows-msvc.exe"
-            DIVERT="src-tauri/binaries/WinDivert64.sys"
-            if [ ! -s "$WINWS" ] || [ ! -s "$DIVERT" ]; then
-              echo "ERROR: Bundled Zapret binary missing or 0 bytes ($WINWS, $DIVERT)"
-              exit 1
-            fi
-            echo "Zapret Windows binaries validated."
-          elif [ "$RUNNER_OS" == "Linux" ]; then
-            NFQWS="src-tauri/binaries/nfqws-x86_64-unknown-linux-gnu"
-            chmod +x "$NFQWS"
-            if [ ! -s "$NFQWS" ] || [ ! -x "$NFQWS" ]; then
-              echo "ERROR: Bundled Zapret Linux binary missing, 0 bytes, or not executable ($NFQWS)"
-              exit 1
-            fi
-            echo "Zapret Linux binary validated."
-          fi
+          sh -n src-tauri/src/platform/linux/assets/vane-net-helper.sh
+          bash -n scripts/acceptance/linux/run-all.sh
 
-      - name: Build and Release
-        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+      - name: Frontend dependency audit
+        run: npm audit --audit-level=high
+
+      - name: TypeScript type check
+        run: npx tsc --noEmit
+
+      - name: Run frontend tests
+        run: npm test
+
+      - name: Build frontend bundle
+        run: npm run build
+
+      - name: Generate SPDX SBOM
+        run: node scripts/release/generate-sbom.cjs
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: release-sbom
+          path: artifacts/sbom-*.spdx.json
+          if-no-files-found: error
+          retention-days: 14
+
+  quality-gates-rust:
+    name: "Stage 1: Rust Gates (${{ matrix.os }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.93.0
+          components: clippy, rustfmt
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: src-tauri
+
+      - name: Check Rust formatting
+        working-directory: src-tauri
+        run: cargo fmt --check
+
+      - name: Run Rust library tests
+        working-directory: src-tauri
+        run: cargo test --lib --locked
+
+      - name: Run Rust workspace all-target tests
+        working-directory: src-tauri
+        run: cargo test --workspace --all-targets --locked
+
+      - name: Run Rust all-feature all-target tests
+        working-directory: src-tauri
+        run: cargo test --workspace --all-features --all-targets --locked
+
+      - name: Run Clippy
+        working-directory: src-tauri
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Run Rust security audit
+        if: runner.os == 'Linux'
+        run: |
+          cargo install cargo-audit --version 0.22.1 --locked
+          cargo audit --file src-tauri/Cargo.lock
+
+      - name: Test Windows acceptance harness
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Test-VaneAcceptanceHarness.ps1
+
+  # ---------------------------------------------------------------------------
+  # Stage 2: Build, Sign & Verify Packages (no GitHub Release uploads here)
+  # ---------------------------------------------------------------------------
+  build-and-verify-windows:
+    name: "Stage 2: Build & Verify Windows NSIS"
+    needs: [quality-gates-frontend, quality-gates-rust]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.20.0
+          cache: 'npm'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.93.0
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate Windows native binaries and signing key
+        shell: powershell
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "TAURI_SIGNING_PRIVATE_KEY secret is required for signed updater artifacts."
+          }
+          foreach ($rel in @(
+            'src-tauri/binaries/winws-x86_64-pc-windows-msvc.exe',
+            'src-tauri/binaries/WinDivert64.sys',
+            'src-tauri/binaries/WinDivert.dll',
+            'src-tauri/binaries/cygwin1.dll'
+          )) {
+            if (-not (Test-Path $rel) -or (Get-Item $rel).Length -le 0) {
+              throw "Bundled Windows binary missing or empty: $rel"
+            }
+          }
+          node scripts/audit/update-artifact-manifest.js
+
+      - name: Configure optional Windows Authenticode signing
+        id: authenticode
+        shell: powershell
+        env:
+          WINDOWS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}
+          WINDOWS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGNING_TIMESTAMP_URL }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERTIFICATE_BASE64)) {
+            Write-Output "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            exit 0
+          }
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERTIFICATE_PASSWORD)) {
+            throw "WINDOWS_SIGNING_CERTIFICATE_PASSWORD is required when WINDOWS_SIGNING_CERTIFICATE_BASE64 is set."
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'vane-signing.pfx'
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERTIFICATE_BASE64))
+          $timestampUrl = if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_TIMESTAMP_URL)) {
+            'http://timestamp.digicert.com'
+          } else {
+            $env:WINDOWS_SIGNING_TIMESTAMP_URL
+          }
+          $signTool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter 'signtool.exe' |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if ($null -eq $signTool) {
+            throw "signtool.exe (x64) not found on Windows runner."
+          }
+          $signCmd = "`"$($signTool.FullName)`" sign /f `"$pfxPath`" /p `"$env:WINDOWS_SIGNING_CERTIFICATE_PASSWORD`" /fd sha256 /tr `"$timestampUrl`" /td sha256 `"%1`""
+          $configPath = Join-Path $env:RUNNER_TEMP 'tauri.signing.conf.json'
+          $configObj = @{
+            bundle = @{
+              windows = @{
+                signCommand = $signCmd
+              }
+            }
+          }
+          $configObj | ConvertTo-Json -Depth 5 | Out-File -FilePath $configPath -Encoding utf8
+          "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "config_path=$configPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Build Windows NSIS installer and updater signature
+        shell: powershell
+        env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AUTH_ENABLED: ${{ steps.authenticode.outputs.enabled }}
+          AUTH_CONFIG: ${{ steps.authenticode.outputs.config_path }}
+        run: |
+          if ($env:AUTH_ENABLED -eq 'true') {
+            npm run tauri -- build --bundles nsis --config "$env:AUTH_CONFIG"
+          } else {
+            npm run tauri -- build --bundles nsis
+          }
+
+      - name: Remove temporary Windows signing certificate
+        if: always()
+        shell: powershell
+        run: |
+          foreach ($tempFile in @(
+            (Join-Path $env:RUNNER_TEMP 'vane-signing.pfx'),
+            (Join-Path $env:RUNNER_TEMP 'tauri.signing.conf.json')
+          )) {
+            if (Test-Path $tempFile) {
+              Remove-Item -LiteralPath $tempFile -Force
+            }
+          }
+
+      - name: Verify Windows installer outputs and Authenticode signature
+        shell: powershell
+        env:
+          AUTH_ENABLED: ${{ steps.authenticode.outputs.enabled }}
+        run: |
+          $exes = @(Get-ChildItem src-tauri/target/release/bundle/nsis -File -Filter '*setup.exe')
+          $sigs = @(Get-ChildItem src-tauri/target/release/bundle/nsis -File -Filter '*setup.exe.sig')
+          if ($exes.Count -ne 1) { throw "Expected exactly one NSIS installer, found $($exes.Count)." }
+          if ($sigs.Count -ne 1) { throw "Expected exactly one NSIS updater signature, found $($sigs.Count)." }
+          if ($env:AUTH_ENABLED -eq 'true') {
+            $status = (Get-AuthenticodeSignature -LiteralPath $exes[0].FullName).Status.ToString()
+            if ($status -ne 'Valid') {
+              throw "Expected Valid Authenticode signature on $($exes[0].Name), got $status"
+            }
+          }
+
+      - name: Install verified pinned 7-Zip
+        id: sevenzip
+        shell: powershell
+        run: |
+          $metadata = Get-Content scripts/release/tools/7zip.json -Raw | ConvertFrom-Json
+          $installer = Join-Path $env:RUNNER_TEMP "7zip-$($metadata.version)-x64.exe"
+          Invoke-WebRequest -Uri $metadata.downloadUrl -OutFile $installer
+          $actual = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $metadata.sha256) { throw "7-Zip installer SHA-256 mismatch" }
+          $process = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "7-Zip installation failed: $($process.ExitCode)" }
+          if (-not (Test-Path 'C:\Program Files\7-Zip\7z.exe')) { throw "Verified 7-Zip executable missing" }
+          "seven_zip_installer=$installer" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Verify packaged Windows NSIS resources
+        shell: powershell
+        run: |
+          $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis -File -Filter '*setup.exe')[0].FullName
+          node scripts/release/verify-packaged-resources.cjs --installer $installer --extractor 'C:\Program Files\7-Zip\7z.exe' --extractor-installer '${{ steps.sevenzip.outputs.seven_zip_installer }}' --output artifacts/evidence/nsis-package-verification.json
+
+      - name: Upload verified Windows artifacts
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Vane ${{ github.ref_name }}"
-          releaseBody: "Vane Release ${{ github.ref_name }} by Archey Inc."
-          releaseDraft: false
-          prerelease: false
+          name: verified-windows-release
+          path: |
+            src-tauri/target/release/bundle/nsis/*setup.exe
+            src-tauri/target/release/bundle/nsis/*setup.exe.sig
+            artifacts/evidence/nsis-package-verification.json
+          if-no-files-found: error
+          retention-days: 14
+
+  build-and-verify-linux:
+    name: "Stage 2: Build & Verify Linux Packages"
+    needs: [quality-gates-frontend, quality-gates-rust]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Install Linux desktop and package verification dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm cpio
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.20.0
+          cache: 'npm'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.93.0
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate Linux native binary without modifying git tree
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "ERROR: TAURI_SIGNING_PRIVATE_KEY secret is required for signed updater artifacts."
+            exit 1
+          fi
+          NFQWS="src-tauri/binaries/nfqws-x86_64-unknown-linux-gnu"
+          if [ ! -s "$NFQWS" ] || [ ! -x "$NFQWS" ]; then
+            echo "ERROR: Bundled Zapret Linux binary missing, 0 bytes, or not executable ($NFQWS)"
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "ERROR: Working tree is dirty before Linux build."
+            exit 1
+          fi
+          node scripts/audit/update-artifact-manifest.js
+
+      - name: Build Linux deb, rpm, and AppImage packages
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri -- build --bundles deb,rpm,appimage
+
+      - name: Verify packaged Linux resources
+        shell: bash
+        run: |
+          DEB=$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)
+          RPM=$(find src-tauri/target/release/bundle/rpm -maxdepth 1 -name '*.rpm' | head -n 1)
+          APPIMAGE=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)
+          if [ -z "$DEB" ] || [ -z "$RPM" ] || [ -z "$APPIMAGE" ]; then
+            echo "ERROR: Missing expected Linux bundle (.deb, .rpm, or .AppImage)"
+            exit 1
+          fi
+          node scripts/release/verify-linux-packages.cjs \
+            --deb "$DEB" \
+            --rpm "$RPM" \
+            --appimage "$APPIMAGE" \
+            --output artifacts/evidence/linux-package-verification.json
+
+      - name: Ensure tracked git tree remains clean
+        shell: bash
+        run: |
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "ERROR: Tracked files were modified during Linux build or verification."
+            git status --short --untracked-files=no
+            exit 1
+          fi
+
+      - name: Upload verified Linux artifacts
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: verified-linux-release
+          path: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.AppImage.sig
+            artifacts/evidence/linux-package-verification.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # Stage 3: Single Verified Draft Release Publication
+  # ---------------------------------------------------------------------------
+  publish-draft-release:
+    name: "Stage 3: Publish Single Verified Draft Release"
+    needs:
+      - quality-gates-frontend
+      - quality-gates-rust
+      - build-and-verify-windows
+      - build-and-verify-linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.20.0
+
+      - name: Download verified Stage 1 and Stage 2 artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh run download "$GITHUB_RUN_ID" --dir downloaded-artifacts
+
+      - name: Stage release bundle, updater latest.json, and SHA256SUMS
+        run: |
+          node scripts/release/prepare-draft-release.cjs \
+            --tag "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --commit "${GITHUB_SHA}" \
+            --input-dir downloaded-artifacts \
+            --output-dir final-release
+
+      - name: Create single draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" final-release/* \
+            --draft \
+            --title "Vane ${GITHUB_REF_NAME}" \
+            --notes "Verified draft release for Vane ${GITHUB_REF_NAME}. Includes signed updater metadata (latest.json), SPDX SBOM, SHA256SUMS, and Windows/Linux package verification evidence."

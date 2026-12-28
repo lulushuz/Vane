@@ -25,6 +25,14 @@ Assert-True ($proxy -notmatch 'password') 'Proxy password remained in evidence.'
 $userPath = Protect-EvidenceText (Join-Path $env:USERPROFILE 'private\hostlist.txt')
 Assert-True ($userPath -match '<USER_PATH>') 'User profile path was not redacted.'
 
+$lowerUserPath = Protect-EvidenceText ((Join-Path $env:USERPROFILE 'private\hostlist.txt').ToLowerInvariant())
+Assert-True ($lowerUserPath -match '^<USER_PATH>\\') 'Lowercase user profile path was not redacted.'
+
+if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+    $mixedAppData = Protect-EvidenceText ((Join-Path $env:APPDATA 'Vane\settings.json').ToUpperInvariant())
+    Assert-True ($mixedAppData -match '^<USER_PATH>\\') 'Case-insensitive APPDATA path was not redacted longest-first.'
+}
+
 function New-FirewallRuleFixture {
     param(
         [Parameter(Mandatory = $true)][string]$Name,

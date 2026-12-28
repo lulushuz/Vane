@@ -38,10 +38,18 @@ function Protect-EvidenceText {
     }
 
     $redacted = $Value
-    foreach ($root in @($env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA)) {
-        if (-not [string]::IsNullOrWhiteSpace($root)) {
-            $redacted = $redacted.Replace($root, '<USER_PATH>')
-        }
+    $roots = @(
+        @($env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA) |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            Sort-Object -Property Length -Descending -Unique
+    )
+    foreach ($root in $roots) {
+        $redacted = [regex]::Replace(
+            $redacted,
+            [regex]::Escape($root),
+            '<USER_PATH>',
+            [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+        )
     }
 
     $redacted = [regex]::Replace(

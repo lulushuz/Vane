@@ -14,6 +14,8 @@ const releaseMeta = require(path.join(REPO_ROOT, 'scripts/release/create-release
 const verifyResources = require(path.join(REPO_ROOT, 'scripts/release/verify-packaged-resources.cjs'));
 const checksums = require(path.join(REPO_ROOT, 'scripts/release/generate-checksums.cjs'));
 const sbom = require(path.join(REPO_ROOT, 'scripts/release/generate-sbom.cjs'));
+const verifyLinux = require(path.join(REPO_ROOT, 'scripts/release/verify-linux-packages.cjs'));
+const prepareDraft = require(path.join(REPO_ROOT, 'scripts/release/prepare-draft-release.cjs'));
 
 const tempDirs: string[] = [];
 
@@ -260,5 +262,244 @@ describe('M0.4 — Supply-Chain & Release Evidence Scripts', () => {
     const scopedNpm = generated.packages.find((p: any) => p.name === '@tauri-apps/api');
     expect(scopedNpm).toBeDefined();
     expect(scopedNpm.externalRefs[0].referenceLocator).toMatch(/^pkg:npm\/%40tauri-apps\/api@/);
+  });
+});
+
+function createValidLinuxTree(root: string): {
+  nativeManifest: any;
+  contentManifest: any;
+  nfqwsPath: string;
+} {
+  const binDir = path.join(root, 'usr/bin');
+  const resDir = path.join(root, 'usr/lib/Vane');
+  const presetsDir = path.join(resDir, 'presets');
+  const binariesDir = path.join(resDir, 'binaries');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(presetsDir, { recursive: true });
+  fs.mkdirSync(binariesDir, { recursive: true });
+
+  const mainBin = path.join(binDir, 'vane-dpi');
+  fs.writeFileSync(mainBin, '#!/bin/sh\n', { mode: 0o755 });
+
+  const nfqwsContent = Buffer.from('fake-nfqws-binary');
+  const nfqwsPath = path.join(binariesDir, 'nfqws-x86_64-unknown-linux-gnu');
+  fs.writeFileSync(nfqwsPath, nfqwsContent, { mode: 0o755 });
+
+  const builtinContent = Buffer.from('{"presets":[]}');
+  const builtinPath = path.join(presetsDir, 'builtin.json');
+  fs.writeFileSync(builtinPath, builtinContent);
+
+  fs.writeFileSync(path.join(resDir, 'LICENSE'), 'GPL-3.0');
+  fs.writeFileSync(path.join(resDir, 'THIRD_PARTY_NOTICES.md'), 'Notices');
+
+  const sha = (buf: Buffer) => crypto.createHash('sha256').update(buf).digest('hex');
+
+  return {
+    nfqwsPath,
+    nativeManifest: {
+      artifacts: [
+        {
+          id: 'linux-nfqws',
+          platform: 'linux-x86_64',
+          relativePath: 'binaries/nfqws-x86_64-unknown-linux-gnu',
+          size: nfqwsContent.length,
+          sha256: sha(nfqwsContent),
+          required: true,
+        },
+      ],
+    },
+    contentManifest: {
+      artifacts: [
+        {
+          id: 'builtin-presets',
+          relativePath: 'presets/builtin.json',
+          size: builtinContent.length,
+          sha256: sha(builtinContent),
+          required: true,
+        },
+      ],
+    },
+  };
+}
+
+describe('M5.3 — 3-Stage Release Pipeline, Linux Package Verification & Acceptance Hardening', () => {
+  it('verify-linux-packages passes valid extracted trees and rejects tampering, forbidden files, and escaping symlinks', () => {
+    const tmp = makeTempDir('vane-linux-pkg-');
+    const fixture = createValidLinuxTree(tmp);
+
+    const passed = verifyLinux.verifyExtractedTree(tmp, {
+      nativeManifest: fixture.nativeManifest,
+      contentManifest: fixture.contentManifest,
+    });
+    expect(passed.nativeArtifacts).toHaveLength(1);
+    expect(passed.contentArtifacts).toHaveLength(1);
+    expect(passed.unexpectedFiles).toEqual([]);
+
+    // Non-executable nfqws must fail
+    fs.chmodSync(fixture.nfqwsPath, 0o644);
+    expect(() =>
+      verifyLinux.verifyExtractedTree(tmp, {
+        nativeManifest: fixture.nativeManifest,
+        contentManifest: fixture.contentManifest,
+      }),
+    ).toThrow(/missing executable permission bit/);
+    fs.chmodSync(fixture.nfqwsPath, 0o755);
+
+    // Tampered nfqws bytes must fail
+    const originalNfqws = fs.readFileSync(fixture.nfqwsPath);
+    fs.writeFileSync(fixture.nfqwsPath, Buffer.from('tampered-nfqws-xx'), { mode: 0o755 });
+    expect(() =>
+      verifyLinux.verifyExtractedTree(tmp, {
+        nativeManifest: fixture.nativeManifest,
+        contentManifest: fixture.contentManifest,
+      }),
+    ).toThrow(/SHA-256 mismatch/);
+    fs.writeFileSync(fixture.nfqwsPath, originalNfqws, { mode: 0o755 });
+
+    // Missing preset must fail
+    const presetPath = path.join(tmp, 'usr/lib/Vane/presets/builtin.json');
+    const presetBytes = fs.readFileSync(presetPath);
+    fs.rmSync(presetPath);
+    expect(() =>
+      verifyLinux.verifyExtractedTree(tmp, {
+        nativeManifest: fixture.nativeManifest,
+        contentManifest: fixture.contentManifest,
+      }),
+    ).toThrow(/builtin-presets/);
+    fs.writeFileSync(presetPath, presetBytes);
+
+    // Forbidden file must fail
+    const badFile = path.join(tmp, 'usr/lib/Vane/secret.pem');
+    fs.writeFileSync(badFile, 'key');
+    expect(() =>
+      verifyLinux.verifyExtractedTree(tmp, {
+        nativeManifest: fixture.nativeManifest,
+        contentManifest: fixture.contentManifest,
+      }),
+    ).toThrow(/Unexpected package files/);
+    fs.rmSync(badFile);
+
+    // Escaping symlink must fail
+    const escapingLink = path.join(tmp, 'usr/lib/Vane/escape-link');
+    fs.symlinkSync('../../../../etc/passwd', escapingLink);
+    expect(() =>
+      verifyLinux.verifyExtractedTree(tmp, {
+        nativeManifest: fixture.nativeManifest,
+        contentManifest: fixture.contentManifest,
+      }),
+    ).toThrow(/symbolic link/);
+  });
+
+  it('prepare-draft-release generates latest.json and SHA256SUMS and rejects stale/failed evidence', () => {
+    const tmp = makeTempDir('vane-draft-');
+    const inputDir = path.join(tmp, 'in');
+    const outputDir = path.join(tmp, 'out');
+    fs.mkdirSync(path.join(inputDir, 'win'), { recursive: true });
+    fs.mkdirSync(path.join(inputDir, 'linux'), { recursive: true });
+    fs.mkdirSync(path.join(inputDir, 'sbom'), { recursive: true });
+
+    const commit = '0123456789abcdef';
+    fs.writeFileSync(path.join(inputDir, 'win/Vane_0.2.0_x64-setup.exe'), 'win-exe');
+    fs.writeFileSync(path.join(inputDir, 'win/Vane_0.2.0_x64-setup.exe.sig'), 'win-sig\n');
+    fs.writeFileSync(path.join(inputDir, 'linux/Vane_0.2.0_amd64.deb'), 'deb-bytes');
+    fs.writeFileSync(path.join(inputDir, 'linux/Vane-0.2.0-1.x86_64.rpm'), 'rpm-bytes');
+    fs.writeFileSync(path.join(inputDir, 'linux/Vane_0.2.0_amd64.AppImage'), 'appimage-bytes');
+    fs.writeFileSync(path.join(inputDir, 'linux/Vane_0.2.0_amd64.AppImage.sig'), 'linux-sig\n');
+    fs.writeFileSync(path.join(inputDir, 'sbom/sbom-0.2.0.spdx.json'), '{}');
+
+    const writeEvidence = (rel: string, gate: string, overrides: Record<string, unknown> = {}) => {
+      fs.writeFileSync(
+        path.join(inputDir, rel),
+        JSON.stringify({
+          schemaVersion: 1,
+          gate,
+          status: 'passed',
+          exitCode: 0,
+          commit,
+          ...overrides,
+        }),
+      );
+    };
+    writeEvidence('win/nsis-package-verification.json', 'nsis-package-verification');
+    writeEvidence('linux/linux-package-verification.json', 'linux-package-verification');
+
+    const staged = prepareDraft.prepareDraftRelease({
+      tag: 'v0.2.0',
+      repo: 'lulushuz/Vane',
+      commit,
+      inputDir,
+      outputDir,
+    });
+    expect(staged.latestJson.version).toBe('0.2.0');
+    expect(staged.latestJson.platforms['windows-x86_64'].signature).toBe('win-sig');
+    expect(staged.latestJson.platforms['linux-x86_64'].signature).toBe('linux-sig');
+    expect(staged.latestJson.platforms['windows-x86_64'].url).toContain('/releases/download/v0.2.0/');
+
+    const sums = fs.readFileSync(path.join(outputDir, 'SHA256SUMS'), 'utf8');
+    expect(sums).toContain('latest.json');
+    expect(sums).toContain('Vane_0.2.0_x64-setup.exe');
+    expect(sums).toContain('Vane_0.2.0_amd64.AppImage');
+    expect(sums).toContain('sbom-0.2.0.spdx.json');
+
+    // Stale commit must fail
+    writeEvidence('linux/linux-package-verification.json', 'linux-package-verification', {
+      commit: 'stale-commit',
+    });
+    expect(() =>
+      prepareDraft.prepareDraftRelease({
+        tag: 'v0.2.0',
+        repo: 'lulushuz/Vane',
+        commit,
+        inputDir,
+        outputDir,
+      }),
+    ).toThrow(/commit mismatch/);
+
+    // Failed gate must fail
+    writeEvidence('linux/linux-package-verification.json', 'linux-package-verification', {
+      status: 'failed',
+      exitCode: 1,
+    });
+    expect(() =>
+      prepareDraft.prepareDraftRelease({
+        tag: 'v0.2.0',
+        repo: 'lulushuz/Vane',
+        commit,
+        inputDir,
+        outputDir,
+      }),
+    ).toThrow(/failed or invalid/);
+  });
+
+  it('audits releases.yml 3-stage pipeline structure, SHA pinning, and draft-only publication', () => {
+    const workflow = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/releases.yml'), 'utf8');
+    expect(workflow).toContain('quality-gates-frontend:');
+    expect(workflow).toContain('quality-gates-rust:');
+    expect(workflow).toContain('build-and-verify-windows:');
+    expect(workflow).toContain('build-and-verify-linux:');
+    expect(workflow).toContain('publish-draft-release:');
+    expect(workflow).toContain('verify-packaged-resources.cjs');
+    expect(workflow).toContain('verify-linux-packages.cjs');
+    expect(workflow).toContain('prepare-draft-release.cjs');
+    expect(workflow).toContain('--draft');
+    expect(workflow).toContain('if: always()');
+    expect(workflow).not.toContain('tauri-apps/tauri-action');
+    expect(workflow).not.toContain('chmod +x "$NFQWS"');
+    expect(workflow).not.toContain('releaseDraft: false');
+
+    // Every uses: entry must be pinned to a full 40-char commit SHA
+    const usesLines = workflow.match(/uses:\s*[^\s#]+/g) || [];
+    expect(usesLines.length).toBeGreaterThan(0);
+    for (const line of usesLines) {
+      expect(line, `Unpinned action: ${line}`).toMatch(/@[a-f0-9]{40}$/);
+    }
+  });
+
+  it('audits Invoke-VaneAcceptance.ps1 for case-insensitive longest-first path redaction', () => {
+    const ps1 = fs.readFileSync(path.join(REPO_ROOT, 'scripts/windows/Invoke-VaneAcceptance.ps1'), 'utf8');
+    expect(ps1).toContain('Sort-Object -Property Length -Descending -Unique');
+    expect(ps1).toContain('[regex]::Escape($root)');
+    expect(ps1).toContain('[System.Text.RegularExpressions.RegexOptions]::IgnoreCase');
+    expect(ps1).not.toContain('$redacted.Replace($root');
   });
 });
