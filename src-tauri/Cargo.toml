@@ -1,6 +1,6 @@
 [package]
 name = "vane-dpi"
-version = "0.2.0"
+version = "0.3.0"
 description = "Vane — Minimal DPI Bypass Application"
 authors = ["Archey Inc"]
 license = "GPL-3.0-only"
