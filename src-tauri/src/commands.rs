@@ -919,6 +919,57 @@ pub struct DnsConfigStatus {
     pub superseded: bool,
 }
 
+fn socks_candidate_from_str(raw: &str) -> Result<Option<crate::dns::DnsSocksCandidate>, String> {
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    let normalized = crate::dns::forwarder::normalize_socks5_proxy(raw)?;
+    let (host, port_str) = normalized
+        .rsplit_once(':')
+        .ok_or_else(|| "Invalid format".to_string())?;
+    let port = port_str
+        .parse::<u16>()
+        .map_err(|_| "Invalid port".to_string())?;
+    let clean_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    Ok(Some(crate::dns::DnsSocksCandidate {
+        host: clean_host,
+        port,
+        username: None,
+        password: None,
+    }))
+}
+
+fn current_dns_provider_name(app: &AppHandle, state: &AppState) -> String {
+    if let Ok(guard) = state.forwarder.lock() {
+        if let Some(handle) = guard.as_ref() {
+            return match handle.endpoint {
+                DoHEndpoint::Cloudflare => "cloudflare".into(),
+                DoHEndpoint::Google => "google".into(),
+            };
+        }
+    }
+    if let Ok(Some(settings)) = crate::settings::read_runtime_settings(app) {
+        if settings.selected_dns_id == "google" {
+            return "google".into();
+        }
+    }
+    "cloudflare".into()
+}
+
+fn canonicalize_valid_subset(domains: &[String]) -> Vec<String> {
+    let valid_raw: Vec<String> = domains
+        .iter()
+        .filter(|d| {
+            crate::config::domain::canonicalize_domain_rules(std::slice::from_ref(d)).is_ok()
+        })
+        .cloned()
+        .collect();
+    crate::config::domain::canonicalize_domain_rules(&valid_raw).unwrap_or_default()
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // Flat arguments preserve the existing Tauri IPC contract.
 pub async fn sync_dns_settings(
@@ -937,28 +988,8 @@ pub async fn sync_dns_settings(
     const OPERATION: &str = "sync_dns_settings";
     let _sync_guard = state.dns_sync.lock().await;
 
-    let socks_cand = if !socks5_proxy.trim().is_empty() {
-        let normalized = crate::dns::forwarder::normalize_socks5_proxy(&socks5_proxy)
-            .map_err(|e| IpcError::validation(OPERATION, "SOCKS5_PROXY_INVALID", e))?;
-        let (host, port_str) = normalized.rsplit_once(':').ok_or_else(|| {
-            IpcError::validation(OPERATION, "SOCKS5_PROXY_INVALID", "Invalid format")
-        })?;
-        let port = port_str
-            .parse::<u16>()
-            .map_err(|_| IpcError::validation(OPERATION, "SOCKS5_PROXY_INVALID", "Invalid port"))?;
-        let clean_host = host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_string();
-        Some(crate::dns::DnsSocksCandidate {
-            host: clean_host,
-            port,
-            username: None,
-            password: None,
-        })
-    } else {
-        None
-    };
+    let socks_cand = socks_candidate_from_str(&socks5_proxy)
+        .map_err(|e| IpcError::validation(OPERATION, "SOCKS5_PROXY_INVALID", e))?;
 
     let is_enabled = match enabled {
         Some(e) => e,
@@ -1105,22 +1136,36 @@ pub async fn sync_bypass_config(
     let _proxy = crate::dns::forwarder::normalize_socks5_proxy(&proxy)
         .map_err(|error| IpcError::validation(OPERATION, "INVALID_PROXY", error))?;
 
-    let canonical_whitelist = crate::config::domain::canonicalize_domain_rules(&whitelist_domains)
-        .map_err(|error| {
-            IpcError::validation(
-                OPERATION,
-                "INVALID_WHITELIST_DOMAIN",
-                format!("Invalid whitelist domain: {error}"),
-            )
-        })?;
-    let canonical_blacklist = crate::config::domain::canonicalize_domain_rules(&blacklist_domains)
-        .map_err(|error| {
-            IpcError::validation(
-                OPERATION,
-                "INVALID_BLACKLIST_DOMAIN",
-                format!("Invalid blacklist domain: {error}"),
-            )
-        })?;
+    let (canonical_whitelist, canonical_blacklist) = match mode.as_str() {
+        "whitelist" => (
+            crate::config::domain::canonicalize_domain_rules(&whitelist_domains).map_err(
+                |error| {
+                    IpcError::validation(
+                        OPERATION,
+                        "INVALID_WHITELIST_DOMAIN",
+                        format!("Invalid whitelist domain: {error}"),
+                    )
+                },
+            )?,
+            canonicalize_valid_subset(&blacklist_domains),
+        ),
+        "blacklist" => (
+            canonicalize_valid_subset(&whitelist_domains),
+            crate::config::domain::canonicalize_domain_rules(&blacklist_domains).map_err(
+                |error| {
+                    IpcError::validation(
+                        OPERATION,
+                        "INVALID_BLACKLIST_DOMAIN",
+                        format!("Invalid blacklist domain: {error}"),
+                    )
+                },
+            )?,
+        ),
+        _ => (
+            canonicalize_valid_subset(&whitelist_domains),
+            canonicalize_valid_subset(&blacklist_domains),
+        ),
+    };
 
     if mode == "whitelist" && canonical_whitelist.is_empty() {
         return Err(IpcError::validation(
@@ -1164,11 +1209,13 @@ pub async fn sync_bypass_config(
             )
         })?;
 
-    let config_revision_num = state
-        .bypass_config_revision
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-        + 1;
-    let revision = crate::engine::runtime_config::ConfigRevision::new(config_revision_num);
+    let revision = state
+        .engine_manager
+        .runtime_config_state()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .advance_requested_revision()
+        .map_err(|err| IpcError::runtime(OPERATION, "REVISION_OVERFLOW", err.to_string()))?;
 
     let candidate = crate::engine::runtime_config::candidate_from_preset_and_sources(
         &preset,
@@ -1185,8 +1232,7 @@ pub async fn sync_bypass_config(
 
     let requested_rev = {
         let rc_state = state.engine_manager.runtime_config_state();
-        let mut st = rc_state.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = st.advance_requested_revision();
+        let st = rc_state.lock().unwrap_or_else(|p| p.into_inner());
         st.latest_requested_revision()
     };
 
@@ -1297,6 +1343,54 @@ pub async fn sync_bypass_config(
         crate::engine::EngineStatus::Ready { .. }
     );
 
+    if is_running {
+        let forwarder_active = state
+            .forwarder
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false);
+        let active_ks_applied = state
+            .dns_transaction_manager
+            .runtime_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.applied().map(|a| a.verified.kill_switch))
+            .unwrap_or(false);
+        let dns_ks_ok = if kill_switch {
+            forwarder_active && active_ks_applied
+        } else {
+            !active_ks_applied
+        };
+        if let Some(prev) = previous_applied.as_ref() {
+            if prev.verified.fingerprint == verified_config.fingerprint && dns_ks_ok {
+                let result = BypassConfigStatus {
+                    mode: mode.clone(),
+                    domain_count: match mode.as_str() {
+                        "whitelist" => canonical_whitelist.len(),
+                        "blacklist" => canonical_blacklist.len(),
+                        _ => 0,
+                    },
+                    config_revision: revision.get(),
+                    config_fingerprint: verified_config.fingerprint.to_string(),
+                    stage: BypassApplyStage::ProcessStarted,
+                    applied_revision: Some(prev.verified.revision.get()),
+                    applied_fingerprint: Some(prev.verified.fingerprint.to_string()),
+                    engine_restarted: false,
+                    engine_running: true,
+                    rollback_performed: false,
+                    rollback_succeeded: false,
+                    superseded: false,
+                    whitelist_domains: canonical_whitelist.clone(),
+                    blacklist_domains: canonical_blacklist.clone(),
+                    canonical_whitelist_domains: canonical_whitelist.clone(),
+                    canonical_blacklist_domains: canonical_blacklist.clone(),
+                    active_preset_id,
+                };
+                return Ok(result);
+            }
+        }
+    }
+
     if !is_running {
         let result = BypassConfigStatus {
             mode: mode.clone(),
@@ -1339,7 +1433,9 @@ pub async fn sync_bypass_config(
         return Ok(result);
     }
 
-    if kill_switch {
+    let mut started_forwarder_for_ks = false;
+    {
+        let _sync_guard = state.dns_sync.lock().await;
         let forwarder_active = match state.forwarder.lock() {
             Ok(guard) => guard.is_some(),
             Err(_) => {
@@ -1351,7 +1447,15 @@ pub async fn sync_bypass_config(
                 ));
             }
         };
-        if !forwarder_active {
+        let active_ks_applied = state
+            .dns_transaction_manager
+            .runtime_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.applied().map(|a| a.verified.kill_switch))
+            .unwrap_or(false);
+
+        if kill_switch && !forwarder_active {
             let runtime = match crate::settings::read_runtime_settings(&app) {
                 Ok(settings) => settings.unwrap_or_default(),
                 Err(error) => {
@@ -1371,6 +1475,43 @@ pub async fn sync_bypass_config(
                 return Err(IpcError::runtime(
                     OPERATION,
                     "DNS_FORWARDER_START_FAILED",
+                    error,
+                ));
+            }
+            started_forwarder_for_ks = true;
+        } else if forwarder_active && active_ks_applied != kill_switch {
+            let dns_settings = crate::dns::forwarder::read_dns_settings(&app);
+            let provider = current_dns_provider_name(&app, state.inner());
+            let socks5 = match socks_candidate_from_str(&dns_settings.socks5_proxy) {
+                Ok(val) => val,
+                Err(error) => {
+                    restore_pre_restart_state();
+                    return Err(IpcError::validation(
+                        OPERATION,
+                        "SOCKS5_PROXY_INVALID",
+                        error,
+                    ));
+                }
+            };
+            let candidate = crate::dns::DnsConfigCandidate {
+                enabled: true,
+                protocol: dns_settings.protocol,
+                provider: Some(provider),
+                adblock: dns_settings.adblock,
+                cache_enabled: dns_settings.cache,
+                socks5,
+                kill_switch,
+                health_check_targets: dns_settings.health_check_targets,
+            };
+            if let Err(error) = state
+                .dns_transaction_manager
+                .apply_candidate(candidate, &app, state.inner())
+                .await
+            {
+                restore_pre_restart_state();
+                return Err(IpcError::runtime(
+                    OPERATION,
+                    "DNS_KILL_SWITCH_UPDATE_FAILED",
                     error,
                 ));
             }
@@ -1459,6 +1600,31 @@ pub async fn sync_bypass_config(
             tracing::warn!(
                 "Candidate engine start failed: {candidate_err}. Initiating transactional rollback to previous configuration..."
             );
+
+            if started_forwarder_for_ks {
+                let _sync_guard = state.dns_sync.lock().await;
+                let rollback_dns = crate::dns::DnsConfigCandidate {
+                    enabled: false,
+                    protocol: "doh".into(),
+                    provider: Some(current_dns_provider_name(&app, state.inner())),
+                    adblock: false,
+                    cache_enabled: false,
+                    socks5: None,
+                    kill_switch: false,
+                    health_check_targets: crate::dns::forwarder::current_health_check_targets(),
+                };
+                let _ = state
+                    .dns_transaction_manager
+                    .apply_candidate(rollback_dns, &app, state.inner())
+                    .await;
+            }
+            if let Some(prev) = previous_applied.as_ref() {
+                crate::engine::manager::set_kill_switch_enabled(prev.verified.bypass.kill_switch);
+            } else if let Some(prev) = previous_runtime_settings.as_ref() {
+                crate::engine::manager::set_kill_switch_enabled(prev.kill_switch);
+            } else {
+                crate::engine::manager::set_kill_switch_enabled(false);
+            }
 
             crate::settings::restore_store_snapshot(&app, &previous_settings_snapshot).map_err(
                 |restore_error| {

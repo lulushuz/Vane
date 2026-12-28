@@ -131,6 +131,7 @@ impl EngineManager {
         self.pattern_transaction_lock.clone()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn desired_config(
         &self,
     ) -> Option<crate::engine::runtime_config::VerifiedRuntimeConfig> {
@@ -402,54 +403,49 @@ impl EngineManager {
         dispatcher: &D,
     ) -> Result<(), EngineError> {
         let app_handle = dispatcher.clone_app_handle();
-        let desired = self.desired_config();
-        let prepared = if let Some(d) = desired {
-            let app_data_dir = app_handle
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| std::path::PathBuf::from("."));
-            let (prep, _) =
-                crate::engine::pattern_transaction::prepare_runtime_config_for_transaction(
-                    d,
-                    &app_data_dir,
-                )
-                .map_err(|e| EngineError::ConfigParseError(e.to_string()))?;
-            prep
-        } else {
-            let bypass_config = read_bypass_config(&app_handle)?;
-            bypass_config.validate_for_start()?;
-            let candidate = crate::engine::runtime_config::candidate_from_preset_and_sources(
-                preset,
-                &bypass_config.mode,
-                &bypass_config.domain_list,
-                bypass_config.kill_switch,
-            );
-            let revision = crate::engine::runtime_config::ConfigRevision::new(1);
-            let verified =
-                crate::engine::runtime_config::verify_runtime_config(candidate, revision)?;
-            self.runtime_config_state()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .set_desired(verified.clone());
-            let app_data_dir = app_handle
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| std::path::PathBuf::from("."));
-            let (prep, _) =
-                crate::engine::pattern_transaction::prepare_runtime_config_for_transaction(
-                    verified,
-                    &app_data_dir,
-                )
-                .map_err(|e| EngineError::ConfigParseError(e.to_string()))?;
-            prep
-        };
-
-        let applied = self.start_prepared_config(prepared, dispatcher).await?;
-        let _ = self
+        let bypass_config = read_bypass_config(&app_handle)?;
+        bypass_config.validate_for_start()?;
+        let candidate = crate::engine::runtime_config::candidate_from_preset_and_sources(
+            preset,
+            &bypass_config.mode,
+            &bypass_config.domain_list,
+            bypass_config.kill_switch,
+        );
+        let revision = self
             .runtime_config_state()
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .commit_applied(applied);
+            .advance_requested_revision()
+            .map_err(|e| EngineError::ConfigParseError(e.to_string()))?;
+        let verified = crate::engine::runtime_config::verify_runtime_config(candidate, revision)?;
+        self.runtime_config_state()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_desired(verified.clone());
+        let app_data_dir = app_handle
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let (prepared, _) =
+            crate::engine::pattern_transaction::prepare_runtime_config_for_transaction(
+                verified,
+                &app_data_dir,
+            )
+            .map_err(|e| EngineError::ConfigParseError(e.to_string()))?;
+        self.runtime_config_state()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_prepared(prepared.clone());
+
+        let applied = self.start_prepared_config(prepared, dispatcher).await?;
+        if let Err(err) = self
+            .runtime_config_state()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .commit_applied(applied)
+        {
+            tracing::warn!("Engine started, but runtime config state commit failed: {err}");
+        }
         Ok(())
     }
 
@@ -470,6 +466,10 @@ impl EngineManager {
             match std::mem::replace(&mut *state, EngineState::Stopping) {
                 EngineState::Idle | EngineState::Failed(_) => {
                     *state = EngineState::Idle;
+                    self.runtime_config_state()
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clear_active();
                     self.set_status(EngineStatus::Stopped, dispatcher);
                     return Ok(());
                 }
@@ -480,6 +480,10 @@ impl EngineManager {
                 EngineState::Starting { cancel, .. } => {
                     let _ = cancel.send(());
                     *state = EngineState::Idle;
+                    self.runtime_config_state()
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clear_active();
                     self.set_status(EngineStatus::Stopped, dispatcher);
                     tracing::info!("Engine startup cancelled.");
                     return Ok(());
@@ -496,6 +500,10 @@ impl EngineManager {
         match termination {
             Ok(()) => {
                 *state = EngineState::Idle;
+                self.runtime_config_state()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clear_active();
                 self.set_status(EngineStatus::Stopped, dispatcher);
                 tracing::info!(structured = true, "Engine stopped.");
                 crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
@@ -894,14 +902,11 @@ async fn spawn_and_run_prepared(
                 "Linux engine PID unavailable".into(),
             ));
         };
-        tokio::select! {
-            _ = tokio::time::sleep(ENGINE_STARTUP_GRACE_PERIOD) => {}
-            _ = &mut cancel_rx => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                drop_guard_blocking(filter_guard).await;
-                return Err(EngineError::NotRunning);
-            }
+        if cancel_rx.try_recv().is_ok() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            drop_guard_blocking(filter_guard).await;
+            return Err(EngineError::NotRunning);
         }
         match child.try_wait() {
             Ok(None) => {}
@@ -1023,10 +1028,25 @@ async fn watch_process(
             let error = EngineError::IoError(
                 "Owned engine process exited unexpectedly; explicit restart required".into(),
             );
-            if let Ok(mut guard) = state.lock() {
-                if matches!(&*guard, EngineState::Running { handle } if handle.pid() == pid) {
-                    *guard = EngineState::Failed(error);
+            let dead_handle = {
+                if let Ok(mut guard) = state.lock() {
+                    if matches!(&*guard, EngineState::Running { handle } if handle.pid() == pid) {
+                        if let EngineState::Running { handle } =
+                            std::mem::replace(&mut *guard, EngineState::Failed(error))
+                        {
+                            Some(handle)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 }
+            };
+            if let Some(mut handle) = dead_handle {
+                let _ = handle.terminate().await;
             }
             set_status_error(
                 &status,

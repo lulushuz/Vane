@@ -105,4 +105,34 @@ impl RuntimeConfigState {
     pub(crate) fn clear_applied(&mut self) {
         self.applied = None;
     }
+
+    pub(crate) fn clear_active(&mut self) {
+        self.desired = None;
+        self.prepared = None;
+        self.applied = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advancing_requested_revision_once_matches_latest_requested_and_clear_active_preserves_counter(
+    ) {
+        let mut st = RuntimeConfigState::new(ConfigRevision::new(1));
+        let rev = st.advance_requested_revision().unwrap();
+        assert_eq!(rev, st.latest_requested_revision());
+        assert_eq!(rev.get(), 2);
+
+        st.clear_active();
+        assert!(st.desired().is_none());
+        assert!(st.prepared().is_none());
+        assert!(st.applied().is_none());
+        assert_eq!(st.latest_requested_revision().get(), 2);
+
+        let rev2 = st.advance_requested_revision().unwrap();
+        assert_eq!(rev2.get(), 3);
+        assert_eq!(rev2, st.latest_requested_revision());
+    }
 }

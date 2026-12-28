@@ -1,5 +1,4 @@
 use log::LevelFilter;
-use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Listener, Manager};
@@ -44,7 +43,6 @@ pub struct AppState {
     */
     pub forwarder: Mutex<Option<ForwarderHandle>>,
     pub bypass_sync: tokio::sync::Mutex<()>,
-    pub bypass_config_revision: AtomicU64,
     pub dns_sync: tokio::sync::Mutex<()>,
     pub dns_transaction_manager: std::sync::Arc<crate::dns::DnsTransactionManager>,
     pub exclusive_operations: std::sync::Arc<crate::operation::ExclusiveOperationCoordinator>,
@@ -57,7 +55,6 @@ fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppSta
         http_client,
         forwarder: Mutex::new(None),
         bypass_sync: tokio::sync::Mutex::new(()),
-        bypass_config_revision: AtomicU64::new(0),
         dns_sync: tokio::sync::Mutex::new(()),
         dns_transaction_manager: std::sync::Arc::new(crate::dns::DnsTransactionManager::new()),
         exclusive_operations: std::sync::Arc::new(
