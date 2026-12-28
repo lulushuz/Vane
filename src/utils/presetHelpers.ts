@@ -1,9 +1,8 @@
-import type { AdvancedCapabilities, AdvancedConfig } from '../types/advanced';
+import type { AdvancedCapabilities, AdvancedConfigCandidate } from '../types/advanced';
 import type { Preset } from '../types/engine';
 import { serializeVerifiedAdvancedConfig } from './advancedSerializer';
-import { verifiedAdvancedConfigToUi } from './advancedUiContract';
 import { validateAdvancedCandidate } from './advancedValidator';
-import { parseAdvancedArguments } from './argsParser';
+import { parseAdvancedArguments, verifiedAdvancedConfigToCandidate } from './argsParser';
 import { validateImportedPreset } from './presetValidator';
 
 const MAX_PRESET_ID_LEN = 64;
@@ -57,7 +56,7 @@ export type PreparedImportResult =
   | {
       ok: true;
       preset: Preset;
-      uiConfig: AdvancedConfig;
+      candidate: AdvancedConfigCandidate;
       invalidArgs: string[];
     }
   | {
@@ -99,15 +98,10 @@ export function prepareImportedPreset(
     category: 'custom',
   };
 
-  const uiConfig: AdvancedConfig = {
-    ...verifiedAdvancedConfigToUi(validationResult.config),
-    invalidArgs,
-  };
-
   return {
     ok: true,
     preset,
-    uiConfig,
+    candidate: verifiedAdvancedConfigToCandidate(validationResult.config),
     invalidArgs,
   };
 }

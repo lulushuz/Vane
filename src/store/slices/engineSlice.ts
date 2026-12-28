@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import type { StateCreator } from 'zustand';
 import { ipcSyncCoordinator } from '../../services/ipcSyncCoordinator';
-import { DEFAULT_ADVANCED_CONFIG } from '../../types/advanced';
+import { DEFAULT_ADVANCED_CANDIDATE } from '../../types/advanced';
 import type { EngineStatus, Preset } from '../../types/engine';
 import {
   IPC_EVENTS,
@@ -15,7 +15,7 @@ import type { EngineSlice, EngineStore } from '../types';
 
 export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> = (set, get) => ({
   activePresetId: 'default',
-  advancedConfig: DEFAULT_ADVANCED_CONFIG,
+  advancedConfig: DEFAULT_ADVANCED_CANDIDATE,
   advancedConfigSchemaVersion: PERSIST_SCHEMA_VERSION,
   status: { variant: 'stopped' },
   presets: [],
@@ -42,7 +42,7 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
   setAdvancedConfig: (partial) => set((state) => ({
     advancedConfig: { ...state.advancedConfig, ...partial },
   })),
-  resetAdvancedConfig: () => set({ advancedConfig: DEFAULT_ADVANCED_CONFIG }),
+  resetAdvancedConfig: () => set({ advancedConfig: DEFAULT_ADVANCED_CANDIDATE }),
   setAdvancedDirty: (advancedDirty) => set({ advancedDirty }),
 
   refreshPresets: async () => {

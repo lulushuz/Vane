@@ -77,6 +77,92 @@ function stripPhantomKeys(target: PersistedState): void {
   }
 }
 
+function normalizeLegacyAdvancedConfig(raw: PersistedState): PersistedState {
+  const isLegacyShape =
+    'httpPorts' in raw ||
+    'desyncMethod' in raw ||
+    'desyncFooling' in raw ||
+    'autoTtl' in raw ||
+    'quicUdpHandling' in raw ||
+    'passthroughArgs' in raw;
+
+  if (!isLegacyShape) {
+    return raw;
+  }
+
+  const rawMethod =
+    raw.desyncMethod === 'custom'
+      ? (typeof raw.customDesyncMethod === 'string' ? raw.customDesyncMethod : '')
+      : (typeof raw.desyncMethod === 'string' ? raw.desyncMethod : '');
+  const methods = rawMethod
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+
+  const tcpPorts = typeof raw.httpPorts === 'string'
+    ? raw.httpPorts.replace(/\s+/g, '')
+    : (typeof raw.tcpPorts === 'string' ? raw.tcpPorts : '');
+  const udpPorts = typeof raw.udpPorts === 'string' && raw.udpPorts.trim()
+    ? raw.udpPorts.replace(/\s+/g, '')
+    : (raw.quicUdpHandling ? '443' : '');
+
+  const fakeTtl = typeof raw.fakeTtl === 'number' && Number.isFinite(raw.fakeTtl) ? raw.fakeTtl : 0;
+  const ttlMode = raw.autoTtl ? 'auto' : (fakeTtl > 0 ? 'fixed' : 'default');
+  const repeats =
+    typeof raw.desyncRepeats === 'number' && Number.isInteger(raw.desyncRepeats) && raw.desyncRepeats > 0
+      ? raw.desyncRepeats
+      : undefined;
+  const fooling = Array.isArray(raw.desyncFooling)
+    ? raw.desyncFooling.filter((item): item is string => typeof item === 'string')
+    : [];
+  const splitPosition =
+    typeof raw.splitPosition === 'number' && Number.isInteger(raw.splitPosition) && raw.splitPosition !== 0
+      ? String(raw.splitPosition)
+      : (typeof raw.splitPosition === 'string' && raw.splitPosition.trim() ? raw.splitPosition.trim() : undefined);
+  const windowSize =
+    typeof raw.tcpWindowSize === 'number' && Number.isInteger(raw.tcpWindowSize) && raw.tcpWindowSize > 0
+      ? String(raw.tcpWindowSize)
+      : undefined;
+
+  const passthrough: string[] = Array.isArray(raw.passthroughArgs)
+    ? raw.passthroughArgs.filter((item): item is string => typeof item === 'string')
+    : [];
+  if (raw.anyProtocol && !passthrough.includes('--dpi-desync-any-protocol')) {
+    passthrough.push('--dpi-desync-any-protocol');
+  }
+  if (typeof raw.desyncCutoff === 'string' && raw.desyncCutoff.trim()) {
+    const flag = `--dpi-desync-cutoff=${raw.desyncCutoff.trim()}`;
+    if (!passthrough.some((item) => item.startsWith('--dpi-desync-cutoff='))) {
+      passthrough.push(flag);
+    }
+  }
+  if (typeof raw.splitHttpReq === 'string' && raw.splitHttpReq.trim()) {
+    const flag = `--dpi-desync-split-http-req=${raw.splitHttpReq.trim()}`;
+    if (!passthrough.some((item) => item.startsWith('--dpi-desync-split-http-req='))) {
+      passthrough.push(flag);
+    }
+  }
+  if (typeof raw.splitTls === 'string' && raw.splitTls.trim()) {
+    const flag = `--dpi-desync-split-tls=${raw.splitTls.trim()}`;
+    if (!passthrough.some((item) => item.startsWith('--dpi-desync-split-tls='))) {
+      passthrough.push(flag);
+    }
+  }
+
+  return {
+    methods,
+    tcpPorts,
+    udpPorts,
+    ttlMode,
+    ...(ttlMode === 'fixed' ? { ttlValue: fakeTtl } : {}),
+    ...(repeats !== undefined ? { repeats } : {}),
+    fooling,
+    ...(splitPosition !== undefined ? { splitPosition } : {}),
+    ...(windowSize !== undefined ? { windowSize } : {}),
+    passthrough,
+  };
+}
+
 export function migratePersistedEngineState(persistedState: unknown): PersistedState {
   if (!persistedState || typeof persistedState !== 'object' || Array.isArray(persistedState)) {
     throw new Error('Persisted settings schema is not an object.');
@@ -90,7 +176,7 @@ export function migratePersistedEngineState(persistedState: unknown): PersistedS
   if (state.advancedConfig && typeof state.advancedConfig === 'object' && !Array.isArray(state.advancedConfig)) {
     const advancedCopy: PersistedState = { ...(state.advancedConfig as PersistedState) };
     stripPhantomKeys(advancedCopy);
-    state.advancedConfig = advancedCopy;
+    state.advancedConfig = normalizeLegacyAdvancedConfig(advancedCopy);
   }
 
   // Forwarder running state is ephemeral session state; never persist across restarts.

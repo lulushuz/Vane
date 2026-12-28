@@ -1,33 +1,12 @@
 import type {
   AdvancedCapabilities,
-  AdvancedConfig,
   AdvancedConfigCandidate,
   AdvancedParseDiagnostic,
   AdvancedParseResult,
   ValidatedPassthroughArg,
+  VerifiedAdvancedConfig,
 } from '../types/advanced';
-import { DEFAULT_ADVANCED_CONFIG } from '../types/advanced';
-
-const KNOWN_STRATEGIES = new Set([
-  'none',
-  'syndata',
-  'rst',
-  'rstack',
-  'fake',
-  'fakeknown',
-  'split',
-  'split2',
-  'multisplit',
-  'disorder',
-  'multidisorder',
-  'hostfake',
-  'fakedsplit',
-  'destopt',
-  'ipfrag1',
-  'ipfrag2',
-  'udplen',
-  'tamper',
-]);
+import { formatPortRanges } from './advancedValidator';
 
 const FORBIDDEN_UNSUPPORTED_FLAGS = new Set([
   '--mss',
@@ -48,6 +27,8 @@ const FORBIDDEN_UNSUPPORTED_FLAGS = new Set([
   '--tcp-window-size',
 ]);
 
+const SPLIT_SELECTOR_PATTERN = /^(?:method|host|endhost|sld|endsld|midsld|sniext)(?:[+-]\d+)?$/;
+
 const valueAfterEquals = (arg: string): string => {
   const separator = arg.indexOf('=');
   return separator >= 0 ? arg.slice(separator + 1) : '';
@@ -59,6 +40,62 @@ const parseIntegerStrict = (val: string): number | null => {
   const num = Number(trimmed);
   return Number.isSafeInteger(num) ? num : null;
 };
+
+export function hasPassthroughFlag(passthrough: readonly string[], flag: string): boolean {
+  return passthrough.includes(flag);
+}
+
+export function setPassthroughBooleanFlag(
+  passthrough: readonly string[],
+  flag: string,
+  enabled: boolean,
+): string[] {
+  const filtered = passthrough.filter((item) => item !== flag);
+  return enabled ? [...filtered, flag] : filtered;
+}
+
+export function getPassthroughFlagValue(passthrough: readonly string[], prefix: string): string {
+  const match = passthrough.find((item) => item.startsWith(prefix));
+  return match ? match.slice(prefix.length) : '';
+}
+
+export function setPassthroughFlagValue(
+  passthrough: readonly string[],
+  prefix: string,
+  value: string,
+): string[] {
+  const filtered = passthrough.filter((item) => !item.startsWith(prefix));
+  const trimmed = value.trim();
+  return trimmed ? [...filtered, `${prefix}${trimmed}`] : filtered;
+}
+
+export function formatSplitPosition(
+  split: VerifiedAdvancedConfig['split'],
+): string | undefined {
+  const pos = split?.position;
+  if (!pos) return undefined;
+  if (pos.kind === 'absolute') return String(pos.value);
+  if (pos.offset > 0) return `${pos.selector}+${pos.offset}`;
+  if (pos.offset < 0) return `${pos.selector}${pos.offset}`;
+  return pos.selector;
+}
+
+export function verifiedAdvancedConfigToCandidate(
+  config: VerifiedAdvancedConfig,
+): AdvancedConfigCandidate {
+  return {
+    methods: [...config.methods],
+    tcpPorts: formatPortRanges(config.traffic.tcp),
+    udpPorts: formatPortRanges(config.traffic.udp),
+    ttlMode: config.ttl.mode,
+    ttlValue: config.ttl.mode === 'fixed' ? config.ttl.value : undefined,
+    repeats: config.repeats,
+    fooling: [...config.fooling],
+    splitPosition: formatSplitPosition(config.split),
+    windowSize: config.windowSize ? String(config.windowSize.value) : undefined,
+    passthrough: config.passthrough.map(String),
+  };
+}
 
 export function parseAdvancedArguments(
   args: readonly string[],
@@ -106,6 +143,7 @@ export function parseAdvancedArguments(
         .filter(Boolean);
     } else if (trimmed === '--dpi-desync-autottl') {
       ttlMode = 'auto';
+      ttlValue = undefined;
     } else if (trimmed.startsWith('--dpi-desync-ttl=')) {
       const parsed = parseIntegerStrict(valueAfterEquals(trimmed));
       if (parsed === null) {
@@ -138,7 +176,7 @@ export function parseAdvancedArguments(
         .filter(Boolean);
     } else if (trimmed.startsWith('--dpi-desync-split-pos=')) {
       const val = valueAfterEquals(trimmed);
-      if (!/^-?\d+$/.test(val) && !val.startsWith('sniext')) {
+      if (!/^-?\d+$/.test(val) && !SPLIT_SELECTOR_PATTERN.test(val)) {
         diagnostics.push({
           argument: trimmed,
           code: 'MALFORMED_INTEGER',
@@ -174,205 +212,4 @@ export function parseAdvancedArguments(
     diagnostics,
     lossless,
   };
-}
-
-// Backward compatibility legacy interface for UI components
-export function parseArgsToConfig(args: string[]): AdvancedConfig {
-  const config: AdvancedConfig = {
-    ...DEFAULT_ADVANCED_CONFIG,
-    desyncFooling: [],
-    passthroughArgs: [],
-    invalidArgs: [],
-  };
-
-  for (const arg of args) {
-    if (arg.startsWith('--dpi-desync=')) {
-      const val = valueAfterEquals(arg);
-      if (KNOWN_STRATEGIES.has(val)) {
-        config.desyncMethod = val;
-      } else {
-        config.desyncMethod = 'custom';
-        config.customDesyncMethod = val;
-      }
-    } else if (
-      arg.startsWith('--dpi-desync-http=') ||
-      arg.startsWith('--dpi-desync-https=') ||
-      arg.startsWith('--dpi-desync-quic=') ||
-      arg.startsWith('--dpi-desync2=') ||
-      arg.startsWith('--dpi-desync-ttl-ext=') ||
-      arg.startsWith('--dpi-desync-split-pos-http-req=') ||
-      arg.startsWith('--dpi-desync-split-pos-tls=') ||
-      arg.startsWith('--dpi-desync-fake-tls-sni=') ||
-      arg.startsWith('--mss=') ||
-      arg.startsWith('--tcp-window-size=') ||
-      arg.startsWith('--bind-addr=') ||
-      arg.startsWith('--ipset=') ||
-      arg.startsWith('--socks=')
-    ) {
-      config.invalidArgs.push(arg);
-    } else if (arg.startsWith('--dpi-desync-cutoff=')) {
-      config.desyncCutoff = valueAfterEquals(arg);
-    } else if (arg.startsWith('--dpi-desync-split-pos=')) {
-      const parsed = parseIntegerStrict(valueAfterEquals(arg));
-      if (parsed === null) {
-        config.invalidArgs.push(arg);
-      } else {
-        config.splitPosition = parsed;
-      }
-    } else if (arg.startsWith('--dpi-desync-repeats=')) {
-      const parsed = parseIntegerStrict(valueAfterEquals(arg));
-      if (parsed === null) {
-        config.invalidArgs.push(arg);
-      } else {
-        config.desyncRepeats = parsed;
-      }
-    } else if (arg.startsWith('--dpi-desync-fooling=')) {
-      config.desyncFooling = valueAfterEquals(arg)
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-    } else if (arg.startsWith('--dpi-desync-ttl=')) {
-      const parsed = parseIntegerStrict(valueAfterEquals(arg));
-      if (parsed === null) {
-        config.invalidArgs.push(arg);
-      } else {
-        config.fakeTtl = parsed;
-        config.autoTtl = false;
-      }
-    } else if (arg === '--dpi-desync-autottl') {
-      config.autoTtl = true;
-    } else if (arg.startsWith('--dpi-desync-split-http-req=')) {
-      config.splitHttpReq = valueAfterEquals(arg);
-    } else if (arg.startsWith('--dpi-desync-split-tls=')) {
-      config.splitTls = valueAfterEquals(arg);
-    } else if (arg.startsWith('--dpi-desync-fake-http=')) {
-      config.fakeHttpPayload = valueAfterEquals(arg);
-    } else if (arg.startsWith('--dpi-desync-fake-tls=')) {
-      config.fakeTlsPayload = valueAfterEquals(arg);
-    } else if (arg.startsWith('--dpi-desync-fake-quic=')) {
-      config.fakeQuicPayload = valueAfterEquals(arg);
-    } else if (arg.startsWith('--wssize=')) {
-      const parsed = parseIntegerStrict(valueAfterEquals(arg));
-      if (parsed === null) {
-        config.invalidArgs.push(arg);
-      } else {
-        config.tcpWindowSize = parsed;
-      }
-    } else if (arg.startsWith('--wf-tcp=')) {
-      config.httpPorts = valueAfterEquals(arg).replace(/,/g, ', ');
-    } else if (arg.startsWith('--wf-udp=')) {
-      config.quicUdpHandling = true;
-      config.udpPorts = valueAfterEquals(arg);
-    } else if (arg === '--dpi-desync-any-protocol') {
-      config.anyProtocol = true;
-    } else {
-      config.passthroughArgs.push(arg);
-    }
-  }
-
-  return config;
-}
-
-export function serializeConfigToArgs(config?: Partial<AdvancedConfig>): string[] {
-  if (!config) return [];
-  const args: string[] = [];
-
-  if (config.httpPorts) {
-    args.push(`--wf-tcp=${config.httpPorts.replace(/\s+/g, '')}`);
-  }
-  if (config.udpPorts) {
-    args.push(`--wf-udp=${config.udpPorts.replace(/\s+/g, '')}`);
-  } else if (config.quicUdpHandling) {
-    args.push('--wf-udp=443');
-  }
-
-  if (
-    config.tcpWindowSize &&
-    Number.isFinite(config.tcpWindowSize) &&
-    Number.isInteger(config.tcpWindowSize) &&
-    config.tcpWindowSize > 0
-  ) {
-    args.push(`--wssize=${config.tcpWindowSize}`);
-  }
-
-  const strategyVal =
-    config.desyncMethod === 'custom'
-      ? config.customDesyncMethod || 'multisplit'
-      : config.desyncMethod;
-
-  if (strategyVal && strategyVal !== 'none') {
-    args.push(`--dpi-desync=${strategyVal}`);
-  }
-
-  if (config.anyProtocol) {
-    args.push('--dpi-desync-any-protocol');
-  }
-
-  if (config.desyncCutoff) {
-    args.push(`--dpi-desync-cutoff=${config.desyncCutoff}`);
-  }
-
-  if (
-    config.splitPosition &&
-    Number.isFinite(config.splitPosition) &&
-    Number.isInteger(config.splitPosition) &&
-    config.splitPosition > 0
-  ) {
-    args.push(`--dpi-desync-split-pos=${config.splitPosition}`);
-  }
-
-  if (config.splitHttpReq) {
-    args.push(`--dpi-desync-split-http-req=${config.splitHttpReq}`);
-  }
-  if (config.splitTls) {
-    args.push(`--dpi-desync-split-tls=${config.splitTls}`);
-  }
-
-  if (config.fakeHttpPayload) {
-    args.push(`--dpi-desync-fake-http=${config.fakeHttpPayload}`);
-  }
-  if (config.fakeTlsPayload) {
-    args.push(`--dpi-desync-fake-tls=${config.fakeTlsPayload}`);
-  }
-  if (config.fakeQuicPayload) {
-    args.push(`--dpi-desync-fake-quic=${config.fakeQuicPayload}`);
-  }
-
-  if (
-    config.desyncRepeats &&
-    Number.isFinite(config.desyncRepeats) &&
-    Number.isInteger(config.desyncRepeats) &&
-    config.desyncRepeats > 1
-  ) {
-    args.push(`--dpi-desync-repeats=${config.desyncRepeats}`);
-  }
-
-  if (Array.isArray(config.desyncFooling) && config.desyncFooling.length > 0) {
-    args.push(`--dpi-desync-fooling=${config.desyncFooling.join(',')}`);
-  }
-
-  if (config.autoTtl) {
-    args.push('--dpi-desync-autottl');
-  } else if (
-    config.fakeTtl &&
-    Number.isFinite(config.fakeTtl) &&
-    Number.isInteger(config.fakeTtl) &&
-    config.fakeTtl > 0
-  ) {
-    args.push(`--dpi-desync-ttl=${config.fakeTtl}`);
-  }
-
-  if (Array.isArray(config.passthroughArgs)) {
-    const emittedExact = new Set(args);
-    const emittedPrefixes = new Set(args.map((a) => a.split('=')[0]));
-
-    for (const passthroughArg of config.passthroughArgs) {
-      const prefix = passthroughArg.split('=')[0];
-      if (!emittedExact.has(passthroughArg) && !emittedPrefixes.has(prefix)) {
-        args.push(passthroughArg);
-      }
-    }
-  }
-
-  return args;
 }

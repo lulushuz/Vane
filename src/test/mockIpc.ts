@@ -12,7 +12,7 @@ import { vi } from 'vitest';
 import { ipcSyncCoordinator } from '../services/ipcSyncCoordinator';
 import { applyExternalStoreSync } from '../store/engineStore';
 import { resetStorageAdapterCache } from '../store/storageAdapter';
-import { DEFAULT_ADVANCED_CONFIG } from '../types/advanced';
+import { DEFAULT_ADVANCED_CANDIDATE } from '../types/advanced';
 import { DEFAULT_HEALTH_CHECK_TARGET } from '../types/ipc';
 
 export interface InvocationCall {
@@ -141,7 +141,7 @@ export function resetStoreToDefaults() {
     selectedDnsId: '',
     dnsCustomPrimary: '',
     dnsCustomSecondary: '',
-    advancedConfig: DEFAULT_ADVANCED_CONFIG,
+    advancedConfig: DEFAULT_ADVANCED_CANDIDATE,
     bypassMode: 'all',
     domainList: '',
     whitelistDomains: [],

@@ -1,60 +1,73 @@
 import { ServerCrash } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
 import { Toggle } from '../ui/Toggle';
-import { NumberInput } from '../ui/NumberInput';
 import { CustomSelect, type CustomSelectOption } from '../../CustomSelect/CustomSelect';
 import { useEngineStore } from '../../../store/engineStore';
-import type { AdvancedConfig } from '../../../store/engineStore';
+import type { AdvancedCapabilities, AdvancedConfigCandidate } from '../../../types/advanced';
+import {
+  getPassthroughFlagValue,
+  hasPassthroughFlag,
+  setPassthroughBooleanFlag,
+  setPassthroughFlagValue,
+} from '../../../utils/argsParser';
 
 interface Props {
-  config: AdvancedConfig;
-  update: <K extends keyof AdvancedConfig>(key: K, value: AdvancedConfig[K]) => void;
+  config: AdvancedConfigCandidate;
+  capabilities: AdvancedCapabilities | null;
+  update: <K extends keyof AdvancedConfigCandidate>(key: K, value: AdvancedConfigCandidate[K]) => void;
 }
 
-export function DpiDesyncCard({ config: c, update }: Props) {
-  const language = useEngineStore((s) => s.language);
+const METHOD_LABELS: Record<string, string> = {
+  none: 'None',
+  syndata: 'Syndata',
+  rst: 'RST',
+  rstack: 'RST+ACK',
+  fake: 'Fake',
+  fakeknown: 'FakeKnown',
+  split: 'Split',
+  split2: 'Split2',
+  multisplit: 'MultiSplit',
+  disorder: 'Disorder',
+  multidisorder: 'MultiDisorder',
+  hostfake: 'HostFake',
+  fakedsplit: 'FakedSplit',
+  destopt: 'DestOpt',
+  ipfrag1: 'IPFrag1',
+  ipfrag2: 'IPFrag2',
+  udplen: 'UDPLen',
+  tamper: 'Tamper',
+};
 
+export function DpiDesyncCard({ config: c, capabilities, update }: Props) {
+  const language = useEngineStore((s) => s.language);
   const isTr = language === 'tr';
   const noneLabel = isTr ? 'Yok' : 'None';
 
-  const baseDesyncOptions: CustomSelectOption<string>[] = [
-    { value: 'none', label: noneLabel },
-    { value: 'fake', label: 'Fake' },
-    { value: 'multisplit', label: 'MultiSplit' },
-    { value: 'multidisorder', label: 'MultiDisorder' },
-    { value: 'fakedsplit', label: 'FakedSplit' },
-    { value: 'fakeddisorder', label: 'FakedDisorder' },
-    { value: 'hostfakesplit', label: 'HostFakeSplit' },
-    { value: 'syndata', label: 'Syndata' },
-  ];
+  const supportedMethods = capabilities
+    ? Object.entries(capabilities.methods)
+        .filter(([, status]) => status.state !== 'unsupported')
+        .map(([name]) => name)
+    : Object.keys(METHOD_LABELS);
 
-  const generalDesyncOptions: CustomSelectOption<string>[] = [
-    ...baseDesyncOptions,
-    { value: 'custom', label: 'Custom' },
-  ];
-  if (
-    c.desyncMethod &&
-    !generalDesyncOptions.some((option) => option.value === c.desyncMethod)
-  ) {
-    generalDesyncOptions.push({ value: c.desyncMethod, label: c.desyncMethod });
-  }
+  const methodOptions: CustomSelectOption<string>[] = supportedMethods.map((method) => ({
+    value: method,
+    label: method === 'none' ? noneLabel : (METHOD_LABELS[method] ?? method),
+  }));
+  methodOptions.push({ value: 'custom', label: isTr ? 'Özel Kombinasyon' : 'Custom Combo' });
 
-  const quicDesyncOptions: CustomSelectOption<string>[] = [
-    { value: 'none', label: noneLabel },
-    { value: 'split', label: 'Split' },
-    { value: 'disorder', label: 'Disorder' },
-    { value: 'fake', label: 'Fake' },
-  ];
+  const joinedMethods = c.methods.join(',');
+  const isCustomCombo = c.methods.length > 1 || (c.methods.length === 1 && !supportedMethods.includes(c.methods[0]));
+  const selectedMethodValue = c.methods.length === 0
+    ? 'none'
+    : (isCustomCombo ? 'custom' : c.methods[0]);
 
-  const secondStageOptions: CustomSelectOption<string>[] = [
-    { value: 'none', label: noneLabel },
-    { value: 'split', label: 'Split' },
-    { value: 'split2', label: 'Split2' },
-    { value: 'disorder', label: 'Disorder' },
-    { value: 'fake', label: 'Fake' },
-    { value: 'oob', label: 'OOB' },
-    { value: 'syndata', label: 'Syndata' },
-  ];
+  const anyProtocol = hasPassthroughFlag(c.passthrough, '--dpi-desync-any-protocol');
+  const desyncCutoff = getPassthroughFlagValue(c.passthrough, '--dpi-desync-cutoff=');
+  const splitHttpReq = getPassthroughFlagValue(c.passthrough, '--dpi-desync-split-http-req=') || 'none';
+  const splitTls = getPassthroughFlagValue(c.passthrough, '--dpi-desync-split-tls=') || 'none';
+
+  const splitCapability = capabilities?.options.splitPosition;
+  const showSplitPosition = !splitCapability || splitCapability.state !== 'unsupported';
 
   const httpSplitOptions: CustomSelectOption<string>[] = [
     { value: 'none', label: noneLabel },
@@ -75,37 +88,61 @@ export function DpiDesyncCard({ config: c, update }: Props) {
         <h3>{isTr ? 'DPI Desenkronizasyon Yöntemleri' : 'DPI Desynchronization'}</h3>
       </div>
       <div className={styles.settingsList}>
-        {/* General Desync Method */}
         <div className={styles.settingRow}>
           <div className={styles.settingInfo}>
             <label>{isTr ? 'Genel Yöntem' : 'General Method'}</label>
-            <span>{isTr ? 'Genel paket bölme veya manipülasyon taktiği. (--dpi-desync)' : 'General packet splitting or corruption tactic. (--dpi-desync)'}</span>
+            <span>{isTr ? 'Genel paket bölme veya manipülasyon taktiği. (--dpi-desync)' : 'General packet splitting or manipulation tactic. (--dpi-desync)'}</span>
           </div>
           <div className={styles.flexCol}>
             <CustomSelect
               compact
               className={styles.selectControl}
-              value={c.desyncMethod}
-              options={generalDesyncOptions}
+              value={selectedMethodValue}
+              options={methodOptions}
               ariaLabel={isTr ? 'Genel Yöntem' : 'General Method'}
-              onChange={(v) => update('desyncMethod', v)}
+              onChange={(value) => {
+                if (value === 'none') {
+                  update('methods', []);
+                } else if (value === 'custom') {
+                  update('methods', c.methods.length > 0 ? c.methods : ['fake', 'multidisorder']);
+                } else {
+                  update('methods', [value]);
+                }
+              }}
             />
-            {c.desyncMethod === 'custom' && (
-              <input type="text" className={`${styles.textInput} ${styles.mt2}`} placeholder="örn: fake,multidisorder" value={c.customDesyncMethod} onChange={(e) => update('customDesyncMethod', e.target.value)} />
+            {isCustomCombo && (
+              <input
+                type="text"
+                className={`${styles.textInput} ${styles.mt2}`}
+                placeholder="fake,multidisorder"
+                aria-label={isTr ? 'Özel desync yöntemleri' : 'Custom desync methods'}
+                value={joinedMethods}
+                onChange={(e) => {
+                  const next = e.target.value
+                    .split(',')
+                    .map((item) => item.trim())
+                    .filter(Boolean);
+                  update('methods', next);
+                }}
+              />
             )}
           </div>
         </div>
 
-        {/* Any Protocol */}
         <div className={styles.settingRow}>
           <div className={styles.settingInfo}>
             <label>{isTr ? 'Tüm Protokoller' : 'Any Protocol'}</label>
             <span>{isTr ? 'Sadece HTTP/S değil, tüm giden protokollere uygula. (--dpi-desync-any-protocol)' : 'Apply to all outbound protocols, not just HTTP/S. (--dpi-desync-any-protocol)'}</span>
           </div>
-          <Toggle checked={c.anyProtocol} onChange={(v) => update('anyProtocol', v)} />
+          <Toggle
+            checked={anyProtocol}
+            ariaLabel={isTr ? 'Tüm Protokoller' : 'Any Protocol'}
+            onChange={(enabled) =>
+              update('passthrough', setPassthroughBooleanFlag(c.passthrough, '--dpi-desync-any-protocol', enabled))
+            }
+          />
         </div>
 
-        {/* Cutoff */}
         <div className={styles.settingRow}>
           <div className={styles.settingInfo}>
             <label>{isTr ? 'Desync Kesme Limiti (Cutoff)' : 'Desync Cutoff'}</label>
@@ -114,91 +151,41 @@ export function DpiDesyncCard({ config: c, update }: Props) {
           <input
             type="text"
             className={styles.textInput}
-            value={c.desyncCutoff}
-            onChange={(e) => update('desyncCutoff', e.target.value)}
+            value={desyncCutoff}
+            aria-label={isTr ? 'Desync Kesme Limiti' : 'Desync Cutoff'}
+            onChange={(e) =>
+              update('passthrough', setPassthroughFlagValue(c.passthrough, '--dpi-desync-cutoff=', e.target.value))
+            }
             placeholder="e.g. d3"
             pattern="[nds][0-9]+"
           />
         </div>
 
-        {/* HTTP Specific desync */}
-        <div className={styles.settingRow}>
-          <div className={styles.settingInfo}>
-            <label>{isTr ? 'HTTP Özel Yöntemi' : 'HTTP Specific Strategy'}</label>
-            <span>{isTr ? 'Paketle gelen winws bu bayrağı desteklemediği için kullanılamaz.' : 'Unavailable because the bundled winws does not support this flag.'}</span>
+        {showSplitPosition && (
+          <div className={styles.settingRow}>
+            <div className={styles.settingInfo}>
+              <label>{isTr ? 'Genel Bölme Konumu' : 'General Split Position'}</label>
+              <span>
+                {isTr
+                  ? 'Byte konumu veya seçici (örn: 1, host, sniext+1). (--dpi-desync-split-pos)'
+                  : 'Byte position or selector (e.g. 1, host, sniext+1). (--dpi-desync-split-pos)'}
+                {splitCapability?.state === 'experimental' ? ` [${splitCapability.reason || 'Experimental'}]` : ''}
+              </span>
+            </div>
+            <input
+              type="text"
+              className={styles.textInput}
+              value={c.splitPosition ?? ''}
+              aria-label={isTr ? 'Genel Bölme Konumu' : 'General Split Position'}
+              placeholder="e.g. 1 or sniext+1"
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                update('splitPosition', raw || undefined);
+              }}
+            />
           </div>
-          <CustomSelect
-            compact
-            disabled
-            className={styles.selectControl}
-            value={c.desyncHttp ?? 'none'}
-            options={baseDesyncOptions}
-            ariaLabel={isTr ? 'HTTP Özel Yöntemi' : 'HTTP Specific Strategy'}
-            onChange={(v) => update('desyncHttp', v)}
-          />
-        </div>
+        )}
 
-        {/* HTTPS (TLS) Specific desync */}
-        <div className={styles.settingRow}>
-          <div className={styles.settingInfo}>
-            <label>{isTr ? 'HTTPS (TLS) Özel Yöntemi' : 'HTTPS (TLS) Specific Strategy'}</label>
-            <span>{isTr ? 'Paketle gelen winws bu bayrağı desteklemediği için kullanılamaz.' : 'Unavailable because the bundled winws does not support this flag.'}</span>
-          </div>
-          <CustomSelect
-            compact
-            disabled
-            className={styles.selectControl}
-            value={c.desyncHttps ?? 'none'}
-            options={baseDesyncOptions}
-            ariaLabel={isTr ? 'HTTPS (TLS) Özel Yöntemi' : 'HTTPS (TLS) Specific Strategy'}
-            onChange={(v) => update('desyncHttps', v)}
-          />
-        </div>
-
-        {/* QUIC Specific desync */}
-        <div className={styles.settingRow}>
-          <div className={styles.settingInfo}>
-            <label>{isTr ? 'QUIC Özel Yöntemi' : 'QUIC Specific Strategy'}</label>
-            <span>{isTr ? 'Paketle gelen winws bu bayrağı desteklemediği için kullanılamaz.' : 'Unavailable because the bundled winws does not support this flag.'}</span>
-          </div>
-          <CustomSelect
-            compact
-            disabled
-            className={styles.selectControl}
-            value={c.desyncQuic ?? 'none'}
-            options={quicDesyncOptions}
-            ariaLabel={isTr ? 'QUIC Özel Yöntemi' : 'QUIC Specific Strategy'}
-            onChange={(v) => update('desyncQuic', v)}
-          />
-        </div>
-
-        {/* Second Stage Desync */}
-        <div className={styles.settingRow}>
-          <div className={styles.settingInfo}>
-            <label>{isTr ? 'İkinci Aşama Desync' : 'Second Stage Desync'}</label>
-            <span>{isTr ? 'Paketle gelen winws bu bayrağı desteklemediği için kullanılamaz.' : 'Unavailable because the bundled winws does not support this flag.'}</span>
-          </div>
-          <CustomSelect
-            compact
-            disabled
-            className={styles.selectControl}
-            value={c.desync2 ?? 'none'}
-            options={secondStageOptions}
-            ariaLabel={isTr ? 'İkinci Aşama Desync' : 'Second Stage Desync'}
-            onChange={(v) => update('desync2', v)}
-          />
-        </div>
-
-        {/* Split Position (General) */}
-        <div className={styles.settingRow}>
-          <div className={styles.settingInfo}>
-            <label>{isTr ? 'Genel Bölme Konumu' : 'General Split Position'}</label>
-            <span>{isTr ? 'Paketin bölüneceği genel byte konumu. (--dpi-desync-split-pos)' : 'At which byte the general packets are split. (--dpi-desync-split-pos)'}</span>
-          </div>
-          <NumberInput value={c.splitPosition} min={1} max={1500} onChange={(v) => update('splitPosition', v)} />
-        </div>
-
-        {/* HTTP Split Type */}
         <div className={styles.settingRow}>
           <div className={styles.settingInfo}>
             <label>{isTr ? 'HTTP Bölme Türü' : 'HTTP Split Type'}</label>
@@ -207,23 +194,18 @@ export function DpiDesyncCard({ config: c, update }: Props) {
           <CustomSelect
             compact
             className={styles.selectControl}
-            value={c.splitHttpReq}
+            value={splitHttpReq}
             options={httpSplitOptions}
             ariaLabel={isTr ? 'HTTP Bölme Türü' : 'HTTP Split Type'}
-            onChange={(v) => update('splitHttpReq', v)}
+            onChange={(val) =>
+              update(
+                'passthrough',
+                setPassthroughFlagValue(c.passthrough, '--dpi-desync-split-http-req=', val === 'none' ? '' : val),
+              )
+            }
           />
         </div>
 
-        {/* HTTP Split Position */}
-        <div className={styles.settingRow}>
-          <div className={styles.settingInfo}>
-            <label>{isTr ? 'HTTP Bölme Konumu' : 'HTTP Split Position'}</label>
-            <span>{isTr ? 'Bu ayrı konum bayrağı paketle gelen winws tarafından desteklenmiyor.' : 'This separate position flag is not supported by the bundled winws.'}</span>
-          </div>
-          <NumberInput disabled value={parseInt(c.splitPosHttpReq || '0', 10)} min={0} max={1500} onChange={(v) => update('splitPosHttpReq', String(v))} />
-        </div>
-
-        {/* TLS Split Type */}
         <div className={styles.settingRow}>
           <div className={styles.settingInfo}>
             <label>{isTr ? 'TLS Bölme Türü' : 'TLS Split Type'}</label>
@@ -232,20 +214,16 @@ export function DpiDesyncCard({ config: c, update }: Props) {
           <CustomSelect
             compact
             className={styles.selectControl}
-            value={c.splitTls}
+            value={splitTls}
             options={tlsSplitOptions}
             ariaLabel={isTr ? 'TLS Bölme Türü' : 'TLS Split Type'}
-            onChange={(v) => update('splitTls', v)}
+            onChange={(val) =>
+              update(
+                'passthrough',
+                setPassthroughFlagValue(c.passthrough, '--dpi-desync-split-tls=', val === 'none' ? '' : val),
+              )
+            }
           />
-        </div>
-
-        {/* TLS Split Position */}
-        <div className={styles.settingRow}>
-          <div className={styles.settingInfo}>
-            <label>{isTr ? 'TLS Bölme Konumu' : 'TLS Split Position'}</label>
-            <span>{isTr ? 'Bu ayrı konum bayrağı paketle gelen winws tarafından desteklenmiyor.' : 'This separate position flag is not supported by the bundled winws.'}</span>
-          </div>
-          <NumberInput disabled value={parseInt(c.splitPosTls || '0', 10)} min={0} max={1500} onChange={(v) => update('splitPosTls', String(v))} />
         </div>
       </div>
     </div>

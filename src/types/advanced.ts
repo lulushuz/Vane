@@ -142,60 +142,12 @@ export interface AdvancedParseResult {
   lossless: boolean;
 }
 
-export interface AdvancedConfig {
-  httpPorts: string;
-  quicUdpHandling: boolean;
-  udpPorts?: string;
-  desyncMethod: string;
-  customDesyncMethod: string;
-  autoTtl: boolean;
-  fakeTtl: number;
-  desyncRepeats: number;
-  desyncFooling: string[];
-  splitPosition: number;
-  tcpWindowSize: number;
-  anyProtocol: boolean;
-  desyncCutoff: string;
-  splitHttpReq: string;
-  splitTls: string;
-  fakeHttpPayload: string;
-  fakeTlsPayload: string;
-  fakeQuicPayload: string;
-  passthroughArgs: string[];
-  invalidArgs: string[];
-
-  // Unsupported phantom fields preserved as optional for UI contract compatibility
-  desyncHttp?: string;
-  desyncHttps?: string;
-  desyncQuic?: string;
-  desync2?: string;
-  splitPosHttpReq?: string;
-  splitPosTls?: string;
-  fakeTtlExt?: string;
-  mssFix?: number;
-  fakeTlsSni?: string;
-  bindInterface?: string;
-}
-
-export const DEFAULT_ADVANCED_CONFIG: AdvancedConfig = {
-  httpPorts: '80, 443',
-  quicUdpHandling: true,
-  udpPorts: '',
-  desyncMethod: 'fake,multidisorder',
-  customDesyncMethod: '',
-  autoTtl: true,
-  fakeTtl: 0,
-  desyncRepeats: 0,
-  desyncFooling: ['badseq'],
-  splitPosition: 1,
-  tcpWindowSize: 0,
-  anyProtocol: true,
-  desyncCutoff: 'd3',
-  splitHttpReq: '',
-  splitTls: '',
-  fakeHttpPayload: '',
-  fakeTlsPayload: '',
-  fakeQuicPayload: '',
-  passthroughArgs: [],
-  invalidArgs: [],
+export const DEFAULT_ADVANCED_CANDIDATE: AdvancedConfigCandidate = {
+  methods: ['fake', 'multidisorder'],
+  tcpPorts: '80,443',
+  udpPorts: '443',
+  ttlMode: 'auto',
+  fooling: ['badseq'],
+  splitPosition: '1',
+  passthrough: ['--dpi-desync-any-protocol', '--dpi-desync-cutoff=d3'],
 };

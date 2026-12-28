@@ -1,7 +1,10 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { mockIpc, resetStoreToDefaults } from './mockIpc';
 import { useEngineStore } from '../store/engineStore';
-import { parseArgsToConfig, serializeConfigToArgs } from '../utils/argsParser';
+import { parseAdvancedArguments } from '../utils/argsParser';
+import { validateAdvancedConfig } from '../utils/advancedValidator';
+import { serializeVerifiedAdvancedConfig } from '../utils/advancedSerializer';
+import type { AdvancedCapabilities } from '../types/advanced';
 
 describe('Bug Reproducer Tests (P01 Behavior Freezing)', () => {
   beforeEach(() => {
@@ -77,12 +80,37 @@ describe('Bug Reproducer Tests (P01 Behavior Freezing)', () => {
   });
 
   it('BR-06 resolved: non-443 UDP port ranges survive Advanced parse and serialization', () => {
+    const caps: AdvancedCapabilities = {
+      platform: 'windows',
+      methods: { fake: { state: 'supported' } },
+      traffic: {
+        tcpFiltering: { state: 'supported' },
+        udpFiltering: { state: 'supported' },
+        customTcpPorts: { state: 'supported' },
+        customUdpPorts: { state: 'supported' },
+      },
+      options: {
+        autoTtl: { state: 'supported' },
+        fixedTtl: { state: 'supported' },
+        repeats: { state: 'supported' },
+        fooling: { state: 'supported' },
+        splitPosition: { state: 'supported' },
+        windowSize: { state: 'supported' },
+        mss: { state: 'unsupported' },
+        fakePayload: { state: 'unsupported' },
+        fakeTlsSni: { state: 'unsupported' },
+        bindAddress: { state: 'unsupported' },
+        ipset: { state: 'unsupported' },
+        tpws: { state: 'unsupported' },
+      },
+    };
     const rawArgs = ['--wf-tcp=80,443', '--wf-udp=50000-65535', '--dpi-desync=fake'];
-    const parsed = parseArgsToConfig(rawArgs);
-    const serialized = serializeConfigToArgs(parsed);
-
-    // --wf-udp=50000-65535 is preserved in reserialized output by new P09 parser
-    expect(serialized).toContain('--wf-udp=50000-65535');
+    const parsed = parseAdvancedArguments(rawArgs, caps);
+    const validated = validateAdvancedConfig(parsed.candidate, caps);
+    expect(validated.valid).toBe(true);
+    if (validated.valid) {
+      expect(serializeVerifiedAdvancedConfig(validated.config)).toContain('--wf-udp=50000-65535');
+    }
   });
 
   it('BR-07 resolved: late start completion cannot override a newer stop operation', async () => {

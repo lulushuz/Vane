@@ -11,8 +11,8 @@ import { createUiSlice } from './slices/uiSlice';
 import { createTauriStorage, primeCachedValue } from './storageAdapter';
 import type { AppTab, DnsProvider, EngineStore, LogLine } from './types';
 
-export { DEFAULT_ADVANCED_CONFIG } from '../types/advanced';
-export type { AdvancedConfig } from '../types/advanced';
+export { DEFAULT_ADVANCED_CANDIDATE } from '../types/advanced';
+export type { AdvancedConfigCandidate } from '../types/advanced';
 export type { AppTab, DnsProvider, EngineStore, LogLine };
 
 export const SETTINGS_STORAGE_KEY = 'vane-settings';
