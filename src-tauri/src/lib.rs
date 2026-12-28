@@ -90,6 +90,10 @@ fn kill_existing_winws() {
     );
 }
 
+pub(crate) fn should_autostart_dns_forwarder(settings: &crate::settings::RuntimeSettings) -> bool {
+    settings.kill_switch
+}
+
 /// Automatically resumes DPI bypass after an --autostart launch.
 /// Reads the persisted preset and starts the engine silently.
 async fn autostart_engine_with_last_preset(app: AppHandle) {
@@ -166,7 +170,7 @@ async fn autostart_engine_with_last_preset(app: AppHandle) {
         loader.find_preset(&preset_id)
     };
 
-    if settings.dns_forwarder_enabled || settings.kill_switch {
+    if should_autostart_dns_forwarder(&settings) {
         let endpoint = if settings.selected_dns_id == "google" {
             crate::dns::DoHEndpoint::Google
         } else {
@@ -524,5 +528,22 @@ mod startup_state_tests {
             std::sync::Arc::strong_count(&state.dns_transaction_manager),
             1
         );
+    }
+
+    #[test]
+    fn autostart_only_starts_forwarder_when_kill_switch_enabled() {
+        let forwarder_only = crate::settings::RuntimeSettings {
+            dns_forwarder_enabled: true,
+            kill_switch: false,
+            ..Default::default()
+        };
+        assert!(!should_autostart_dns_forwarder(&forwarder_only));
+
+        let with_kill_switch = crate::settings::RuntimeSettings {
+            dns_forwarder_enabled: false,
+            kill_switch: true,
+            ..Default::default()
+        };
+        assert!(should_autostart_dns_forwarder(&with_kill_switch));
     }
 }

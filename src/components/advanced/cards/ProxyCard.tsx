@@ -1,6 +1,7 @@
 import { Network } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
 import { useEngineStore } from '../../../store/engineStore';
+import { maskProxyCredentialsInText } from '../../../store/persistence';
 import { translations } from '../../../utils/translations';
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -29,9 +30,10 @@ export function ProxyCard() {
       setDraft(applied ? verified : proxySocks5);
     } catch (error) {
       setDraft(proxySocks5);
+      const safeError = maskProxyCredentialsInText(String(error));
       appendLog(language === 'tr'
-        ? `[ERROR] SOCKS5 proxy kaydedilmedi: ${error}`
-        : `[ERROR] SOCKS5 proxy was not saved: ${error}`, 'error');
+        ? `[ERROR] SOCKS5 proxy kaydedilmedi: ${safeError}`
+        : `[ERROR] SOCKS5 proxy was not saved: ${safeError}`, 'error');
     }
   };
 

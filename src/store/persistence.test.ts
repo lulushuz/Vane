@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PERSIST_SCHEMA_VERSION,
+  PHANTOM_ADVANCED_KEYS,
   activePatternDomains,
+  maskProxyCredentialsInText,
+  maskProxyForLog,
   migratePersistedEngineState,
   normalizePersistedDomains,
+  stripProxyCredentials,
 } from './persistence';
 
 describe('persisted settings migration', () => {
@@ -14,7 +19,7 @@ describe('persisted settings migration', () => {
     }
   });
 
-  it('migrates legacy domain lists without losing unrelated settings', () => {
+  it('migrates legacy domain lists, drops dnsForwarderEnabled, and preserves valid settings', () => {
     const migrated = migratePersistedEngineState({
       activePresetId: 'general-alt4',
       bypassMode: 'whitelist',
@@ -36,13 +41,46 @@ describe('persisted settings migration', () => {
       watchdog: true,
       killSwitch: true,
       advancedConfig: { splitPosition: 2 },
-      dnsForwarderEnabled: true,
+      advancedConfigSchemaVersion: PERSIST_SCHEMA_VERSION,
     });
+    expect(migrated.dnsForwarderEnabled).toBeUndefined();
+    expect('dnsForwarderEnabled' in migrated).toBe(false);
   });
 
-  it('does not enable a persisted forwarder value with the wrong type', () => {
-    expect(migratePersistedEngineState({ dnsForwarderEnabled: 'true' }))
-      .toMatchObject({ dnsForwarderEnabled: false });
+  it('strips all 17 phantom advanced keys from both root state and nested advancedConfig', () => {
+    const phantomFixture: Record<string, unknown> = {};
+    for (const key of PHANTOM_ADVANCED_KEYS) {
+      phantomFixture[key] = 'legacy-value';
+    }
+    const migrated = migratePersistedEngineState({
+      ...phantomFixture,
+      advancedConfig: {
+        splitPosition: 3,
+        ...phantomFixture,
+      },
+    });
+    const migratedAdvanced = migrated.advancedConfig as Record<string, unknown>;
+    expect(PHANTOM_ADVANCED_KEYS).toHaveLength(17);
+    for (const key of PHANTOM_ADVANCED_KEYS) {
+      expect(key in migrated).toBe(false);
+      expect(key in migratedAdvanced).toBe(false);
+    }
+    expect(migratedAdvanced.splitPosition).toBe(3);
+  });
+
+  it('strips legacy user:pass@ credentials (including / and @ in password) and masks logs', () => {
+    const migrated = migratePersistedEngineState({
+      proxySocks5: 'socks5h://u:p/a@s@127.0.0.1:9050',
+    });
+    expect(migrated.proxySocks5).toBe('socks5h://127.0.0.1:9050');
+    expect(stripProxyCredentials('user:p/a@ss@127.0.0.1:1080')).toBe('127.0.0.1:1080');
+    expect(maskProxyForLog('socks5h://alice:p/a@ss@127.0.0.1:9050')).toBe('socks5h://[REDACTED]@127.0.0.1:9050');
+    expect(maskProxyCredentialsInText('connect socks5h://alice:p/a@ss@127.0.0.1:9050 failed')).toBe(
+      'connect socks5h://[REDACTED]@127.0.0.1:9050 failed',
+    );
+    expect(maskProxyCredentialsInText('proxy bob:s/e@c@127.0.0.1:1080 rejected')).toBe(
+      'proxy [REDACTED]@127.0.0.1:1080 rejected',
+    );
   });
 });
 
