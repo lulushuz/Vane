@@ -83,80 +83,80 @@ pub fn clear_linux_filter_metadata(app: &AppHandle) -> Result<(), String> {
 }
 
 #[cfg(any(test, target_os = "linux"))]
-fn is_safe_firewall_identifier(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 32
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-#[cfg(any(test, target_os = "linux"))]
-fn recovery_commands(
+fn recovery_commands_with_mode(
     meta: &PersistedLinuxFilterMetadata,
+    batched_linux: bool,
 ) -> Result<Vec<LinuxCommandSpec>, LinuxPlatformError> {
-    if !is_safe_firewall_identifier(&meta.table_name) {
+    use crate::platform::linux::filter_plan::LinuxFirewallBackend;
+    use crate::platform::linux::helper;
+
+    if !helper::is_valid_filter_table_name(&meta.table_name) {
         return Err(LinuxPlatformError::RecoveryFailed(format!(
             "Unsafe table identifier in metadata: {:?}",
             meta.table_name
         )));
     }
-    if !is_safe_firewall_identifier(&meta.chain_name) {
+    if !helper::is_valid_filter_chain_name(&meta.chain_name) {
         return Err(LinuxPlatformError::RecoveryFailed(format!(
             "Unsafe chain identifier in metadata: {:?}",
             meta.chain_name
         )));
     }
-    match meta.backend.as_str() {
-        "nftables" => Ok(vec![LinuxCommandSpec {
+    let backend = match meta.backend.as_str() {
+        "nftables" => LinuxFirewallBackend::Nftables,
+        "iptables" => LinuxFirewallBackend::Iptables,
+        other => {
+            return Err(LinuxPlatformError::RecoveryFailed(format!(
+                "Unsupported persisted firewall backend: {other}"
+            )));
+        }
+    };
+    if batched_linux {
+        let cmd =
+            helper::build_filter_cleanup_command(backend, &meta.table_name, &meta.chain_name, true)
+                .map_err(|error| LinuxPlatformError::RecoveryFailed(error.to_string()))?;
+        return Ok(vec![cmd]);
+    }
+    match backend {
+        LinuxFirewallBackend::Nftables => Ok(vec![LinuxCommandSpec {
             program: "nft".into(),
             args: vec!["-f".into(), "-".into()],
             stdin: Some(format!("delete table ip {}\n", meta.table_name).into_bytes()),
         }]),
-        "iptables" => {
-            let table = if meta.table_name.starts_with("vane_tbl_") {
-                "mangle"
-            } else {
-                &meta.table_name
-            };
-            Ok(vec![
-                LinuxCommandSpec {
-                    program: "iptables".into(),
-                    args: vec![
-                        "-t".into(),
-                        table.into(),
-                        "-D".into(),
-                        "OUTPUT".into(),
-                        "-j".into(),
-                        meta.chain_name.clone(),
-                    ],
-                    stdin: None,
-                },
-                LinuxCommandSpec {
-                    program: "iptables".into(),
-                    args: vec![
-                        "-t".into(),
-                        table.into(),
-                        "-F".into(),
-                        meta.chain_name.clone(),
-                    ],
-                    stdin: None,
-                },
-                LinuxCommandSpec {
-                    program: "iptables".into(),
-                    args: vec![
-                        "-t".into(),
-                        table.into(),
-                        "-X".into(),
-                        meta.chain_name.clone(),
-                    ],
-                    stdin: None,
-                },
-            ])
-        }
-        backend => Err(LinuxPlatformError::RecoveryFailed(format!(
-            "Unsupported persisted firewall backend: {backend}"
-        ))),
+        LinuxFirewallBackend::Iptables => Ok(vec![
+            LinuxCommandSpec {
+                program: "iptables".into(),
+                args: vec![
+                    "-t".into(),
+                    "mangle".into(),
+                    "-D".into(),
+                    "OUTPUT".into(),
+                    "-j".into(),
+                    meta.chain_name.clone(),
+                ],
+                stdin: None,
+            },
+            LinuxCommandSpec {
+                program: "iptables".into(),
+                args: vec![
+                    "-t".into(),
+                    "mangle".into(),
+                    "-F".into(),
+                    meta.chain_name.clone(),
+                ],
+                stdin: None,
+            },
+            LinuxCommandSpec {
+                program: "iptables".into(),
+                args: vec![
+                    "-t".into(),
+                    "mangle".into(),
+                    "-X".into(),
+                    meta.chain_name.clone(),
+                ],
+                stdin: None,
+            },
+        ]),
     }
 }
 
@@ -182,6 +182,7 @@ fn recover_orphan_at_path(
     path: &Path,
     active_installation_id: &str,
     runner: &dyn LinuxCommandRunner,
+    batched_linux: bool,
 ) -> Result<LinuxFilterRecoveryOutcome, LinuxPlatformError> {
     if !path.exists() {
         return Ok(LinuxFilterRecoveryOutcome::NoMetadata);
@@ -199,7 +200,7 @@ fn recover_orphan_at_path(
         });
     }
 
-    let commands = recovery_commands(&meta)?;
+    let commands = recovery_commands_with_mode(&meta, batched_linux)?;
     for command in &commands {
         let context = format!(
             "backend={} program={} args={:?}",
@@ -211,8 +212,8 @@ fn recover_orphan_at_path(
         match output.exit_code {
             Some(0) => {}
             Some(code) => {
-                // If iptables unlink/flush fails during orphan recovery, continue trying to delete
-                if meta.backend != "iptables" {
+                // In non-batched legacy iptables recovery, continue trying flush/delete if unlink fails.
+                if batched_linux || meta.backend != "iptables" {
                     return Err(LinuxPlatformError::RecoveryFailed(format!(
                         "{context} exit_code={code} stderr={:?}",
                         summarize(&output.stderr)
@@ -244,7 +245,13 @@ pub fn recover_orphan_linux_filter_rules(
     let path = filter_metadata_file_path(app).map_err(LinuxPlatformError::MetadataFailure)?;
     #[cfg(target_os = "linux")]
     {
-        recover_orphan_at_path(&path, active_installation_id, &SystemLinuxCommandRunner)
+        let batched_linux = crate::platform::linux::helper::is_any_verified_net_helper_installed();
+        recover_orphan_at_path(
+            &path,
+            active_installation_id,
+            &SystemLinuxCommandRunner,
+            batched_linux,
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -293,7 +300,7 @@ mod tests {
             backend: "nftables".into(),
             queue_number: 4242,
             table_name: "vane_tbl_owned".into(),
-            chain_name: "vane_chain_owned".into(),
+            chain_name: "vane_chn_owned".into(),
             created_at: "0".into(),
         }
     }
@@ -319,7 +326,7 @@ mod tests {
         let path = directory.0.join(LINUX_FILTER_METADATA_FILE);
         write_metadata(&path);
         let runner = FakeLinuxCommandRunner::new(vec![output(1, "denied")]);
-        assert!(recover_orphan_at_path(&path, "owned-installation", &runner).is_err());
+        assert!(recover_orphan_at_path(&path, "owned-installation", &runner, false).is_err());
         assert!(path.exists());
     }
 
@@ -330,7 +337,7 @@ mod tests {
         write_metadata(&path);
         let runner = FakeLinuxCommandRunner::success(1);
         assert_eq!(
-            recover_orphan_at_path(&path, "owned-installation", &runner).unwrap(),
+            recover_orphan_at_path(&path, "owned-installation", &runner, false).unwrap(),
             LinuxFilterRecoveryOutcome::Recovered
         );
         assert!(!path.exists());
@@ -343,7 +350,7 @@ mod tests {
         std::fs::write(&path, b"{malformed").unwrap();
         let runner = FakeLinuxCommandRunner::success(0);
         assert!(matches!(
-            recover_orphan_at_path(&path, "owned-installation", &runner),
+            recover_orphan_at_path(&path, "owned-installation", &runner, false),
             Err(LinuxPlatformError::MetadataFailure(_))
         ));
         assert!(path.exists());
@@ -356,7 +363,7 @@ mod tests {
         write_metadata(&path);
         let runner = FakeLinuxCommandRunner::success(0);
         assert!(matches!(
-            recover_orphan_at_path(&path, "foreign-installation", &runner),
+            recover_orphan_at_path(&path, "foreign-installation", &runner, false),
             Err(LinuxPlatformError::OwnershipMismatch { .. })
         ));
         assert!(runner.commands().is_empty());
@@ -372,10 +379,69 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec_pretty(&meta).unwrap()).unwrap();
         let runner = FakeLinuxCommandRunner::success(0);
         assert!(matches!(
-            recover_orphan_at_path(&path, "owned-installation", &runner),
+            recover_orphan_at_path(&path, "owned-installation", &runner, true),
             Err(LinuxPlatformError::RecoveryFailed(_))
         ));
         assert!(runner.commands().is_empty());
         assert!(path.exists());
+
+        for (bad_table, bad_chain) in [
+            ("mangle", "vane_chn_owned"),
+            ("vane_tbl_owned", "OUTPUT"),
+            ("vane_tbl_owned", "vane_chain_owned"),
+            ("vane_tbl_ab", "vane_chn_owned"),
+            ("vane_tbl_owned", "vane_chn_12345678901234567890"),
+        ] {
+            let mut m = metadata();
+            m.table_name = bad_table.into();
+            m.chain_name = bad_chain.into();
+            std::fs::write(&path, serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+            let runner = FakeLinuxCommandRunner::success(0);
+            assert!(matches!(
+                recover_orphan_at_path(&path, "owned-installation", &runner, true),
+                Err(LinuxPlatformError::RecoveryFailed(_))
+            ));
+            assert!(runner.commands().is_empty());
+        }
+    }
+
+    #[test]
+    fn orphan_recovery_batched_mode_uses_single_filter_cleanup_call() {
+        for (backend, expected_arg) in [("nftables", "nft"), ("iptables", "iptables")] {
+            let directory = TestDirectory::new();
+            let path = directory.0.join(LINUX_FILTER_METADATA_FILE);
+            let mut meta = metadata();
+            meta.backend = backend.into();
+            std::fs::write(&path, serde_json::to_vec_pretty(&meta).unwrap()).unwrap();
+
+            let fail_runner = FakeLinuxCommandRunner::new(vec![output(1, "permission denied")]);
+            assert!(
+                recover_orphan_at_path(&path, "owned-installation", &fail_runner, true).is_err()
+            );
+            assert!(path.exists());
+
+            let ok_runner = FakeLinuxCommandRunner::success(1);
+            assert_eq!(
+                recover_orphan_at_path(&path, "owned-installation", &ok_runner, true).unwrap(),
+                LinuxFilterRecoveryOutcome::Recovered
+            );
+            let commands = ok_runner.commands();
+            assert_eq!(commands.len(), 1);
+            assert_eq!(
+                commands[0].program,
+                crate::platform::linux::helper::VANE_NET_HELPER_PATH
+            );
+            assert_eq!(
+                commands[0].args,
+                vec![
+                    "filter-cleanup",
+                    expected_arg,
+                    "vane_tbl_owned",
+                    "vane_chn_owned",
+                    "1"
+                ]
+            );
+            assert!(!path.exists());
+        }
     }
 }

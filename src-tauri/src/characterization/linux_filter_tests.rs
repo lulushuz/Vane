@@ -227,3 +227,78 @@ fn production_linux_path_does_not_use_hardcoded_queue_200() {
     assert!(!source.contains("queue-num 200"));
     assert!(!source.contains("--qnum=200"));
 }
+
+#[test]
+fn linux_engine_stages_filter_before_resolving_binary_in_spawn_blocking() {
+    let source = include_str!("../engine/manager.rs");
+    let fn_start = source
+        .find("async fn spawn_and_run_prepared")
+        .expect("spawn_and_run_prepared must exist");
+    let fn_body = &source[fn_start..];
+    let linux_start = fn_body
+        .find("#[cfg(target_os = \"linux\")]\n    {")
+        .expect("linux block must exist");
+    let linux_body = &fn_body[linux_start..];
+    let apply_idx = linux_body
+        .find("LinuxFilterGuard::apply(")
+        .expect("LinuxFilterGuard::apply must run in linux block");
+    let blocking_idx = linux_body
+        .find("spawn_blocking(")
+        .expect("LinuxFilterGuard::apply must run inside spawn_blocking");
+    let resolve_idx = linux_body
+        .find("EngineManager::resolve_binary_path(")
+        .expect("resolve_binary_path must run after staging");
+    assert!(blocking_idx < apply_idx);
+    assert!(apply_idx < resolve_idx);
+}
+
+#[test]
+fn characterization_batched_linux_filter_paths_for_nft_and_iptables() {
+    use crate::platform::linux::command::test_support::FakeLinuxCommandRunner;
+    use crate::platform::linux::{
+        build_linux_filter_plan, LinuxFilterIntent, LinuxFirewallBackend, LinuxFirewallExecutor,
+        LinuxHostlistMode, LinuxPlatformCapabilities, LinuxRuleOwnership,
+        SystemLinuxFirewallExecutor,
+    };
+    use std::sync::Arc;
+
+    for (nftables, expected_backend) in [(true, "nft"), (false, "iptables")] {
+        let caps = LinuxPlatformCapabilities {
+            nftables_available: nftables,
+            nft_atomic_batch: nftables,
+            iptables_available: true,
+            ip6tables_available: false,
+            nfqueue_available: true,
+            comment_match_available: true,
+            ipv6_available: nftables,
+            effective_uid: 1000,
+            has_required_privileges: true,
+        };
+        let intent =
+            LinuxFilterIntent::from_specs(Some("80,443"), Some("443"), LinuxHostlistMode::All);
+        let ownership =
+            LinuxRuleOwnership::new("inst-12345678", "engine-1234", 1, 10, "fp123", 4242);
+        let plan = build_linux_filter_plan(ownership, &intent, &caps);
+        if nftables {
+            assert_eq!(plan.backend, LinuxFirewallBackend::Nftables);
+            assert!(!plan.ipv6_rules.is_empty());
+        } else {
+            assert_eq!(plan.backend, LinuxFirewallBackend::Iptables);
+        }
+
+        let runner = Arc::new(FakeLinuxCommandRunner::success(2));
+        let executor = SystemLinuxFirewallExecutor::with_runner_batched(runner.clone(), true);
+        assert_eq!(executor.apply(&plan).unwrap(), plan.apply_steps);
+        executor.remove(&plan).unwrap();
+        let commands = runner.commands();
+        assert_eq!(commands.len(), 2);
+        assert_eq!(
+            commands[0].program,
+            crate::platform::linux::helper::VANE_NET_HELPER_PATH
+        );
+        assert_eq!(commands[0].args[0], "filter-apply");
+        assert_eq!(commands[0].args[1], expected_backend);
+        assert_eq!(commands[1].args[0], "filter-cleanup");
+        assert_eq!(commands[1].args[1], expected_backend);
+    }
+}
