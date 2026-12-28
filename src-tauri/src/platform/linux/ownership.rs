@@ -22,16 +22,8 @@ impl LinuxRuleOwnership {
         config_fingerprint: &str,
         queue_number: u16,
     ) -> Self {
-        let inst_prefix = if installation_id.len() >= 8 {
-            &installation_id[..8]
-        } else {
-            installation_id
-        };
-        let instance_prefix = if instance_id.len() >= 8 {
-            &instance_id[..8]
-        } else {
-            instance_id
-        };
+        let inst_prefix = crate::dns::kill_switch::installation_short_prefix(installation_id, 8);
+        let instance_prefix = crate::dns::kill_switch::safe_identifier_prefix(instance_id, 8);
 
         let table_name = format!("vane_tbl_{}", inst_prefix);
         let chain_name = format!("vane_chn_{}_g{}", instance_prefix, generation);

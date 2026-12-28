@@ -68,26 +68,54 @@ pub fn clear_kill_switch_metadata(app: &AppHandle) -> Result<(), String> {
     }
 }
 
+pub(crate) fn is_valid_installation_id(value: &str) -> bool {
+    (8..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+pub(crate) fn safe_identifier_prefix(value: &str, max_len: usize) -> String {
+    value
+        .bytes()
+        .filter(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-')
+        .take(max_len)
+        .map(char::from)
+        .collect()
+}
+
+pub(crate) fn installation_short_prefix(installation_id: &str, max_len: usize) -> String {
+    let trimmed = installation_id
+        .strip_prefix("vane-inst-")
+        .unwrap_or(installation_id);
+    let prefix = safe_identifier_prefix(trimmed, max_len);
+    if prefix.is_empty() {
+        "v".to_string()
+    } else {
+        prefix
+    }
+}
+
+pub(crate) fn load_or_create_installation_id_at(file_path: &std::path::Path) -> String {
+    if file_path.exists() {
+        if let Ok(content) = std::fs::read_to_string(file_path) {
+            let id = content.trim();
+            if is_valid_installation_id(id) {
+                return id.to_string();
+            }
+        }
+    }
+    let new_id = format!("vn{:016x}", rand::random::<u64>());
+    let _ = crate::settings::atomic_replace_bytes(file_path, new_id.as_bytes());
+    new_id
+}
+
 pub fn get_or_create_installation_id(app: &AppHandle) -> String {
     let file_path = match app.path().app_data_dir() {
         Ok(dir) => dir.join("installation_id.txt"),
         Err(_) => return "vane-default-inst-id".to_string(),
     };
-    if file_path.exists() {
-        if let Ok(content) = std::fs::read_to_string(&file_path) {
-            let id = content.trim().to_string();
-            if !id.is_empty() {
-                return id;
-            }
-        }
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let new_id = format!("vane-inst-{:x}-{:x}", nanos, std::process::id());
-    let _ = crate::settings::atomic_replace_bytes(&file_path, new_id.as_bytes());
-    new_id
+    load_or_create_installation_id_at(&file_path)
 }
 
 pub fn recover_orphan_kill_switch_rules(
@@ -167,5 +195,45 @@ mod tests {
         }"#;
         let legacy: PersistedKillSwitchMetadata = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(legacy.backend, None);
+    }
+
+    #[test]
+    fn installation_prefix_strips_legacy_prefix_and_handles_utf8_safely() {
+        assert_eq!(
+            installation_short_prefix("vane-inst-aaaa1111-bbb", 8),
+            "aaaa1111"
+        );
+        assert_eq!(
+            installation_short_prefix("vane-inst-bbbb2222-ccc", 8),
+            "bbbb2222"
+        );
+        assert_eq!(installation_short_prefix("inst-12345678", 8), "inst-123");
+        assert_eq!(installation_short_prefix("inst12345678", 8), "inst1234");
+        assert_eq!(installation_short_prefix("üöçığş-12345678", 8), "-1234567");
+        assert_eq!(installation_short_prefix("üöçığş12345678", 8), "12345678");
+        assert_eq!(installation_short_prefix("üöçığş", 8), "v");
+    }
+
+    #[test]
+    fn load_or_create_installation_id_regenerates_corrupt_or_non_ascii_files() {
+        let dir = std::env::temp_dir().join(format!("vane_inst_id_test_{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("installation_id.txt");
+
+        let created = load_or_create_installation_id_at(&file);
+        assert!(is_valid_installation_id(&created));
+        assert!(created.starts_with("vn"));
+        assert_eq!(load_or_create_installation_id_at(&file), created);
+
+        std::fs::write(&file, "üöçiğş-bad!").unwrap();
+        let regenerated = load_or_create_installation_id_at(&file);
+        assert!(is_valid_installation_id(&regenerated));
+        assert_ne!(regenerated, "üöçiğş-bad!");
+
+        std::fs::write(&file, "short").unwrap();
+        let regenerated2 = load_or_create_installation_id_at(&file);
+        assert!(is_valid_installation_id(&regenerated2));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
