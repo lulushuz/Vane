@@ -69,11 +69,21 @@ export const translations = {
     
     // LogView
     engineOutput: 'Motor Çıktısı',
+    copyLogs: 'Kopyala',
+    copied: 'Kopyalandı',
     clear: 'Temizle',
     lines: 'satır',
     dnsForwarderTraffic: 'DNS Yönlendirici Trafiği',
     networkSpeed: 'İnternet Hızı',
     notStartedYet: 'Motor henüz başlatılmadı.',
+
+    // FeedbackView
+    supportBundleTitle: 'Tanılama Paketi',
+    supportBundleSubtitle: 'Kişisel veriler gizlenmiş log ve durum raporu',
+    exportSupportBundle: 'Tanılama Dışa Aktar',
+    exporting: 'Dışa Aktarılıyor...',
+    supportBundleSuccess: 'Tanılama paketi kaydedildi',
+    supportBundleError: 'Tanılama paketi dışa aktarılamadı',
 
     // DnsView
     dnsProvider: 'DNS Sağlayıcısı',
@@ -196,11 +206,21 @@ export const translations = {
 
     // LogView
     engineOutput: 'Engine Output',
+    copyLogs: 'Copy',
+    copied: 'Copied',
     clear: 'Clear',
     lines: 'lines',
     dnsForwarderTraffic: 'DNS Forwarder Traffic',
     networkSpeed: 'Network Speed',
     notStartedYet: 'Engine has not been started yet.',
+
+    // FeedbackView
+    supportBundleTitle: 'Support Bundle',
+    supportBundleSubtitle: 'Redacted logs and diagnostic report',
+    exportSupportBundle: 'Export Support Bundle',
+    exporting: 'Exporting...',
+    supportBundleSuccess: 'Support bundle saved',
+    supportBundleError: 'Failed to export support bundle',
 
     // DnsView
     dnsProvider: 'DNS Provider',

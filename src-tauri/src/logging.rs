@@ -68,6 +68,22 @@ pub(crate) fn record_raw_log(line: String) {
     push_recent_log(ReplayLogEntry::Raw { timestamp_ms, line });
 }
 
+pub(crate) fn try_record_raw_log(line: String) {
+    let timestamp_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if let Ok(mut guard) = RECENT_LOGS.try_lock() {
+        guard.push(ReplayLogEntry::Raw { timestamp_ms, line });
+    }
+}
+
+pub(crate) fn clear_recent_logs() {
+    if let Ok(mut guard) = RECENT_LOGS.lock() {
+        guard.0.clear();
+    }
+}
+
 pub(crate) fn record_structured_log(event: crate::ipc::StructuredLogEvent) {
     push_recent_log(ReplayLogEntry::Structured(event));
 }

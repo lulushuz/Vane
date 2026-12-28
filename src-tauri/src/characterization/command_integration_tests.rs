@@ -31,6 +31,8 @@ mod tests {
                 commands::get_advanced_capabilities,
                 commands::validate_socks5_proxy,
                 commands::get_recent_logs,
+                commands::clear_recent_logs,
+                commands::export_support_bundle,
                 commands::get_cached_geoip,
                 commands::get_system_info,
                 commands::export_preset,
@@ -324,5 +326,53 @@ mod tests {
             }),
         )
         .is_err());
+    }
+
+    #[test]
+    fn clear_recent_logs_and_export_support_bundle_work_via_ipc() {
+        let (app, _dir) = build_test_app();
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("create main webview");
+
+        crate::logging::record_raw_log(
+            "[SYSTEM] test socks5h://user:secret@127.0.0.1:1080 /home/alice/path".into(),
+        );
+        let before = unwrap_json(invoke_json(&webview, "get_recent_logs", json!({})));
+        assert!(before.as_array().is_some_and(|arr| !arr.is_empty()));
+
+        let bundle_path = std::env::temp_dir().join(format!(
+            "vane-ipc-support-bundle-{}.json",
+            std::process::id()
+        ));
+        let summary = unwrap_json(invoke_json(
+            &webview,
+            "export_support_bundle",
+            json!({ "filePath": bundle_path.to_str().unwrap() }),
+        ));
+        assert!(summary["logCount"].as_u64().unwrap_or(0) >= 1);
+        let written = std::fs::read_to_string(&bundle_path).expect("read support bundle");
+        assert!(!written.contains("user:secret"));
+        assert!(!written.contains("/home/alice"));
+        assert!(written.contains("socks5h://***@127.0.0.1:1080"));
+        assert!(written.contains("/home/<redacted>/path"));
+        let _ = std::fs::remove_file(&bundle_path);
+
+        assert!(invoke_json(
+            &webview,
+            "export_support_bundle",
+            json!({ "filePath": "../escape.json" }),
+        )
+        .is_err());
+        assert!(invoke_json(
+            &webview,
+            "export_support_bundle",
+            json!({ "filePath": std::env::temp_dir().join("wrong.vane").to_str().unwrap() }),
+        )
+        .is_err());
+
+        assert!(invoke_json(&webview, "clear_recent_logs", json!({})).is_ok());
+        let after = unwrap_json(invoke_json(&webview, "get_recent_logs", json!({})));
+        assert_eq!(after.as_array().map(|a| a.len()), Some(0));
     }
 }

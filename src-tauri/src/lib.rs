@@ -7,6 +7,7 @@ pub mod autostart;
 pub mod commands;
 pub mod config;
 pub mod coordinator;
+pub mod diagnostics;
 pub mod dns;
 pub mod engine;
 pub mod http;
@@ -259,6 +260,7 @@ pub(crate) async fn autostart_engine_with_last_preset_inner(app: &AppHandle, sta
 }
 
 pub fn run() {
+    diagnostics::install_panic_hook();
     // NOTE: Do NOT call logging::init_logging() here.
     // tauri_plugin_log initialises the global tracing subscriber.
     // Calling try_init() a second time is a no-op in debug but causes a
@@ -291,6 +293,7 @@ pub fn run() {
             // Phase 1: Load local and cached remote presets before AppState registration.
             let mut loader = ConfigLoader::new();
             if let Ok(app_data) = app.path().app_data_dir() {
+                diagnostics::set_crash_report_dir(app_data.clone());
                 let presets_path = app_data.join("presets");
                 let _ = std::fs::create_dir_all(&presets_path);
                 loader.load_custom_presets_from(&presets_path);
@@ -562,6 +565,8 @@ pub fn run() {
             commands::get_geoip_data,
             commands::get_cached_geoip,
             commands::get_recent_logs,
+            commands::clear_recent_logs,
+            commands::export_support_bundle,
             commands::get_network_stats,
             commands::validate_socks5_proxy,
             commands::sync_dns_settings,

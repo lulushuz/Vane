@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { LogLine } from '../../types/engine';
 import { useEngineStore } from '../../store/engineStore';
 import { translations } from '../../utils/translations';
@@ -14,6 +14,8 @@ export function LogViewer({ logs, onClear }: LogViewerProps) {
   const language = useEngineStore((s) => s.language);
   const t = translations[language];
   const outputRef = useRef<HTMLDivElement>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copied, setCopied] = useState(false);
 
   // Logs are prepended newest-first at index 0; scroll to top when the head entry changes,
   // unless the user has scrolled down to inspect older log lines.
@@ -26,12 +28,52 @@ export function LogViewer({ logs, onClear }: LogViewerProps) {
     }
   }, [latestLogId]);
 
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    if (logs.length === 0) return;
+    const locale = language === 'tr' ? 'tr-TR' : 'en-US';
+    const text = logs
+      .map((line) => {
+        const time = line.timestamp.toLocaleTimeString(locale, {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        return `${time} ${line.content}`;
+      })
+      .join('\n');
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopied(true);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => setCopied(false), 1800);
+    } catch {
+      /* ignore clipboard permission errors in restricted contexts */
+    }
+  };
+
   return (
     <div className={styles.viewer}>
       <div className={styles.toolbar}>
         <span className={styles.toolbarTitle}>{t.engineOutput}</span>
         <div className={styles.toolbarActions}>
           <span className={styles.logCount}>{logs.length} {t.lines}</span>
+          <button
+            type="button"
+            id="log-copy-btn"
+            className={styles.toolbarBtn}
+            onClick={() => void handleCopy()}
+            disabled={logs.length === 0}
+          >
+            {copied ? t.copied : t.copyLogs}
+          </button>
           <button
             type="button"
             id="log-clear-btn"

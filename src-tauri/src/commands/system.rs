@@ -324,6 +324,56 @@ pub fn get_recent_logs() -> Vec<crate::logging::ReplayLogEntry> {
     crate::logging::recent_logs()
 }
 
+#[tauri::command]
+pub fn clear_recent_logs() {
+    crate::logging::clear_recent_logs();
+}
+
+#[tauri::command]
+pub async fn export_support_bundle<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<crate::diagnostics::SupportBundleSummary, String> {
+    const MAX_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
+    let path = super::presets::resolve_safe_export_path(&app, &file_path, "json")?;
+    let integrity = compute_artifact_integrity_status(&app).map_err(|e| e.to_string())?;
+    let last_crash_report = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .and_then(|dir| crate::diagnostics::read_last_crash_report(&dir));
+    let recent_logs = crate::logging::recent_logs();
+    let log_count = recent_logs.len();
+    let has_crash_report = last_crash_report.is_some();
+    let settings = state.coordinator.current_settings();
+    let bundle = crate::diagnostics::build_redacted_support_bundle(
+        state.engine_manager.current_status(),
+        &settings,
+        is_elevated(),
+        crate::autostart::is_autostart_enabled(),
+        &integrity,
+        last_crash_report,
+        recent_logs,
+    );
+    let bytes = serde_json::to_vec_pretty(&bundle)
+        .map_err(|e| format!("Failed to serialize support bundle: {e}"))?;
+    if bytes.len() > MAX_BUNDLE_BYTES {
+        return Err("Support bundle exceeds the 2 MiB safety limit.".into());
+    }
+    crate::settings::atomic_replace_bytes(&path, &bytes)
+        .map_err(|e| format!("Could not export support bundle: {e}"))?;
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "vane-support-bundle.json".into());
+    Ok(crate::diagnostics::SupportBundleSummary {
+        file_name,
+        log_count,
+        has_crash_report,
+    })
+}
+
 pub(crate) fn validate_open_url(url: &str) -> Result<reqwest::Url, String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "The URL is invalid.".to_string())?;
     if parsed.scheme() != "https" || parsed.host_str().is_none() {
@@ -351,9 +401,8 @@ pub fn get_network_stats() -> (u64, u64) {
     crate::network::get_total_network_bytes()
 }
 
-#[tauri::command]
-pub async fn get_artifact_integrity_status<R: tauri::Runtime>(
-    app: AppHandle<R>,
+fn compute_artifact_integrity_status<R: tauri::Runtime>(
+    app: &AppHandle<R>,
 ) -> Result<crate::security::ArtifactIntegrityStatusDto, EngineError> {
     use crate::security::{
         ArtifactIntegrityError, ArtifactIntegrityVerifier, ArtifactPlatform,
@@ -452,6 +501,13 @@ pub async fn get_artifact_integrity_status<R: tauri::Runtime>(
             })
         }
     }
+}
+
+#[tauri::command]
+pub async fn get_artifact_integrity_status<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> Result<crate::security::ArtifactIntegrityStatusDto, EngineError> {
+    compute_artifact_integrity_status(&app)
 }
 
 #[cfg(test)]

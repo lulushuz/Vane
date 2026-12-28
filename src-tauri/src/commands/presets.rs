@@ -78,7 +78,7 @@ pub(crate) fn reject_unsafe_export_prefix(raw_path: &str) -> Result<(), String> 
     Ok(())
 }
 
-pub fn resolve_safe_export_path<R: tauri::Runtime>(
+pub(crate) fn resolve_safe_export_path<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     raw_path: &str,
     allowed_ext: &str,

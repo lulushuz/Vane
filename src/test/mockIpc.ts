@@ -116,6 +116,12 @@ class MockIpcController {
     this.handlers.set('settings_set', () => ({}));
     this.handlers.set('settings_remove', () => ({}));
     this.handlers.set('export_preset', () => ({}));
+    this.handlers.set('clear_recent_logs', () => ({}));
+    this.handlers.set('export_support_bundle', () => ({
+      fileName: 'vane-support-bundle.json',
+      logCount: 0,
+      hasCrashReport: false,
+    }));
     this.handlers.set('delete_custom_preset', () => ({}));
     this.handlers.set('get_artifact_integrity_status', () => ({
       status: 'verified',

@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import type { StateCreator } from 'zustand';
 import { ipcSyncCoordinator } from '../../services/ipcSyncCoordinator';
@@ -19,7 +20,10 @@ export const createUiSlice: StateCreator<EngineStore, [], [], UiSlice> = (set) =
       /* ignore in dev */
     }
   },
-  clearLogs: () => set({ logs: [] }),
+  clearLogs: () => {
+    set({ logs: [] });
+    invoke('clear_recent_logs').catch(() => {});
+  },
   appendLog: (content, level = 'info') => set((state) => {
     const newLine: LogLine = {
       id: ipcSyncCoordinator.nextLogId(),
