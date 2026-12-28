@@ -6,6 +6,7 @@ import { Check, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useEngineStore } from '../store/engineStore';
 import { translations } from '../utils/translations';
 import { Toast } from '../components/Toast/Toast';
+import { Toggle } from '../components/Toggle/Toggle';
 import styles from './DnsView.module.css';
 import { CustomSelect } from '../components/CustomSelect/CustomSelect';
 import {
@@ -406,18 +407,12 @@ export function DnsView() {
               <span className={styles.toggleTitle}>{t.localAdblock}</span>
               <span className={styles.toggleDesc}>{t.localAdblockDesc}</span>
             </div>
-            <div className={styles.switchWrapper}>
-              <input
-                type="checkbox"
-                id="adblock-toggle"
-                className={styles.switchInput}
-                checked={dnsAdBlock}
-                disabled={isForwarderLoading || isProviderLoading}
-                aria-label={t.localAdblock}
-                onChange={(e) => setDnsAdBlock(e.target.checked)}
-              />
-              <label htmlFor="adblock-toggle" className={styles.switchLabel} />
-            </div>
+            <Toggle
+              checked={dnsAdBlock}
+              disabled={isForwarderLoading || isProviderLoading}
+              ariaLabel={t.localAdblock}
+              onChange={setDnsAdBlock}
+            />
           </div>
 
           {/* DNS Cache Toggle */}
@@ -426,18 +421,12 @@ export function DnsView() {
               <span className={styles.toggleTitle}>{t.dnsCache}</span>
               <span className={styles.toggleDesc}>{t.dnsCacheDesc}</span>
             </div>
-            <div className={styles.switchWrapper}>
-              <input
-                type="checkbox"
-                id="cache-toggle"
-                className={styles.switchInput}
-                checked={dnsCache}
-                disabled={isForwarderLoading || isProviderLoading}
-                aria-label={t.dnsCache}
-                onChange={(e) => setDnsCache(e.target.checked)}
-              />
-              <label htmlFor="cache-toggle" className={styles.switchLabel} />
-            </div>
+            <Toggle
+              checked={dnsCache}
+              disabled={isForwarderLoading || isProviderLoading}
+              ariaLabel={t.dnsCache}
+              onChange={setDnsCache}
+            />
           </div>
         </div>
       </div>
@@ -464,7 +453,7 @@ export function DnsView() {
 
         <button
           type="button"
-          className={`${styles.card} ${selectedId === 'custom' || customEditorOpen ? styles.selected : ''}`}
+          className={`${styles.card} ${selectedId === 'custom' ? styles.selected : (customEditorOpen ? styles.editing : '')}`}
           onClick={() => handleSelect('custom')}
           disabled={isForwarderLoading || isProviderLoading}
         >
@@ -480,11 +469,11 @@ export function DnsView() {
       <AnimatePresence>
         {customEditorOpen && (
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            transition={{ type: 'spring', stiffness: 400, damping: 28 }}
-            className={styles.customBanner}
+            exit={{ opacity: 0, y: 8 }}
+            transition={{ duration: 0.18, ease: 'easeOut' }}
+            className={styles.customPanel}
           >
             <div className={styles.customLeft}>
               <div className={styles.customDot} />
@@ -534,6 +523,7 @@ export function DnsView() {
       </AnimatePresence>
 
       <Toast
+        floating
         message={toast.message}
         type={toast.type}
         onDismiss={() => setToast((prev) => ({ ...prev, message: null }))}

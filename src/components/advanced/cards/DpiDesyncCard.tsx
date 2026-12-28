@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ServerCrash } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
-import { Toggle } from '../ui/Toggle';
+import { Toggle } from '../../Toggle/Toggle';
 import { CustomSelect, type CustomSelectOption } from '../../CustomSelect/CustomSelect';
 import { useEngineStore } from '../../../store/engineStore';
 import type { AdvancedCapabilities, AdvancedConfigCandidate } from '../../../types/advanced';

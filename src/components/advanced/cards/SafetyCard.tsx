@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
-import { Toggle } from '../ui/Toggle';
+import { Toggle } from '../../Toggle/Toggle';
 import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../../../store/engineStore';
 import { translations } from '../../../utils/translations';

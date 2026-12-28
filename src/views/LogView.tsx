@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
-import { Activity, Radio } from 'lucide-react';
+import { Activity, ArrowDown, ArrowUp, Radio } from 'lucide-react';
 import { translations } from '../utils/translations';
 import { motion } from 'framer-motion';
 import styles from './LogView.module.css';
@@ -124,7 +124,7 @@ export function LogView({ isActive = true }: { isActive?: boolean }) {
 
     return (
       <div className={styles.chartWrapper}>
-        <svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" style={{ display: 'block' }}>
+        <svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className={styles.chartSvg}>
           <defs>
             <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={color} stopOpacity="0.25" />
@@ -161,7 +161,7 @@ export function LogView({ isActive = true }: { isActive?: boolean }) {
 
     return (
       <div className={styles.chartWrapper}>
-        <svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" style={{ display: 'block' }}>
+        <svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className={styles.chartSvg}>
           <defs>
             <linearGradient id="rxGrad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#10b981" stopOpacity="0.2" />
@@ -222,9 +222,9 @@ export function LogView({ isActive = true }: { isActive?: boolean }) {
               <Radio size={14} className={styles.netIcon} />
               <span>{t.networkSpeed}</span>
             </div>
-            <div style={{ display: 'flex', gap: 8, fontSize: 10 }}>
-              <span style={{ color: 'var(--color-success)', fontWeight: 600 }}>↓ {formatSpeed(currentRx)}</span>
-              <span style={{ color: 'var(--color-accent)', fontWeight: 600 }}>↑ {formatSpeed(currentTx)}</span>
+            <div className={styles.speedLegend}>
+              <span className={styles.rxSpeed}><ArrowDown size={11} aria-hidden="true" /> {formatSpeed(currentRx)}</span>
+              <span className={styles.txSpeed}><ArrowUp size={11} aria-hidden="true" /> {formatSpeed(currentTx)}</span>
             </div>
           </div>
           {renderSpeedChart(rxData, txData)}

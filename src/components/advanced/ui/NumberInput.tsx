@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Minus, Plus } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
 
 interface NumberInputProps {
@@ -52,7 +53,7 @@ export function NumberInput({
           if (!disabled && value > min) onChange(Math.max(min, value - 1));
         }}
       >
-        −
+        <Minus size={14} aria-hidden="true" />
       </button>
       <input
         type="number"
@@ -80,7 +81,7 @@ export function NumberInput({
           if (!disabled && value < max) onChange(Math.min(max, value + 1));
         }}
       >
-        +
+        <Plus size={14} aria-hidden="true" />
       </button>
     </div>
   );

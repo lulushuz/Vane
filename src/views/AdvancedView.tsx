@@ -206,7 +206,7 @@ export function AdvancedView() {
     id: resolveSafeCustomPresetId(name, presets),
     label: name,
     description: 'Custom configuration created from the Advanced tab.',
-    icon: '⚙️',
+    icon: 'settings',
     args: serializeVerifiedAdvancedConfig(validateCurrentConfig()),
     isCustom: true,
     priority: 10,
@@ -531,6 +531,7 @@ export function AdvancedView() {
       />
 
       <Toast
+        floating
         message={toast.message}
         type={toast.type}
         onDismiss={() => setToast((prev) => ({ ...prev, message: null }))}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
-import { X, Plus, CheckCircle, AlertTriangle, Info } from 'lucide-react';
+import { X, Plus, AlertTriangle, Info } from 'lucide-react';
 import { translations } from '../utils/translations';
 import { motion, AnimatePresence } from 'framer-motion';
 import styles from './PatternView.module.css';
@@ -131,42 +131,32 @@ export function PatternView() {
       </header>
 
       {/* Mode Selection Dropdown */}
-      <div className={styles.selectWrapper}>
-        <label className={styles.selectLabel}>{isTr ? 'Bypass Modu Seçin' : 'Select Bypass Mode'}</label>
-        <CustomSelect
-          value={viewMode}
-          options={modeOptions}
-          ariaLabel={isTr ? 'Bypass modu' : 'Bypass mode'}
-          onChange={handleModeChange}
-        />
-      </div>
+      <section className={styles.card}>
+        <div className={styles.selectWrapper}>
+          <label className={styles.selectLabel}>{isTr ? 'Bypass Modu Seçin' : 'Select Bypass Mode'}</label>
+          <CustomSelect
+            value={viewMode}
+            options={modeOptions}
+            ariaLabel={isTr ? 'Bypass modu' : 'Bypass mode'}
+            onChange={handleModeChange}
+          />
+        </div>
+      </section>
 
       {/* Domain List Manager Section */}
       <AnimatePresence mode="wait">
         {viewMode !== 'all' && (
-          <motion.div
+          <motion.section
             key={viewMode}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
             transition={{ duration: 0.2 }}
-            className={styles.managerSection}
+            className={`${styles.card} ${styles.managerSection}`}
           >
             {viewMode === 'whitelist' && whitelistDomains.length === 0 && (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '8px 12px',
-                  borderRadius: 8,
-                  fontSize: '0.8rem',
-                  background: 'var(--color-accent-dim)',
-                  border: '1px solid var(--color-border-accent)',
-                  color: 'var(--color-accent-light)',
-                }}
-              >
-                <Info size={14} />
+              <div className={styles.infoBanner}>
+                <Info size={14} aria-hidden="true" />
                 <span>
                   {isTr
                     ? 'Beyaz liste modunu etkinleştirmek için en az bir alan adı ekleyin. Şu an tüm siteler aktif.'
@@ -204,7 +194,7 @@ export function PatternView() {
             </div>
 
             {inputError && (
-              <span style={{ fontSize: '0.78rem', color: 'var(--color-error-light)' }}>
+              <span className={styles.errorText}>
                 {inputError}
               </span>
             )}
@@ -221,14 +211,9 @@ export function PatternView() {
                   return (
                     <div key={`${domain}-${idx}`} className={styles.listItem}>
                       <div className={styles.domainInfo}>
-                        {isValid ? (
-                          <div className={`${styles.statusBadge} ${styles.valid}`}>
-                            <CheckCircle size={12} />
-                            <span>{isTr ? 'Geçerli' : 'Valid'}</span>
-                          </div>
-                        ) : (
+                        {!isValid && (
                           <div className={`${styles.statusBadge} ${styles.invalid}`}>
-                            <AlertTriangle size={12} />
+                            <AlertTriangle size={12} aria-hidden="true" />
                             <span>{isTr ? 'Geçersiz' : 'Invalid'}</span>
                           </div>
                         )}
@@ -246,7 +231,7 @@ export function PatternView() {
             <span className={styles.helperText}>
               {t.wildcardHelper}
             </span>
-          </motion.div>
+          </motion.section>
         )}
       </AnimatePresence>
     </motion.div>

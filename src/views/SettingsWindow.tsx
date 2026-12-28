@@ -179,14 +179,10 @@ export function SettingsWindow() {
                 onClick={() => handleTabChange(tab.id as SettingsTab)}
               >
                 <div className={styles.activeIndicator} />
-                <div style={{ position: 'relative' }}>
+                <div className={styles.navIconWrap}>
                   <IconComponent className={styles.icon} size={22} strokeWidth={1.5} />
                   {isAdvanced && advancedDirty && (
-                    <div style={{
-                      position: 'absolute', top: -3, right: -3,
-                      width: 8, height: 8, borderRadius: '50%',
-                      background: 'var(--color-warning)',
-                    }} />
+                    <div className={styles.dirtyDot} />
                   )}
                 </div>
                 <span className={styles.label}>{tab.label}</span>
@@ -195,7 +191,7 @@ export function SettingsWindow() {
           })}
 
           {/* Esnek Boşluk */}
-          <div style={{ flex: 1 }} />
+          <div className={styles.sidebarSpacer} />
 
           {/* ─ Alt Grup ─ */}
           {bottomTabs.map((tab) => {
@@ -268,6 +264,7 @@ export function SettingsWindow() {
       />
 
       <Toast
+        floating
         message={unsavedNotice}
         type="warning"
         onDismiss={() => setUnsavedNotice(null)}

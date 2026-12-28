@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Radio } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
-import { Toggle } from '../ui/Toggle';
+import { Toggle } from '../../Toggle/Toggle';
 import { useEngineStore } from '../../../store/engineStore';
 import type { AdvancedCapabilities, AdvancedConfigCandidate } from '../../../types/advanced';
 

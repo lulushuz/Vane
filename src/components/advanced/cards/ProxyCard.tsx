@@ -68,7 +68,7 @@ export function ProxyCard() {
   return (
     <div className={styles.card}>
       <div className={styles.cardHeader}>
-        <Network size={18} className={styles.cardIcon} style={{ color: 'var(--color-success)' }} />
+        <Network size={18} className={styles.cardIcon} />
         <h3>{t.proxy}</h3>
       </div>
       <div className={styles.settingsList}>
@@ -77,10 +77,10 @@ export function ProxyCard() {
             <label>{t.socks5Proxy}</label>
             <span>{t.socks5ProxyDesc}</span>
             {errorMsg && (
-              <span style={{ color: 'var(--color-error-light)', marginTop: 2 }}>{errorMsg}</span>
+              <span className={styles.proxyError}>{errorMsg}</span>
             )}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className={styles.proxyControls}>
             <input
               type="text"
               className={styles.textInput}

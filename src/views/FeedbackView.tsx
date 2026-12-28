@@ -100,6 +100,7 @@ export function FeedbackView() {
       </div>
 
       <Toast
+        floating
         message={errorMessage}
         type="error"
         onDismiss={() => setErrorMessage(null)}

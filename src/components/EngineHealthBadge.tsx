@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { AlertTriangle, XCircle } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
 import { translations } from '../utils/translations';
@@ -184,11 +185,6 @@ export function EngineHealthBadge() {
   }
 
   const isHighLatency = health.latencyMs > 3000;
-  const label = health.healthy
-    ? isHighLatency
-      ? `${presetLabel} | ⚠ ${health.latencyMs}ms`
-      : `${presetLabel} | ${health.latencyMs}ms`
-    : `${presetLabel} | ✕ ${t.healthUnreachable}`;
 
   const cls = health.healthy
     ? isHighLatency
@@ -208,8 +204,18 @@ export function EngineHealthBadge() {
         <>
           {presetLabel} | <span className={styles.spinner} />
         </>
+      ) : health.healthy ? (
+        isHighLatency ? (
+          <>
+            {presetLabel} | <AlertTriangle size={11} aria-hidden="true" /> {health.latencyMs}ms
+          </>
+        ) : (
+          `${presetLabel} | ${health.latencyMs}ms`
+        )
       ) : (
-        label
+        <>
+          {presetLabel} | <XCircle size={11} aria-hidden="true" /> {t.healthUnreachable}
+        </>
       )}
     </button>
   );

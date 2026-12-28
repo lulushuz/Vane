@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion';
-import styles from '../../../views/AdvancedView.module.css';
+import styles from './Toggle.module.css';
 
 interface ToggleProps {
   checked: boolean;
@@ -18,7 +18,6 @@ export function Toggle({ checked, onChange, disabled = false, ariaLabel }: Toggl
       disabled={disabled}
       className={`${styles.toggle} ${checked ? styles.toggleActive : ''}`}
       onClick={() => { if (!disabled) onChange(!checked); }}
-      style={disabled ? { cursor: 'not-allowed', opacity: 0.45 } : undefined}
     >
       <motion.span
         className={styles.toggleKnob}
