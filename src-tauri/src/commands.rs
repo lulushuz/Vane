@@ -899,28 +899,53 @@ pub struct IpWhoIsResponse {
 }
 
 #[tauri::command]
-pub async fn get_geoip_data(state: State<'_, AppState>) -> Result<IpWhoIsResponse, String> {
-    let client = &state.http_client;
+pub async fn get_geoip_data() -> Result<IpWhoIsResponse, String> {
+    const MAX_GEOIP_BYTES: usize = 64 * 1024;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|e| e.to_string())?;
     let response = client
         .get("https://ipwho.is/")
         .send()
         .await
         .map_err(|e| e.to_string())?;
-
-    let data = response
-        .json::<IpWhoIsResponse>()
+    if !response.status().is_success() {
+        return Err(format!(
+            "GeoIP lookup failed with HTTP {}",
+            response.status()
+        ));
+    }
+    let body = crate::dns::forwarder::read_bounded_dns_response(response, MAX_GEOIP_BYTES)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| match error {
+            crate::dns::forwarder::BoundedResponseError::TooLarge => {
+                "GeoIP response exceeded the 64 KiB safety limit.".to_string()
+            }
+            crate::dns::forwarder::BoundedResponseError::Body(msg) => msg,
+        })?;
+    let data = serde_json::from_slice::<IpWhoIsResponse>(&body).map_err(|e| e.to_string())?;
 
     Ok(data)
 }
 
-#[tauri::command]
-pub fn open_url(app: AppHandle, url: String) -> Result<(), String> {
-    let parsed = reqwest::Url::parse(&url).map_err(|_| "The URL is invalid.".to_string())?;
+pub(crate) fn validate_open_url(url: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| "The URL is invalid.".to_string())?;
     if parsed.scheme() != "https" || parsed.host_str().is_none() {
         return Err("Security policy: only absolute HTTPS URLs are allowed.".into());
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(
+            "Security policy: URLs containing embedded credentials are not allowed.".into(),
+        );
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+pub fn open_url(app: AppHandle, url: String) -> Result<(), String> {
+    let parsed = validate_open_url(&url)?;
     use tauri_plugin_opener::OpenerExt;
     app.opener()
         .open_url(parsed.as_str(), None::<String>)
@@ -1302,17 +1327,70 @@ pub async fn sync_bypass_config(
         kill_switch,
     );
 
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| IpcError::runtime(OPERATION, "DATA_DIR_ERROR", e.to_string()))?;
+    let restore_pre_restart_state = || {
+        if let Some(prev) = previous_applied.as_ref() {
+            let prev_proxy = previous_runtime_settings
+                .as_ref()
+                .map(|s| s.proxy_socks5.clone())
+                .unwrap_or_default();
+            crate::engine::manager::update_bypass_config_cache(
+                prev.verified.bypass.mode.to_string(),
+                prev.verified.bypass.domains.join("\n"),
+                prev_proxy,
+                prev.verified.bypass.kill_switch,
+            );
+        } else if let Some(prev) = previous_runtime_settings.as_ref() {
+            let prev_list = match prev.bypass_mode.as_str() {
+                "whitelist" => prev.whitelist_domains.join("\n"),
+                "blacklist" => prev.blacklist_domains.join("\n"),
+                _ => String::new(),
+            };
+            crate::engine::manager::update_bypass_config_cache(
+                prev.bypass_mode.clone(),
+                prev_list,
+                prev.proxy_socks5.clone(),
+                prev.kill_switch,
+            );
+        } else {
+            crate::engine::manager::invalidate_bypass_config_cache();
+            crate::engine::manager::set_kill_switch_enabled(false);
+        }
+        if let Err(restore_error) =
+            crate::settings::restore_store_snapshot(&app, &previous_settings_snapshot)
+        {
+            tracing::error!(
+                "Failed to restore settings snapshot after pre-restart sync_bypass_config error: {restore_error}"
+            );
+        }
+    };
+
+    let app_data_dir = match app.path().app_data_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            restore_pre_restart_state();
+            return Err(IpcError::runtime(
+                OPERATION,
+                "DATA_DIR_ERROR",
+                e.to_string(),
+            ));
+        }
+    };
 
     let (prepared_config, active_filename) =
-        crate::engine::pattern_transaction::prepare_runtime_config_for_transaction(
+        match crate::engine::pattern_transaction::prepare_runtime_config_for_transaction(
             verified_config.clone(),
             &app_data_dir,
-        )
-        .map_err(|e| IpcError::runtime(OPERATION, "HOSTLIST_ERROR", e.to_string()))?;
+        ) {
+            Ok(result) => result,
+            Err(e) => {
+                restore_pre_restart_state();
+                return Err(IpcError::runtime(
+                    OPERATION,
+                    "HOSTLIST_ERROR",
+                    e.to_string(),
+                ));
+            }
+        };
 
     state
         .engine_manager
@@ -1356,41 +1434,51 @@ pub async fn sync_bypass_config(
     }
 
     if kill_switch {
-        let forwarder_active = state
-            .forwarder
-            .lock()
-            .map_err(|_| {
-                IpcError::runtime(
+        let forwarder_active = match state.forwarder.lock() {
+            Ok(guard) => guard.is_some(),
+            Err(_) => {
+                restore_pre_restart_state();
+                return Err(IpcError::runtime(
                     OPERATION,
                     "INTERNAL_STATE_ERROR",
                     "Forwarder lock poisoned.",
-                )
-            })?
-            .is_some();
+                ));
+            }
+        };
         if !forwarder_active {
-            let runtime = crate::settings::read_runtime_settings(&app)
-                .map_err(|error| IpcError::runtime(OPERATION, "SETTINGS_READ_FAILED", error))?
-                .unwrap_or_default();
+            let runtime = match crate::settings::read_runtime_settings(&app) {
+                Ok(settings) => settings.unwrap_or_default(),
+                Err(error) => {
+                    restore_pre_restart_state();
+                    return Err(IpcError::runtime(OPERATION, "SETTINGS_READ_FAILED", error));
+                }
+            };
             let endpoint = if runtime.selected_dns_id == "google" {
                 DoHEndpoint::Google
             } else {
                 DoHEndpoint::Cloudflare
             };
-            start_dns_forwarder_runtime(&app, state.inner(), runtime.watchdog, endpoint)
-                .await
-                .map_err(|error| {
-                    IpcError::runtime(OPERATION, "DNS_FORWARDER_START_FAILED", error)
-                })?;
+            if let Err(error) =
+                start_dns_forwarder_runtime(&app, state.inner(), runtime.watchdog, endpoint).await
+            {
+                restore_pre_restart_state();
+                return Err(IpcError::runtime(
+                    OPERATION,
+                    "DNS_FORWARDER_START_FAILED",
+                    error,
+                ));
+            }
         }
     }
 
-    state.engine_manager.stop(&app).await.map_err(|error| {
-        IpcError::runtime(
+    if let Err(error) = state.engine_manager.stop(&app).await {
+        restore_pre_restart_state();
+        return Err(IpcError::runtime(
             OPERATION,
             "ENGINE_STOP_FAILED",
             format!("Failed to stop engine before Pattern restart: {error}"),
-        )
-    })?;
+        ));
+    }
 
     let candidate_start_res = state
         .engine_manager
@@ -1829,5 +1917,14 @@ mod tests {
             );
         }
         assert!(reject_unsafe_export_prefix("my-preset.vane").is_ok());
+    }
+
+    #[test]
+    fn validate_open_url_rejects_userinfo_and_non_https() {
+        assert!(validate_open_url("https://user:pass@example.com").is_err());
+        assert!(validate_open_url("https://user@example.com").is_err());
+        assert!(validate_open_url("http://example.com").is_err());
+        assert!(validate_open_url("file:///etc/passwd").is_err());
+        assert!(validate_open_url("https://github.com/lulushuz/Vane").is_ok());
     }
 }

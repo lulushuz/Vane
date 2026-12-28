@@ -218,6 +218,13 @@ fn is_public_ipv6(address: Ipv6Addr) -> bool {
         return is_public_ipv4(mapped);
     }
     let segments = address.segments();
+    let is_6to4 = segments[0] == 0x2002;
+    let is_teredo = segments[0] == 0x2001 && segments[1] == 0x0000;
+    let is_benchmarking = segments[0] == 0x2001 && segments[1] == 0x0002 && segments[2] == 0x0000;
+    let is_orchid =
+        segments[0] == 0x2001 && (segments[1] & 0xfff0 == 0x0010 || segments[1] & 0xfff0 == 0x0020);
+    let is_documentation = segments[0] == 0x2001 && segments[1] == 0x0db8;
+
     segments[0] & 0xe000 == 0x2000
         && !address.is_unspecified()
         && !address.is_loopback()
@@ -225,7 +232,34 @@ fn is_public_ipv6(address: Ipv6Addr) -> bool {
         && segments[0] & 0xffc0 != 0xfe80
         && segments[0] & 0xffc0 != 0xfec0
         && segments[0] & 0xff00 != 0xff00
-        && !(segments[0] == 0x2001 && segments[1] == 0x0db8)
+        && !is_6to4
+        && !is_teredo
+        && !is_benchmarking
+        && !is_orchid
+        && !is_documentation
+}
+
+fn classify_dns_block_diagnosis(system_dns_ok: bool, doh_dns_ok: bool) -> (String, String) {
+    match (system_dns_ok, doh_dns_ok) {
+        (true, _) => (
+            "Your connection is working perfectly! Neither DPI nor DNS is blocking.".to_string(),
+            "No changes needed.".to_string(),
+        ),
+        (false, true) => (
+            "🔍 DNS Block Detected! IP connection works but your system DNS is poisoned."
+                .to_string(),
+            "Change your DNS server to Cloudflare (1.1.1.1) or Google (8.8.8.8). \
+            Windows Settings > Network & Internet > Ethernet/Wi-Fi > DNS server assignment."
+                .to_string(),
+        ),
+        (false, false) => (
+            "⚠️ DPI + DNS Block: Both system DNS and direct IP access are blocked.".to_string(),
+            "1) First change your DNS to 1.1.1.1. \
+            2) Then find the best DPI bypass method using Smart Scan. \
+            3) When both are working, discord.com will be accessible."
+                .to_string(),
+        ),
+    }
 }
 
 fn dns_diagnosis_target(hostname: &str) -> Option<(&'static str, u16)> {
@@ -253,15 +287,18 @@ pub async fn check_dns_block(domain: String) -> Result<DnsCheckResult, IpcError>
             "DNS diagnosis is restricted to the built-in public test targets.",
         )
     })?;
-    let client = build_restricted_public_client(&hostname, OPERATION).await?;
-
     // --- Step 1: System DNS test ---
-    let system_dns_ok = client
-        .head(target_url)
-        .send()
-        .await
-        .map(|r| r.status().as_u16() < 500)
-        .unwrap_or(false);
+    // If DNS resolution fails or returns a poisoned non-public IP, record system_dns_ok = false
+    // so Step 2 still tests direct-IP reachability.
+    let system_dns_ok = match build_restricted_public_client(&hostname, OPERATION).await {
+        Ok(client) => client
+            .head(target_url)
+            .send()
+            .await
+            .map(|r| r.status().as_u16() < 500)
+            .unwrap_or(false),
+        Err(_) => false,
+    };
 
     // --- Step 2: Direct IP test (Bypasses DNS) ---
     let addr: SocketAddr = format!("{direct_ip}:{direct_port}")
@@ -292,26 +329,7 @@ pub async fn check_dns_block(domain: String) -> Result<DnsCheckResult, IpcError>
         Err(_) => false,
     };
 
-    let (diagnosis, recommendation) = match (system_dns_ok, doh_dns_ok) {
-        (true, _) => (
-            "Your connection is working perfectly! Neither DPI nor DNS is blocking.".to_string(),
-            "No changes needed.".to_string(),
-        ),
-        (false, true) => (
-            "🔍 DNS Block Detected! IP connection works but your system DNS is poisoned."
-                .to_string(),
-            "Change your DNS server to Cloudflare (1.1.1.1) or Google (8.8.8.8). \
-            Windows Settings > Network & Internet > Ethernet/Wi-Fi > DNS server assignment."
-                .to_string(),
-        ),
-        (false, false) => (
-            "⚠️ DPI + DNS Block: Both system DNS and direct IP access are blocked.".to_string(),
-            "1) First change your DNS to 1.1.1.1. \
-            2) Then find the best DPI bypass method using Smart Scan. \
-            3) When both are working, discord.com will be accessible."
-                .to_string(),
-        ),
-    };
+    let (diagnosis, recommendation) = classify_dns_block_diagnosis(system_dns_ok, doh_dns_ok);
 
     Ok(DnsCheckResult {
         system_dns_ok,
@@ -362,6 +380,11 @@ mod tests {
             "fe80::1",
             "64:ff9b::7f00:1",
             "2001:db8::1",
+            "2002:c000:0201::1",
+            "2001:0000:4136:e378::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
             "::ffff:127.0.0.1",
         ] {
             assert!(
@@ -373,6 +396,12 @@ mod tests {
         assert!(is_public_ip(
             "2606:4700:4700::1111".parse().expect("public IPv6")
         ));
+    }
+
+    #[test]
+    fn classify_dns_block_diagnosis_identifies_dns_block() {
+        let (diagnosis, _) = classify_dns_block_diagnosis(false, true);
+        assert!(diagnosis.contains("DNS Block Detected"));
     }
 
     #[test]

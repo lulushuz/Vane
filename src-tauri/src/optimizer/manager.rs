@@ -64,6 +64,25 @@ impl Default for OptimizerSessionManager {
     }
 }
 
+fn format_confidence(score: Option<&CandidateScore>) -> String {
+    use crate::optimizer::scoring::ScoreConfidence;
+    match score.map(|s| &s.confidence) {
+        Some(ScoreConfidence::High) => "high",
+        Some(ScoreConfidence::Medium) => "medium",
+        Some(ScoreConfidence::Low) => "low",
+        None => "none",
+    }
+    .to_string()
+}
+
+struct SessionSlotGuard<'a>(tokio::sync::MutexGuard<'a, Option<OptimizerSessionId>>);
+
+impl Drop for SessionSlotGuard<'_> {
+    fn drop(&mut self) {
+        *self.0 = None;
+    }
+}
+
 impl OptimizerSessionManager {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
@@ -113,19 +132,14 @@ impl OptimizerSessionManager {
 
         let session_id = OptimizerSessionId::new();
         *session_guard = Some(session_id.clone());
+        let _slot_guard = SessionSlotGuard(session_guard);
         self.cancel_flag.store(false, Ordering::SeqCst);
 
         let candidates = resolve_and_deduplicate_candidates(candidate_ids, app_data_dir)?;
         let targets = default_measurement_targets();
         let policy = MeasurementPolicy::default();
 
-        let original_state = match runtime.capture_original_state().await {
-            Ok(state) => state,
-            Err(e) => {
-                *session_guard = None;
-                return Err(e);
-            }
-        };
+        let original_state = runtime.capture_original_state().await?;
 
         let result = self
             .execute_session_loop(
@@ -140,7 +154,6 @@ impl OptimizerSessionManager {
             .await;
 
         let restore_res = runtime.restore_original(&session_id, original_state).await;
-        *session_guard = None;
 
         let restored_ok = matches!(
             restore_res,
@@ -156,9 +169,9 @@ impl OptimizerSessionManager {
                 }
                 Ok(OptimizerResultDto {
                     session_id: session_id.0,
+                    recommended_candidate_id: best_p.as_ref().map(|p| p.id.clone()),
                     best_preset: best_p,
-                    recommended_candidate_id: score.as_ref().map(|_| "best".into()),
-                    confidence: format!("{:?}", score.as_ref().map(|s| &s.confidence)),
+                    confidence: format_confidence(score.as_ref()),
                     original_state_restored: restored_ok,
                 })
             }
@@ -353,5 +366,36 @@ impl OptimizerSessionManager {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::optimizer::scoring::ScoreConfidence;
+
+    #[test]
+    fn format_confidence_emits_normalized_strings() {
+        let make_score = |confidence| CandidateScore {
+            eligible: true,
+            success_ratio: 1.0,
+            median_latency_ms: Some(10),
+            p95_latency_ms: Some(12),
+            improvement_over_baseline: None,
+            confidence,
+        };
+        assert_eq!(
+            format_confidence(Some(&make_score(ScoreConfidence::High))),
+            "high"
+        );
+        assert_eq!(
+            format_confidence(Some(&make_score(ScoreConfidence::Medium))),
+            "medium"
+        );
+        assert_eq!(
+            format_confidence(Some(&make_score(ScoreConfidence::Low))),
+            "low"
+        );
+        assert_eq!(format_confidence(None), "none");
     }
 }
