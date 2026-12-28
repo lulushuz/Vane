@@ -2,13 +2,16 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import {
   PERSIST_SCHEMA_VERSION,
+  activePatternDomains,
   migratePersistedEngineState,
 } from './persistence';
+import { MonotonicRevisionGate } from './revisionGate';
 import { createBypassSlice } from './slices/bypassSlice';
 import { createDnsSlice } from './slices/dnsSlice';
 import { createEngineSlice } from './slices/engineSlice';
 import { createUiSlice } from './slices/uiSlice';
 import { createTauriStorage, primeCachedValue } from './storageAdapter';
+import type { RuntimeSnapshot } from '../types/ipc';
 import type { DnsProvider, EngineStore, LogLine } from './types';
 
 export { DEFAULT_ADVANCED_CANDIDATE } from '../types/advanced';
@@ -17,24 +20,17 @@ export type { DnsProvider, EngineStore, LogLine };
 
 export const SETTINGS_STORAGE_KEY = 'vane-settings';
 
-// Session fields (logs, status, dnsForwarderEnabled, etc.) are intentionally excluded.
+const runtimeRevisionGate = new MonotonicRevisionGate();
+
+export function resetRuntimeRevisionGate(): void {
+  runtimeRevisionGate.reset();
+}
+
+// Runtime fields are owned exclusively by Rust RuntimeCoordinator.
+// Only UI-only preferences are persisted by the frontend storage adapter.
 export function partializeEngineStore(state: EngineStore) {
   return {
-    activePresetId: state.activePresetId,
-    selectedDnsId: state.selectedDnsId,
-    dnsCustomPrimary: state.dnsCustomPrimary,
-    dnsCustomSecondary: state.dnsCustomSecondary,
     advancedConfigSchemaVersion: state.advancedConfigSchemaVersion,
-    healthCheckTargets: state.healthCheckTargets,
-    bypassMode: state.bypassMode,
-    whitelistDomains: state.whitelistDomains,
-    blacklistDomains: state.blacklistDomains,
-    dnsProtocol: state.dnsProtocol,
-    dnsAdBlock: state.dnsAdBlock,
-    dnsCache: state.dnsCache,
-    proxySocks5: state.proxySocks5,
-    killSwitch: state.killSwitch,
-    watchdog: state.watchdog,
     language: state.language,
   };
 }
@@ -98,15 +94,53 @@ export const useEngineStore = create<EngineStore>()(
 );
 
 /**
- * Applies an incoming cross-window sync update without triggering a redundant
- * settings_set IPC write back to Rust (BUG-13 ping-pong prevention).
+ * Applies a cross-window UI language update without triggering a redundant
+ * settings_set IPC write back to Rust.
  */
-export function applyExternalStoreSync(partial: Partial<EngineStore>): void {
-  const nextState = { ...useEngineStore.getState(), ...partial };
+export function applyExternalLanguage(language: 'tr' | 'en'): void {
+  const nextState = { ...useEngineStore.getState(), language };
   const serialized = JSON.stringify({
     state: partializeEngineStore(nextState),
     version: PERSIST_SCHEMA_VERSION,
   });
   primeCachedValue(SETTINGS_STORAGE_KEY, serialized);
-  useEngineStore.setState(partial);
+  useEngineStore.setState({ language });
+}
+
+/**
+ * Projects a Rust-authoritative RuntimeSnapshot onto the passive UI store.
+ * Because runtime fields are excluded from partializeEngineStore, this triggers
+ * zero settings_set IPC writes.
+ */
+export function applyRuntimeSnapshot(snapshot: RuntimeSnapshot): void {
+  if (!runtimeRevisionGate.accept(snapshot.stateRevision)) {
+    return;
+  }
+  const bypassMode = snapshot.bypassMode === 'whitelist' || snapshot.bypassMode === 'blacklist'
+    ? snapshot.bypassMode
+    : 'all';
+  const whitelistDomains = Array.isArray(snapshot.whitelistDomains) ? snapshot.whitelistDomains : [];
+  const blacklistDomains = Array.isArray(snapshot.blacklistDomains) ? snapshot.blacklistDomains : [];
+  const activeDomains = activePatternDomains(bypassMode, whitelistDomains, blacklistDomains);
+  const dnsProtocol = snapshot.dnsProtocol === 'dot' ? 'dot' : 'doh';
+
+  useEngineStore.setState({
+    status: snapshot.engineStatus,
+    activePresetId: snapshot.activePresetId || 'default',
+    bypassMode,
+    whitelistDomains,
+    blacklistDomains,
+    domainList: activeDomains.join('\n'),
+    dnsProtocol,
+    dnsAdBlock: Boolean(snapshot.dnsAdBlock),
+    dnsCache: Boolean(snapshot.dnsCache),
+    proxySocks5: snapshot.proxySocks5 ?? '',
+    killSwitch: Boolean(snapshot.killSwitch),
+    watchdog: Boolean(snapshot.watchdog),
+    dnsForwarderEnabled: Boolean(snapshot.dnsForwarderEnabled),
+    healthCheckTargets: Array.isArray(snapshot.healthCheckTargets) ? snapshot.healthCheckTargets : [],
+    selectedDnsId: snapshot.selectedDnsId ?? '',
+    dnsCustomPrimary: snapshot.dnsCustomPrimary ?? '',
+    dnsCustomSecondary: snapshot.dnsCustomSecondary ?? '',
+  });
 }

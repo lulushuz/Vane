@@ -390,6 +390,7 @@ pub fn run() {
             // Hydrate backend DNS/Kill Switch runtime caches once from persisted settings so
             // subsequent explicit clears are never resurrected from stale settings.json fallbacks.
             if let Ok(Some(saved)) = crate::settings::read_runtime_settings(app.handle()) {
+                state.coordinator.hydrate_settings(saved.clone());
                 crate::engine::manager::set_kill_switch_enabled(saved.kill_switch);
                 let hydrated = crate::dns::forwarder::DnsSettings {
                     protocol: saved.dns_protocol,
@@ -534,6 +535,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::stop_engine,
             commands::get_engine_status,
+            commands::get_runtime_snapshot,
+            commands::set_active_preset,
+            commands::set_dns_provider_selection,
             commands::get_advanced_capabilities,
             commands::list_presets,
             commands::save_custom_preset,

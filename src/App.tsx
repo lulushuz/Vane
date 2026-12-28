@@ -5,10 +5,10 @@ import { WidgetView } from './views/WidgetView';
 import { SettingsWindow } from './views/SettingsWindow';
 import { useEventListeners, classifyLogLevel } from './hooks/useEventListeners';
 import { useShallow } from 'zustand/react/shallow';
-import { useEngineStore } from './store/engineStore';
+import { applyRuntimeSnapshot, useEngineStore } from './store/engineStore';
 import { ipcSyncCoordinator } from './services/ipcSyncCoordinator';
 import type { EngineStatus, LogLine } from './types/engine';
-import type { ReplayLogEntry } from './types/ipc';
+import type { ReplayLogEntry, RuntimeSnapshot } from './types/ipc';
 import { formatStructuredLog } from './utils/logFormatter';
 
 /* 
@@ -36,10 +36,21 @@ export default function App() {
     const bootstrap = async () => {
       if (!hasHydrated || persistenceError) return;
       try {
-        const currentStatus = await invoke<EngineStatus>('get_engine_status');
-        setStatus(currentStatus);
+        const snapshot = await invoke<RuntimeSnapshot>('get_runtime_snapshot');
+        if (snapshot && typeof snapshot.stateRevision === 'number') {
+          applyRuntimeSnapshot(snapshot);
+        } else {
+          const currentStatus = await invoke<EngineStatus>('get_engine_status');
+          setStatus(currentStatus);
+        }
       } catch (e) {
-        console.error('Failed to get engine status:', e);
+        console.error('Failed to get runtime snapshot:', e);
+        try {
+          const currentStatus = await invoke<EngineStatus>('get_engine_status');
+          setStatus(currentStatus);
+        } catch (inner) {
+          console.error('Failed to get engine status:', inner);
+        }
       }
 
       await refreshPresets();
@@ -82,8 +93,8 @@ export default function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasHydrated, persistenceError]);
 
-  // Register global event listeners for this window.
-  useEventListeners();
+  // Register global event listeners for this window (only Settings buffers logs).
+  useEventListeners(WINDOW_LABEL === 'settings');
 
   if (!hasHydrated) return null;
   if (persistenceError) {

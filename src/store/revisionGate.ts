@@ -6,4 +6,8 @@ export class MonotonicRevisionGate {
     this.latest = revision;
     return true;
   }
+
+  reset(): void {
+    this.latest = 0;
+  }
 }

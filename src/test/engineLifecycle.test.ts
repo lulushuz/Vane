@@ -13,6 +13,7 @@ describe('Test Group E — Engine Launch Sequence Characterization', () => {
 
     const commands = mockIpc.getCommandNames().filter((c) => !c.startsWith('settings_'));
     expect(commands).toEqual([
+      'set_active_preset',
       'sync_bypass_config',
       'sync_dns_settings',
       'start_engine_with_dns_guard',

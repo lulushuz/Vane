@@ -137,13 +137,17 @@ describe('Test Group K — Hydration and Persisted State Characterization', () =
     });
   });
 
-  it('K-03: verifies session fields and dnsForwarderEnabled are omitted from persistent storage while schema version is persisted', () => {
+  it('K-03: persists only UI-only preferences while runtime fields remain Rust-owned', () => {
     const persistOpts = (useEngineStore.persist as any).getOptions();
     const partialState = persistOpts.partialize(useEngineStore.getState());
 
     expect(persistOpts.version).toBe(2);
+    expect(Object.keys(partialState).sort()).toEqual(['advancedConfigSchemaVersion', 'language']);
     expect(partialState.advancedConfigSchemaVersion).toBe(2);
     expect(partialState.dnsForwarderEnabled).toBeUndefined();
+    expect(partialState.killSwitch).toBeUndefined();
+    expect(partialState.dnsProtocol).toBeUndefined();
+    expect(partialState.activePresetId).toBeUndefined();
     expect(partialState.status).toBeUndefined();
     expect(partialState.logs).toBeUndefined();
     expect(partialState.dnsSynced).toBeUndefined();

@@ -7,7 +7,58 @@ pub const EVENT_DNS_STATUS_CHANGED: &str = "dns_status_changed";
 pub const EVENT_BYPASS_CONFIG_SYNCED: &str = "bypass_config_synced";
 pub const EVENT_DNS_CONFIG_SYNCED: &str = "dns_config_synced";
 pub const EVENT_LOG_STRUCTURED: &str = "log_structured";
+pub const EVENT_RUNTIME_STATE_CHANGED: &str = "runtime_state_changed";
 pub const DNS_WATCHDOG_ROLLBACK_CODE: &str = "DNS_WATCHDOG_TRANSACTION_ROLLBACK_COMPLETED";
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSnapshot {
+    pub state_revision: u64,
+    pub engine_status: crate::engine::EngineStatus,
+    pub active_preset_id: String,
+    pub bypass_mode: String,
+    pub whitelist_domains: Vec<String>,
+    pub blacklist_domains: Vec<String>,
+    pub dns_protocol: String,
+    pub dns_ad_block: bool,
+    pub dns_cache: bool,
+    pub proxy_socks5: String,
+    pub kill_switch: bool,
+    pub watchdog: bool,
+    pub dns_forwarder_enabled: bool,
+    pub health_check_targets: Vec<String>,
+    pub selected_dns_id: String,
+    pub dns_custom_primary: String,
+    pub dns_custom_secondary: String,
+}
+
+impl RuntimeSnapshot {
+    pub fn from_settings(
+        state_revision: u64,
+        engine_status: crate::engine::EngineStatus,
+        settings: &crate::settings::RuntimeSettings,
+    ) -> Self {
+        Self {
+            state_revision,
+            engine_status,
+            active_preset_id: settings.active_preset_id.clone(),
+            bypass_mode: settings.bypass_mode.clone(),
+            whitelist_domains: settings.whitelist_domains.clone(),
+            blacklist_domains: settings.blacklist_domains.clone(),
+            dns_protocol: settings.dns_protocol.clone(),
+            dns_ad_block: settings.dns_ad_block,
+            dns_cache: settings.dns_cache,
+            proxy_socks5: settings.proxy_socks5.clone(),
+            kill_switch: settings.kill_switch,
+            watchdog: settings.watchdog,
+            dns_forwarder_enabled: settings.dns_forwarder_enabled,
+            health_check_targets: settings.health_check_targets.clone(),
+            selected_dns_id: settings.selected_dns_id.clone(),
+            dns_custom_primary: settings.dns_custom_primary.clone(),
+            dns_custom_secondary: settings.dns_custom_secondary.clone(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

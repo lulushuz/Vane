@@ -1,13 +1,16 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::commands::{
-    BypassConfigStatus, BypassSyncRequest, DnsConfigStatus, DnsSyncRequest, ForwarderStatus,
+    BypassApplyStage, BypassConfigStatus, BypassSyncRequest, DnsConfigStatus, DnsSyncRequest,
+    ForwarderStatus,
 };
-use crate::dns::{ApplyDnsResult, DoHEndpoint};
+use crate::dns::{ApplyDnsResult, DnsApplyStage, DoHEndpoint};
 use crate::engine::{EngineError, EngineStatus};
-use crate::ipc::IpcError;
+use crate::ipc::{IpcError, RuntimeSnapshot, EVENT_RUNTIME_STATE_CHANGED};
+use crate::settings::RuntimeSettings;
 
 const COORDINATOR_QUEUE_CAPACITY: usize = 64;
 
@@ -44,6 +47,16 @@ enum CoordinatorCommand {
         enabled: bool,
         reply: oneshot::Sender<Result<ForwarderStatus, String>>,
     },
+    SetActivePreset {
+        preset_id: String,
+        reply: oneshot::Sender<Result<RuntimeSnapshot, IpcError>>,
+    },
+    SetDnsProviderSelection {
+        selected_dns_id: String,
+        custom_primary: String,
+        custom_secondary: String,
+        reply: oneshot::Sender<Result<RuntimeSnapshot, IpcError>>,
+    },
     WatchdogRollback {
         reply: oneshot::Sender<bool>,
     },
@@ -58,6 +71,8 @@ enum CoordinatorCommand {
 pub struct RuntimeCoordinator {
     tx: mpsc::Sender<CoordinatorCommand>,
     rx: Mutex<Option<mpsc::Receiver<CoordinatorCommand>>>,
+    runtime_settings: Mutex<RuntimeSettings>,
+    state_revision: AtomicU64,
 }
 
 impl Default for RuntimeCoordinator {
@@ -72,7 +87,58 @@ impl RuntimeCoordinator {
         Self {
             tx,
             rx: Mutex::new(Some(rx)),
+            runtime_settings: Mutex::new(RuntimeSettings::default()),
+            state_revision: AtomicU64::new(1),
         }
+    }
+
+    pub fn hydrate_settings(&self, settings: RuntimeSettings) {
+        if let Ok(mut guard) = self.runtime_settings.lock() {
+            *guard = settings;
+        }
+    }
+
+    pub fn current_settings(&self) -> RuntimeSettings {
+        self.runtime_settings
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn snapshot(&self, engine_status: EngineStatus) -> RuntimeSnapshot {
+        let settings = self.current_settings();
+        let revision = self.state_revision.load(Ordering::SeqCst);
+        RuntimeSnapshot::from_settings(revision, engine_status, &settings)
+    }
+
+    pub(crate) fn publish_snapshot(
+        &self,
+        app: &AppHandle,
+        state: &crate::AppState,
+        mutate: impl FnOnce(&mut RuntimeSettings),
+        persist: bool,
+    ) -> RuntimeSnapshot {
+        let updated = {
+            let mut guard = self
+                .runtime_settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            mutate(&mut guard);
+            guard.clone()
+        };
+        if persist {
+            if let Err(err) = crate::settings::write_runtime_settings(app, &updated) {
+                tracing::warn!("Could not persist authoritative RuntimeSettings: {err}");
+            }
+        }
+        let revision = self.state_revision.fetch_add(1, Ordering::SeqCst) + 1;
+        let snapshot = RuntimeSnapshot::from_settings(
+            revision,
+            state.engine_manager.current_status(),
+            &updated,
+        );
+        let _ = app.emit(EVENT_RUNTIME_STATE_CHANGED, &snapshot);
+        snapshot
     }
 
     pub fn spawn_loop(&self, app: AppHandle) {
@@ -90,27 +156,113 @@ impl RuntimeCoordinator {
                 match cmd {
                     CoordinatorCommand::StartEngine { preset_id, reply } => {
                         let res = crate::commands::start_engine_with_dns_guard_inner(
-                            preset_id,
+                            preset_id.clone(),
                             &app,
                             state.inner(),
                         )
                         .await;
+                        let live_forwarder =
+                            state.forwarder.lock().map(|g| g.is_some()).unwrap_or(false);
+                        let live_ks = crate::engine::manager::kill_switch_enabled();
+                        match &res {
+                            Ok(_) => {
+                                state.coordinator.publish_snapshot(
+                                    &app,
+                                    state.inner(),
+                                    |s| {
+                                        s.active_preset_id = preset_id;
+                                        s.dns_forwarder_enabled = live_forwarder;
+                                        s.kill_switch = live_ks;
+                                    },
+                                    true,
+                                );
+                            }
+                            Err(_) => {
+                                state.coordinator.publish_snapshot(
+                                    &app,
+                                    state.inner(),
+                                    |s| {
+                                        s.dns_forwarder_enabled = live_forwarder;
+                                        s.kill_switch = live_ks;
+                                    },
+                                    true,
+                                );
+                            }
+                        }
                         let _ = reply.send(res);
                     }
                     CoordinatorCommand::StopEngine { reply } => {
                         let res = state.engine_manager.stop(&app).await;
+                        state
+                            .coordinator
+                            .publish_snapshot(&app, state.inner(), |_| {}, false);
                         let _ = reply.send(res);
                     }
                     CoordinatorCommand::ApplyBypass { request, reply } => {
+                        let req_ks = request.kill_switch;
                         let res =
                             crate::commands::sync_bypass_config_inner(request, &app, state.inner())
                                 .await;
+                        if let Ok(ref status) = res {
+                            if status.stage != BypassApplyStage::Superseded && !status.superseded {
+                                let live_forwarder =
+                                    state.forwarder.lock().map(|g| g.is_some()).unwrap_or(false);
+                                let next_ks = if status.stage == BypassApplyStage::RolledBack {
+                                    crate::engine::manager::kill_switch_enabled()
+                                } else {
+                                    req_ks
+                                };
+                                state.coordinator.publish_snapshot(
+                                    &app,
+                                    state.inner(),
+                                    |s| {
+                                        s.bypass_mode = status.mode.clone();
+                                        s.whitelist_domains = status.whitelist_domains.clone();
+                                        s.blacklist_domains = status.blacklist_domains.clone();
+                                        s.kill_switch = next_ks;
+                                        s.active_preset_id = status.active_preset_id.clone();
+                                        s.dns_forwarder_enabled = live_forwarder;
+                                    },
+                                    true,
+                                );
+                            }
+                        }
                         let _ = reply.send(res);
                     }
                     CoordinatorCommand::ApplyDns { request, reply } => {
+                        let req_ks = request.kill_switch;
+                        let req_targets = request.health_check_targets.clone();
                         let res =
                             crate::commands::sync_dns_settings_inner(request, &app, state.inner())
                                 .await;
+                        if let Ok(ref status) = res {
+                            if status.stage != DnsApplyStage::Superseded && !status.superseded {
+                                let live_ks = crate::engine::manager::kill_switch_enabled();
+                                let rolled_back = status.stage == DnsApplyStage::RolledBack;
+                                state.coordinator.publish_snapshot(
+                                    &app,
+                                    state.inner(),
+                                    |s| {
+                                        s.dns_protocol = status.protocol.clone();
+                                        s.dns_ad_block = status.adblock;
+                                        s.dns_cache = status.cache;
+                                        s.proxy_socks5 = status.socks5_proxy.clone();
+                                        s.dns_forwarder_enabled = status.forwarder_active;
+                                        if rolled_back {
+                                            s.kill_switch = live_ks;
+                                        } else {
+                                            if let Some(ks) = req_ks {
+                                                s.kill_switch = ks;
+                                            }
+                                            if !req_targets.is_empty() {
+                                                s.health_check_targets = req_targets;
+                                            }
+                                        }
+                                    },
+                                    true,
+                                );
+                            }
+                        }
                         let _ = reply.send(res);
                     }
                     CoordinatorCommand::ApplyPlainDns {
@@ -132,39 +284,106 @@ impl RuntimeCoordinator {
                         endpoint,
                         reply,
                     } => {
-                        let resolved_endpoint = match endpoint {
-                            Some(ep) => Ok(ep),
-                            None => crate::settings::read_runtime_settings(&app).map(|settings| {
-                                match settings {
-                                    Some(s) if s.selected_dns_id == "google" => DoHEndpoint::Google,
-                                    _ => DoHEndpoint::Cloudflare,
-                                }
-                            }),
-                        };
-                        let res = match resolved_endpoint {
-                            Ok(ep) => {
-                                crate::commands::start_dns_forwarder_runtime(
-                                    &app,
-                                    state.inner(),
-                                    watchdog,
-                                    ep,
-                                )
-                                .await
+                        let resolved_endpoint = endpoint.unwrap_or_else(|| {
+                            if state.coordinator.current_settings().selected_dns_id == "google" {
+                                DoHEndpoint::Google
+                            } else {
+                                DoHEndpoint::Cloudflare
                             }
-                            Err(err) => Err(err),
-                        };
+                        });
+                        let res = crate::commands::start_dns_forwarder_runtime(
+                            &app,
+                            state.inner(),
+                            watchdog,
+                            resolved_endpoint,
+                        )
+                        .await;
+                        if res.is_ok() {
+                            state.coordinator.publish_snapshot(
+                                &app,
+                                state.inner(),
+                                |s| {
+                                    s.dns_forwarder_enabled = true;
+                                    s.watchdog = watchdog;
+                                },
+                                true,
+                            );
+                        }
                         let _ = reply.send(res);
                     }
                     CoordinatorCommand::StopForwarder { reply } => {
                         let res =
                             crate::commands::stop_doh_forwarder_inner(&app, state.inner()).await;
+                        if res.is_ok() {
+                            state.coordinator.publish_snapshot(
+                                &app,
+                                state.inner(),
+                                |s| {
+                                    s.dns_forwarder_enabled = false;
+                                    s.kill_switch = false;
+                                },
+                                true,
+                            );
+                        }
                         let _ = reply.send(res);
                     }
                     CoordinatorCommand::SetWatchdog { enabled, reply } => {
                         let res =
                             crate::commands::set_dns_watchdog_inner(enabled, &app, state.inner())
                                 .await;
+                        if res.is_ok() {
+                            state.coordinator.publish_snapshot(
+                                &app,
+                                state.inner(),
+                                |s| {
+                                    s.watchdog = enabled;
+                                },
+                                true,
+                            );
+                        }
                         let _ = reply.send(res);
+                    }
+                    CoordinatorCommand::SetActivePreset { preset_id, reply } => {
+                        let exists = state
+                            .config_loader
+                            .lock()
+                            .map(|loader| loader.find_preset(&preset_id).is_some())
+                            .unwrap_or(false);
+                        let res = if !exists {
+                            Err(IpcError::validation(
+                                "set_active_preset",
+                                "PRESET_NOT_FOUND",
+                                format!("Preset '{preset_id}' was not found."),
+                            ))
+                        } else {
+                            Ok(state.coordinator.publish_snapshot(
+                                &app,
+                                state.inner(),
+                                |s| {
+                                    s.active_preset_id = preset_id;
+                                },
+                                true,
+                            ))
+                        };
+                        let _ = reply.send(res);
+                    }
+                    CoordinatorCommand::SetDnsProviderSelection {
+                        selected_dns_id,
+                        custom_primary,
+                        custom_secondary,
+                        reply,
+                    } => {
+                        let snap = state.coordinator.publish_snapshot(
+                            &app,
+                            state.inner(),
+                            |s| {
+                                s.selected_dns_id = selected_dns_id;
+                                s.dns_custom_primary = custom_primary;
+                                s.dns_custom_secondary = custom_secondary;
+                            },
+                            true,
+                        );
+                        let _ = reply.send(Ok(snap));
                     }
                     CoordinatorCommand::WatchdogRollback { reply } => {
                         let disabled = disabled_dns_candidate();
@@ -173,10 +392,33 @@ impl RuntimeCoordinator {
                             .apply_candidate(disabled, &app, state.inner())
                             .await
                             .is_ok();
+                        if ok {
+                            state.coordinator.publish_snapshot(
+                                &app,
+                                state.inner(),
+                                |s| {
+                                    s.kill_switch = false;
+                                    s.dns_forwarder_enabled = false;
+                                },
+                                true,
+                            );
+                        }
                         let _ = reply.send(ok);
                     }
                     CoordinatorCommand::Autostart { reply } => {
                         crate::autostart_engine_with_last_preset_inner(&app, state.inner()).await;
+                        let live_forwarder =
+                            state.forwarder.lock().map(|g| g.is_some()).unwrap_or(false);
+                        let live_ks = crate::engine::manager::kill_switch_enabled();
+                        state.coordinator.publish_snapshot(
+                            &app,
+                            state.inner(),
+                            |s| {
+                                s.dns_forwarder_enabled = live_forwarder;
+                                s.kill_switch = live_ks;
+                            },
+                            false,
+                        );
                         let _ = reply.send(());
                     }
                     CoordinatorCommand::Shutdown { reply } => {
@@ -191,6 +433,9 @@ impl RuntimeCoordinator {
                                 "RuntimeCoordinator shutdown DNS cleanup failed: {err}"
                             );
                         }
+                        state
+                            .coordinator
+                            .publish_snapshot(&app, state.inner(), |_| {}, false);
                         let _ = reply.send(());
                     }
                 }
@@ -279,6 +524,30 @@ impl RuntimeCoordinator {
     pub async fn set_watchdog(&self, enabled: bool) -> Result<ForwarderStatus, String> {
         self.call(|reply| CoordinatorCommand::SetWatchdog { enabled, reply })
             .await?
+    }
+
+    pub async fn set_active_preset(&self, preset_id: String) -> Result<RuntimeSnapshot, IpcError> {
+        self.call(|reply| CoordinatorCommand::SetActivePreset { preset_id, reply })
+            .await
+            .map_err(|msg| IpcError::runtime("set_active_preset", "COORDINATOR_UNAVAILABLE", msg))?
+    }
+
+    pub async fn set_dns_provider_selection(
+        &self,
+        selected_dns_id: String,
+        custom_primary: String,
+        custom_secondary: String,
+    ) -> Result<RuntimeSnapshot, IpcError> {
+        self.call(|reply| CoordinatorCommand::SetDnsProviderSelection {
+            selected_dns_id,
+            custom_primary,
+            custom_secondary,
+            reply,
+        })
+        .await
+        .map_err(|msg| {
+            IpcError::runtime("set_dns_provider_selection", "COORDINATOR_UNAVAILABLE", msg)
+        })?
     }
 
     pub async fn watchdog_rollback(&self) -> bool {

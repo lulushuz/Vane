@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockIpc, resetStoreToDefaults } from './mockIpc';
 import { useEngineStore } from '../store/engineStore';
 import { classifyLogLevel } from '../hooks/useEventListeners';
-import { IPC_EVENTS } from '../types/ipc';
 
 describe('Wave B1 — State Sync, Replay & Cross-Window Correctness', () => {
   beforeEach(() => {
@@ -40,7 +39,7 @@ describe('Wave B1 — State Sync, Replay & Cross-Window Correctness', () => {
     expect(classifyLogLevel('[ENGINE] started successfully')).toBe('info');
   });
 
-  it('startEngine emits SYNC_ACTIVE_PRESET, omits enabled, and passes provider + killSwitch', async () => {
+  it('startEngine invokes set_active_preset, omits enabled, and passes provider + killSwitch', async () => {
     useEngineStore.setState({
       selectedDnsId: 'google',
       killSwitch: true,
@@ -49,8 +48,8 @@ describe('Wave B1 — State Sync, Replay & Cross-Window Correctness', () => {
 
     await useEngineStore.getState().startEngine('tr-1');
 
-    const syncPresetEvent = mockIpc.events.find((e) => e.event === IPC_EVENTS.SYNC_ACTIVE_PRESET);
-    expect(syncPresetEvent?.payload).toBe('tr-1');
+    const presetCall = mockIpc.getCallsForCommand('set_active_preset').pop();
+    expect(presetCall?.payload).toEqual({ presetId: 'tr-1' });
 
     const dnsCall = mockIpc.getCallsForCommand('sync_dns_settings').pop();
     expect(dnsCall?.payload).toMatchObject({

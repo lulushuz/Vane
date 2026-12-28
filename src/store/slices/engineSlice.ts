@@ -1,14 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
-import { emit } from '@tauri-apps/api/event';
 import type { StateCreator } from 'zustand';
 import { ipcSyncCoordinator } from '../../services/ipcSyncCoordinator';
 import { DEFAULT_ADVANCED_CANDIDATE } from '../../types/advanced';
 import type { EngineStatus, Preset } from '../../types/engine';
 import {
-  IPC_EVENTS,
   normalizeIpcError,
   type BypassConfigStatus,
   type DnsConfigStatus,
+  type RuntimeSnapshot,
 } from '../../types/ipc';
 import { PERSIST_SCHEMA_VERSION, activePatternDomains } from '../persistence';
 import type { EngineSlice, EngineStore } from '../types';
@@ -25,7 +24,7 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
   setActivePreset: async (presetId) => {
     set({ activePresetId: presetId });
     try {
-      await emit(IPC_EVENTS.SYNC_ACTIVE_PRESET, presetId);
+      await invoke<RuntimeSnapshot>('set_active_preset', { presetId });
     } catch {
       /* ignore in dev */
     }
@@ -87,7 +86,7 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
     if (!id) return;
 
     set({ activePresetId: id, status: { variant: 'starting' } });
-    emit(IPC_EVENTS.SYNC_ACTIVE_PRESET, id).catch(() => {});
+    invoke<RuntimeSnapshot>('set_active_preset', { presetId: id }).catch(() => {});
     get().appendLog(
       get().language === 'tr'
         ? `[ENGINE] “${id}” profiliyle DPI bypass başlatılıyor...`

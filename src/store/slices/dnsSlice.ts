@@ -1,13 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
-import { emit } from '@tauri-apps/api/event';
 import type { StateCreator } from 'zustand';
 import { ipcSyncCoordinator } from '../../services/ipcSyncCoordinator';
 import {
   DEFAULT_HEALTH_CHECK_TARGET,
-  IPC_EVENTS,
   normalizeIpcError,
   type BypassConfigStatus,
   type DnsConfigStatus,
+  type RuntimeSnapshot,
 } from '../../types/ipc';
 import type { NetworkAdapter } from '../../types/network';
 import {
@@ -39,19 +38,19 @@ export const createDnsSlice: StateCreator<EngineStore, [], [], DnsSlice> = (set,
   setSelectedDnsId: (selectedDnsId) => {
     set({ selectedDnsId });
     const state = get();
-    emit(IPC_EVENTS.SYNC_DNS_PROVIDER, {
+    invoke<RuntimeSnapshot>('set_dns_provider_selection', {
       selectedDnsId,
-      dnsCustomPrimary: state.dnsCustomPrimary,
-      dnsCustomSecondary: state.dnsCustomSecondary,
+      customPrimary: state.dnsCustomPrimary,
+      customSecondary: state.dnsCustomSecondary,
     }).catch(() => {});
   },
   setDnsCustom: (dnsCustomPrimary, dnsCustomSecondary) => {
     set({ dnsCustomPrimary, dnsCustomSecondary });
     const state = get();
-    emit(IPC_EVENTS.SYNC_DNS_PROVIDER, {
+    invoke<RuntimeSnapshot>('set_dns_provider_selection', {
       selectedDnsId: state.selectedDnsId,
-      dnsCustomPrimary,
-      dnsCustomSecondary,
+      customPrimary: dnsCustomPrimary,
+      customSecondary: dnsCustomSecondary,
     }).catch(() => {});
   },
   setDnsSynced: (dnsSynced) => set({ dnsSynced }),
@@ -182,7 +181,6 @@ export const createDnsSlice: StateCreator<EngineStore, [], [], DnsSlice> = (set,
         ipcSyncCoordinator.commitDnsRevision(dnsRevision);
         ipcSyncCoordinator.commitBypassRevision(bypassRevision);
         set({ proxySocks5 });
-        emit(IPC_EVENTS.SYNC_PROXY_SOCKS5, proxySocks5).catch(() => {});
         const maskedProxy = maskProxyForLog(proxySocks5);
         get().appendLog(
           get().language === 'tr'
@@ -256,7 +254,6 @@ export const createDnsSlice: StateCreator<EngineStore, [], [], DnsSlice> = (set,
         if (!ipcSyncCoordinator.isCurrentWatchdogRevision(revision)) return false;
         const resolved = status.active ? status.watchdogEnabled : watchdog;
         set({ watchdog: resolved });
-        emit(IPC_EVENTS.SYNC_WATCHDOG, resolved).catch(() => {});
         const tr = get().language === 'tr';
         get().appendLog(status.active
           ? (tr
@@ -283,7 +280,6 @@ export const createDnsSlice: StateCreator<EngineStore, [], [], DnsSlice> = (set,
     // Only clear a pending DNS sync timer when there are no uncommitted draft edits.
     ipcSyncCoordinator.clearDnsTimerIfClean();
     set({ dnsForwarderEnabled });
-    emit(IPC_EVENTS.SYNC_DNS_FORWARDER_ENABLED, dnsForwarderEnabled).catch(() => {});
   },
 
   syncDnsToBackend: () => {
@@ -325,7 +321,6 @@ export const createDnsSlice: StateCreator<EngineStore, [], [], DnsSlice> = (set,
           );
           return;
         }
-        emit(IPC_EVENTS.SYNC_HEALTH_CHECK_TARGETS, targets).catch(() => {});
         const activeText = verified.stage === 'applied'
           ? (tr ? 'Çalışan yönlendirici yeni ayarı kullanıyor.' : 'The running forwarder is using the new setting.')
           : (tr ? 'Ayar kaydedildi; yönlendirici başlatıldığında kullanılacak.' : 'Saved; it will be used when the forwarder starts.');

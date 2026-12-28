@@ -1,9 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
-import { emit } from '@tauri-apps/api/event';
 import type { StateCreator } from 'zustand';
 import { ipcSyncCoordinator } from '../../services/ipcSyncCoordinator';
 import {
-  IPC_EVENTS,
   normalizeIpcError,
   type BypassConfigStatus,
 } from '../../types/ipc';
@@ -78,7 +76,6 @@ export const createBypassSlice: StateCreator<EngineStore, [], [], BypassSlice> =
       }
       ipcSyncCoordinator.commitBypassRevision(revision);
       set({ killSwitch });
-      emit(IPC_EVENTS.SYNC_KILL_SWITCH, killSwitch).catch(() => {});
       get().appendLog(
         get().language === 'tr'
           ? `[SECURITY] DNS Kill Switch ${killSwitch ? 'açık' : 'kapalı'} olarak doğrulandı; motor ${verified.engineRunning ? 'çalışıyor' : 'kapalı'}.`

@@ -10,8 +10,14 @@ if (!(globalThis as any).window.__TAURI_INTERNALS__) {
 
 import { vi } from 'vitest';
 import { ipcSyncCoordinator } from '../services/ipcSyncCoordinator';
-import { applyExternalStoreSync } from '../store/engineStore';
-import { resetStorageAdapterCache } from '../store/storageAdapter';
+import {
+  SETTINGS_STORAGE_KEY,
+  partializeEngineStore,
+  resetRuntimeRevisionGate,
+  useEngineStore,
+} from '../store/engineStore';
+import { PERSIST_SCHEMA_VERSION } from '../store/persistence';
+import { primeCachedValue, resetStorageAdapterCache } from '../store/storageAdapter';
 import { DEFAULT_ADVANCED_CANDIDATE } from '../types/advanced';
 import { DEFAULT_HEALTH_CHECK_TARGET } from '../types/ipc';
 
@@ -107,6 +113,63 @@ class MockIpcController {
     this.handlers.set('settings_remove', () => ({}));
     this.handlers.set('export_preset', () => ({}));
     this.handlers.set('delete_custom_preset', () => ({}));
+    this.handlers.set('get_runtime_snapshot', () => ({
+      stateRevision: 1,
+      engineStatus: { variant: 'stopped' },
+      activePresetId: 'default',
+      bypassMode: 'all',
+      whitelistDomains: [],
+      blacklistDomains: [],
+      dnsProtocol: 'doh',
+      dnsAdBlock: false,
+      dnsCache: true,
+      proxySocks5: '',
+      killSwitch: false,
+      watchdog: true,
+      dnsForwarderEnabled: false,
+      healthCheckTargets: [DEFAULT_HEALTH_CHECK_TARGET],
+      selectedDnsId: '',
+      dnsCustomPrimary: '',
+      dnsCustomSecondary: '',
+    }));
+    this.handlers.set('set_active_preset', (payload) => ({
+      stateRevision: 2,
+      engineStatus: { variant: 'stopped' },
+      activePresetId: payload?.presetId ?? 'default',
+      bypassMode: 'all',
+      whitelistDomains: [],
+      blacklistDomains: [],
+      dnsProtocol: 'doh',
+      dnsAdBlock: false,
+      dnsCache: true,
+      proxySocks5: '',
+      killSwitch: false,
+      watchdog: true,
+      dnsForwarderEnabled: false,
+      healthCheckTargets: [DEFAULT_HEALTH_CHECK_TARGET],
+      selectedDnsId: '',
+      dnsCustomPrimary: '',
+      dnsCustomSecondary: '',
+    }));
+    this.handlers.set('set_dns_provider_selection', (payload) => ({
+      stateRevision: 2,
+      engineStatus: { variant: 'stopped' },
+      activePresetId: 'default',
+      bypassMode: 'all',
+      whitelistDomains: [],
+      blacklistDomains: [],
+      dnsProtocol: 'doh',
+      dnsAdBlock: false,
+      dnsCache: true,
+      proxySocks5: '',
+      killSwitch: false,
+      watchdog: true,
+      dnsForwarderEnabled: false,
+      healthCheckTargets: [DEFAULT_HEALTH_CHECK_TARGET],
+      selectedDnsId: payload?.selectedDnsId ?? '',
+      dnsCustomPrimary: payload?.customPrimary ?? '',
+      dnsCustomSecondary: payload?.customSecondary ?? '',
+    }));
   }
 
   public async handleInvoke(command: string, payload?: Record<string, any>): Promise<any> {
@@ -135,26 +198,27 @@ export const mockIpc = new MockIpcController();
 
 export function resetStoreToDefaults() {
   ipcSyncCoordinator.reset();
+  resetRuntimeRevisionGate();
   resetStorageAdapterCache();
-  applyExternalStoreSync({
+  const defaults = {
     activePresetId: 'default',
     selectedDnsId: '',
     dnsCustomPrimary: '',
     dnsCustomSecondary: '',
     advancedConfig: DEFAULT_ADVANCED_CANDIDATE,
-    bypassMode: 'all',
+    bypassMode: 'all' as const,
     domainList: '',
     whitelistDomains: [],
     blacklistDomains: [],
-    dnsProtocol: 'doh',
+    dnsProtocol: 'doh' as const,
     dnsAdBlock: false,
     dnsCache: true,
     proxySocks5: '',
     killSwitch: false,
     watchdog: true,
     dnsForwarderEnabled: false,
-    language: 'en',
-    status: { variant: 'stopped' },
+    language: 'en' as const,
+    status: { variant: 'stopped' as const },
     presets: [],
     logs: [],
     dnsProviders: [],
@@ -163,7 +227,16 @@ export function resetStoreToDefaults() {
     healthCheckTargets: [DEFAULT_HEALTH_CHECK_TARGET],
     hasHydrated: true,
     persistenceError: null,
-  });
+  };
+  const nextState = { ...useEngineStore.getState(), ...defaults };
+  primeCachedValue(
+    SETTINGS_STORAGE_KEY,
+    JSON.stringify({
+      state: partializeEngineStore(nextState),
+      version: PERSIST_SCHEMA_VERSION,
+    }),
+  );
+  useEngineStore.setState(defaults);
   resetStorageAdapterCache();
 }
 
