@@ -42,6 +42,8 @@ impl DoHEndpoint {
 pub(super) struct DohUpstreamClient {
     pub(super) endpoint: DoHEndpoint,
     pub(super) client: reqwest::Client,
+    #[cfg(test)]
+    url_override: Option<String>,
 }
 
 impl DohUpstreamClient {
@@ -53,7 +55,34 @@ impl DohUpstreamClient {
             .user_agent("Vane-DNS-Forwarder/1.0")
             .build()
             .map_err(|error| format!("DoH bootstrap client build failed: {error}"))?;
-        Ok(Self { endpoint, client })
+        Ok(Self {
+            endpoint,
+            client,
+            #[cfg(test)]
+            url_override: None,
+        })
+    }
+
+    pub(super) fn url(&self) -> &str {
+        #[cfg(test)]
+        if let Some(ref override_url) = self.url_override {
+            return override_url.as_str();
+        }
+        self.endpoint.url()
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test_url(endpoint: DoHEndpoint, url: String) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .user_agent("Vane-DNS-Forwarder-Test/1.0")
+            .build()
+            .expect("test DoH client build");
+        Self {
+            endpoint,
+            client,
+            url_override: Some(url),
+        }
     }
 }
 
@@ -233,7 +262,7 @@ pub fn update_dns_settings_cache(mut settings: DnsSettings) -> Result<(), String
     Ok(())
 }
 
-pub fn read_dns_settings(app: &AppHandle) -> DnsSettings {
+pub fn read_dns_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> DnsSettings {
     if let Ok(guard) = DNS_RUNTIME_STATE.read() {
         if let Some(ref cached) = *guard {
             return cached.settings.clone();

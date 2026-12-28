@@ -10,9 +10,9 @@ pub fn list_presets(state: State<'_, AppState>) -> Result<Vec<Preset>, EngineErr
 }
 
 #[tauri::command]
-pub fn save_custom_preset(
+pub fn save_custom_preset<R: tauri::Runtime>(
     preset: Preset,
-    app: AppHandle,
+    app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<(), EngineError> {
     let app_data = app
@@ -28,9 +28,9 @@ pub fn save_custom_preset(
 }
 
 #[tauri::command]
-pub fn delete_custom_preset(
+pub fn delete_custom_preset<R: tauri::Runtime>(
     preset_id: String,
-    app: AppHandle,
+    app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<(), EngineError> {
     let custom_dir = app
@@ -147,7 +147,11 @@ pub fn resolve_safe_export_path<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub fn export_preset(app: AppHandle, file_path: String, content: String) -> Result<(), String> {
+pub fn export_preset<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    file_path: String,
+    content: String,
+) -> Result<(), String> {
     let path = resolve_safe_export_path(&app, &file_path, "vane")?;
 
     if content.len() > 1024 * 1024 {

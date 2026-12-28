@@ -523,8 +523,8 @@ pub async fn spawn_doh_forwarder(
     })
 }
 
-async fn run_tcp_forwarder_loop(
-    app: AppHandle,
+async fn run_tcp_forwarder_loop<R: tauri::Runtime>(
+    app: AppHandle<R>,
     listener: TcpListener,
     client: DohUpstreamClient,
     fallback_dns: Option<std::net::IpAddr>,
@@ -618,8 +618,8 @@ async fn run_tcp_forwarder_loop(
     while join_set.join_next().await.is_some() {}
 }
 
-async fn run_forwarder_loop(
-    app: AppHandle,
+async fn run_forwarder_loop<R: tauri::Runtime>(
+    app: AppHandle<R>,
     socket: Arc<UdpSocket>,
     client: DohUpstreamClient,
     fallback_dns: Option<std::net::IpAddr>,
@@ -803,8 +803,8 @@ fn build_servfail_response(query: &Message) -> Result<bytes::Bytes, String> {
         .map_err(|error| error.to_string())
 }
 
-async fn proxy_dns_query(
-    app: AppHandle,
+async fn proxy_dns_query<R: tauri::Runtime>(
+    app: AppHandle<R>,
     client: &DohUpstreamClient,
     fallback_dns: Option<std::net::IpAddr>,
     query_bytes: bytes::Bytes,
@@ -914,7 +914,7 @@ async fn proxy_dns_query(
             };
 
             let response = doh_client
-                .post(client.endpoint.url())
+                .post(client.url())
                 .header("Content-Type", "application/dns-message")
                 .header("Accept", "application/dns-message")
                 .body(query_bytes)
@@ -1345,5 +1345,461 @@ mod server_tests {
                 panic!("unexpected IPv6 loopback bind error: {err}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::super::adblock::replace_adblock_list_for_test;
+    use super::super::doh::{update_dns_settings_cache, DnsSettings};
+    use super::*;
+    use hickory_resolver::proto::op::{OpCode, Query};
+    use hickory_resolver::proto::rr::{rdata::TXT, Name};
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::OnceLock;
+
+    fn global_state_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    struct GlobalStateGuard {
+        prev_adblock: Option<HashSet<String>>,
+    }
+
+    impl GlobalStateGuard {
+        fn new(adblock: bool, cache: bool, blocked: Option<HashSet<String>>) -> Self {
+            clear_dns_cache();
+            if cache {
+                init_dns_cache();
+            }
+            update_dns_settings_cache(DnsSettings {
+                protocol: "doh".into(),
+                adblock,
+                cache,
+                socks5_proxy: String::new(),
+                health_check_targets: vec!["example.com".into()],
+            })
+            .expect("configure test dns settings");
+            let prev_adblock = replace_adblock_list_for_test(blocked);
+            Self { prev_adblock }
+        }
+    }
+
+    impl Drop for GlobalStateGuard {
+        fn drop(&mut self) {
+            clear_dns_cache();
+            let _ = replace_adblock_list_for_test(self.prev_adblock.take());
+            if let Ok(mut guard) = DNS_RUNTIME_STATE.write() {
+                *guard = None;
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum MockDohMode {
+        ValidA,
+        LargeTxt,
+        Http500,
+        WrongContentType,
+        WrongTxId,
+        Oversized,
+    }
+
+    async fn spawn_mock_doh_server(
+        mode: MockDohMode,
+    ) -> (String, Arc<AtomicUsize>, watch::Sender<bool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+
+        tokio::spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    changed = stop_rx.changed() => {
+                        if changed.is_err() || *stop_rx.borrow() {
+                            break;
+                        }
+                        continue;
+                    }
+                    res = listener.accept() => res,
+                };
+                let Ok((mut stream, _)) = accepted else {
+                    break;
+                };
+                let hits_req = Arc::clone(&hits_bg);
+                tokio::spawn(async move {
+                    let mut buf = Vec::with_capacity(1024);
+                    let mut tmp = [0u8; 1024];
+                    let header_end = loop {
+                        match stream.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    break pos + 4;
+                                }
+                            }
+                        }
+                    };
+                    let headers = String::from_utf8_lossy(&buf[..header_end]);
+                    let content_length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + content_length {
+                        match stream.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    }
+                    let req_body = &buf[header_end..header_end + content_length];
+                    hits_req.fetch_add(1, Ordering::SeqCst);
+
+                    let (status, content_type, resp_body) = match mode {
+                        MockDohMode::ValidA => {
+                            let req = Message::from_bytes(req_body).unwrap();
+                            let mut resp = Message::response(req.metadata.id, req.metadata.op_code);
+                            resp.metadata.recursion_desired = req.metadata.recursion_desired;
+                            resp.metadata.recursion_available = true;
+                            resp.metadata.response_code = ResponseCode::NoError;
+                            if let Some(q) = req.queries.first() {
+                                resp.add_query(q.clone());
+                                resp.add_answer(Record::from_rdata(
+                                    q.name().clone(),
+                                    120,
+                                    RData::A(A(std::net::Ipv4Addr::new(93, 184, 216, 34))),
+                                ));
+                            }
+                            (
+                                "200 OK",
+                                "application/dns-message",
+                                resp.to_bytes().unwrap(),
+                            )
+                        }
+                        MockDohMode::LargeTxt => {
+                            let req = Message::from_bytes(req_body).unwrap();
+                            let mut resp = Message::response(req.metadata.id, req.metadata.op_code);
+                            resp.metadata.recursion_desired = req.metadata.recursion_desired;
+                            resp.metadata.recursion_available = true;
+                            resp.metadata.response_code = ResponseCode::NoError;
+                            if let Some(q) = req.queries.first() {
+                                resp.add_query(q.clone());
+                                for _ in 0..4 {
+                                    resp.add_answer(Record::from_rdata(
+                                        q.name().clone(),
+                                        120,
+                                        RData::TXT(TXT::new(vec!["x".repeat(200)])),
+                                    ));
+                                }
+                            }
+                            (
+                                "200 OK",
+                                "application/dns-message",
+                                resp.to_bytes().unwrap(),
+                            )
+                        }
+                        MockDohMode::Http500 => {
+                            ("500 Internal Server Error", "text/plain", b"boom".to_vec())
+                        }
+                        MockDohMode::WrongContentType => {
+                            ("200 OK", "text/html", b"<html>nope</html>".to_vec())
+                        }
+                        MockDohMode::WrongTxId => {
+                            let req = Message::from_bytes(req_body).unwrap();
+                            let mut resp = Message::response(
+                                req.metadata.id.wrapping_add(1),
+                                req.metadata.op_code,
+                            );
+                            resp.metadata.response_code = ResponseCode::NoError;
+                            (
+                                "200 OK",
+                                "application/dns-message",
+                                resp.to_bytes().unwrap(),
+                            )
+                        }
+                        MockDohMode::Oversized => {
+                            ("200 OK", "application/dns-message", vec![0u8; 65_536])
+                        }
+                    };
+
+                    let header = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&resp_body).await;
+                });
+            }
+        });
+
+        (format!("http://{addr}/dns-query"), hits, stop_tx)
+    }
+
+    fn make_query_bytes(id: u16, domain: &str, qtype: RecordType) -> Vec<u8> {
+        let mut msg = Message::new(id, MessageType::Query, OpCode::Query);
+        msg.metadata.recursion_desired = true;
+        msg.add_query(Query::query(Name::from_ascii(domain).unwrap(), qtype));
+        msg.to_bytes().unwrap()
+    }
+
+    async fn send_udp_query(target: SocketAddr, query: &[u8]) -> Message {
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.send_to(query, target).await.unwrap();
+        let mut buf = [0u8; 4096];
+        let (len, _) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.recv_from(&mut buf),
+        )
+        .await
+        .expect("udp response timeout")
+        .unwrap();
+        Message::from_bytes(&buf[..len]).unwrap()
+    }
+
+    async fn send_tcp_query(target: SocketAddr, query: &[u8]) -> Message {
+        let mut stream = tokio::net::TcpStream::connect(target).await.unwrap();
+        stream.write_u16(query.len() as u16).await.unwrap();
+        stream.write_all(query).await.unwrap();
+        let len = tokio::time::timeout(std::time::Duration::from_secs(2), stream.read_u16())
+            .await
+            .expect("tcp len timeout")
+            .unwrap() as usize;
+        let mut buf = vec![0u8; len];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            stream.read_exact(&mut buf),
+        )
+        .await
+        .expect("tcp body timeout")
+        .unwrap();
+        Message::from_bytes(&buf).unwrap()
+    }
+
+    async fn spawn_live_loops(
+        url: String,
+    ) -> (
+        SocketAddr,
+        SocketAddr,
+        watch::Sender<bool>,
+        tokio::task::JoinHandle<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let app = tauri::test::mock_app();
+        let udp = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let udp_addr = udp.local_addr().unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp_addr = tcp.local_addr().unwrap();
+        let client = DohUpstreamClient::for_test_url(DoHEndpoint::Cloudflare, url);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let udp_task = tokio::spawn(run_forwarder_loop(
+            app.handle().clone(),
+            udp,
+            client.clone(),
+            None,
+            shutdown_rx.clone(),
+        ));
+        let tcp_task = tokio::spawn(run_tcp_forwarder_loop(
+            app.handle().clone(),
+            tcp,
+            client,
+            None,
+            shutdown_rx,
+        ));
+        (udp_addr, tcp_addr, shutdown_tx, udp_task, tcp_task)
+    }
+
+    #[tokio::test]
+    async fn live_udp_tcp_roundtrip_and_clean_shutdown() {
+        let _lock = global_state_lock().lock().await;
+        let _guard = GlobalStateGuard::new(false, false, Some(HashSet::new()));
+        let (doh_url, hits, stop_doh) = spawn_mock_doh_server(MockDohMode::ValidA).await;
+        let (udp_addr, tcp_addr, shutdown_tx, udp_task, tcp_task) = spawn_live_loops(doh_url).await;
+
+        let udp_resp = send_udp_query(
+            udp_addr,
+            &make_query_bytes(0x1111, "example.com.", RecordType::A),
+        )
+        .await;
+        assert_eq!(udp_resp.metadata.id, 0x1111);
+        assert_eq!(udp_resp.metadata.response_code, ResponseCode::NoError);
+        assert!(matches!(
+            udp_resp.answers.first().map(|r| &r.data),
+            Some(RData::A(ip)) if ip.0 == std::net::Ipv4Addr::new(93, 184, 216, 34)
+        ));
+
+        let tcp_resp = send_tcp_query(
+            tcp_addr,
+            &make_query_bytes(0x2222, "example.com.", RecordType::A),
+        )
+        .await;
+        assert_eq!(tcp_resp.metadata.id, 0x2222);
+        assert_eq!(tcp_resp.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        shutdown_tx.send(true).unwrap();
+        let _ = stop_doh.send(true);
+        tokio::time::timeout(std::time::Duration::from_millis(500), async {
+            udp_task.await.unwrap();
+            tcp_task.await.unwrap();
+        })
+        .await
+        .expect("UDP and TCP loops must shut down within 500ms");
+    }
+
+    #[tokio::test]
+    async fn live_adblock_blocks_a_and_aaaa_with_zero_upstream_hits() {
+        let _lock = global_state_lock().lock().await;
+        let mut blocked = HashSet::new();
+        blocked.insert("ads.test.example".to_string());
+        let _guard = GlobalStateGuard::new(true, true, Some(blocked));
+        let (doh_url, hits, stop_doh) = spawn_mock_doh_server(MockDohMode::ValidA).await;
+        let (udp_addr, _tcp_addr, shutdown_tx, udp_task, tcp_task) =
+            spawn_live_loops(doh_url).await;
+
+        let a_resp = send_udp_query(
+            udp_addr,
+            &make_query_bytes(0x3001, "ads.test.example.", RecordType::A),
+        )
+        .await;
+        assert_eq!(a_resp.metadata.id, 0x3001);
+        assert_eq!(a_resp.metadata.response_code, ResponseCode::NoError);
+        assert!(matches!(
+            a_resp.answers.first().map(|r| &r.data),
+            Some(RData::A(ip)) if ip.0 == std::net::Ipv4Addr::UNSPECIFIED
+        ));
+
+        let aaaa_resp = send_udp_query(
+            udp_addr,
+            &make_query_bytes(0x3002, "ads.test.example.", RecordType::AAAA),
+        )
+        .await;
+        assert_eq!(aaaa_resp.metadata.id, 0x3002);
+        assert_eq!(aaaa_resp.metadata.response_code, ResponseCode::NoError);
+        assert!(aaaa_resp.answers.is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        shutdown_tx.send(true).unwrap();
+        let _ = stop_doh.send(true);
+        let _ = (udp_task.await, tcp_task.await);
+    }
+
+    #[tokio::test]
+    async fn live_ram_cache_rewrites_txid_and_invalidates_on_settings_change() {
+        let _lock = global_state_lock().lock().await;
+        let _guard = GlobalStateGuard::new(false, true, Some(HashSet::new()));
+        let (doh_url, hits, stop_doh) = spawn_mock_doh_server(MockDohMode::ValidA).await;
+        let (udp_addr, _tcp_addr, shutdown_tx, udp_task, tcp_task) =
+            spawn_live_loops(doh_url).await;
+
+        let first = send_udp_query(
+            udp_addr,
+            &make_query_bytes(0x4001, "cache.example.", RecordType::A),
+        )
+        .await;
+        assert_eq!(first.metadata.id, 0x4001);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let second = send_udp_query(
+            udp_addr,
+            &make_query_bytes(0x4002, "cache.example.", RecordType::A),
+        )
+        .await;
+        assert_eq!(second.metadata.id, 0x4002);
+        assert_eq!(second.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Toggling adblock invalidates the cache.
+        update_dns_settings_cache(DnsSettings {
+            protocol: "doh".into(),
+            adblock: true,
+            cache: true,
+            socks5_proxy: String::new(),
+            health_check_targets: vec!["example.com".into()],
+        })
+        .unwrap();
+        let third = send_udp_query(
+            udp_addr,
+            &make_query_bytes(0x4003, "cache.example.", RecordType::A),
+        )
+        .await;
+        assert_eq!(third.metadata.id, 0x4003);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        shutdown_tx.send(true).unwrap();
+        let _ = stop_doh.send(true);
+        let _ = (udp_task.await, tcp_task.await);
+    }
+
+    #[tokio::test]
+    async fn live_upstream_faults_return_servfail_and_are_never_cached() {
+        let _lock = global_state_lock().lock().await;
+        for (idx, mode) in [
+            MockDohMode::Http500,
+            MockDohMode::WrongContentType,
+            MockDohMode::WrongTxId,
+            MockDohMode::Oversized,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _guard = GlobalStateGuard::new(false, true, Some(HashSet::new()));
+            let (doh_url, hits, stop_doh) = spawn_mock_doh_server(mode).await;
+            let (udp_addr, _tcp_addr, shutdown_tx, udp_task, tcp_task) =
+                spawn_live_loops(doh_url).await;
+
+            let qid = 0x5000 + idx as u16;
+            let domain = format!("fault-{idx}.example.");
+            let r1 = send_udp_query(udp_addr, &make_query_bytes(qid, &domain, RecordType::A)).await;
+            assert_eq!(r1.metadata.id, qid);
+            assert_eq!(r1.metadata.response_code, ResponseCode::ServFail);
+            assert_eq!(r1.queries.len(), 1);
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+            // Second identical query must still hit upstream (SERVFAIL not cached).
+            let r2 = send_udp_query(
+                udp_addr,
+                &make_query_bytes(qid + 100, &domain, RecordType::A),
+            )
+            .await;
+            assert_eq!(r2.metadata.id, qid + 100);
+            assert_eq!(r2.metadata.response_code, ResponseCode::ServFail);
+            assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+            shutdown_tx.send(true).unwrap();
+            let _ = stop_doh.send(true);
+            let _ = (udp_task.await, tcp_task.await);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_large_udp_response_without_edns_returns_truncated() {
+        let _lock = global_state_lock().lock().await;
+        let _guard = GlobalStateGuard::new(false, false, Some(HashSet::new()));
+        let (doh_url, _hits, stop_doh) = spawn_mock_doh_server(MockDohMode::LargeTxt).await;
+        let (udp_addr, _tcp_addr, shutdown_tx, udp_task, tcp_task) =
+            spawn_live_loops(doh_url).await;
+
+        let resp = send_udp_query(
+            udp_addr,
+            &make_query_bytes(0x6001, "big.example.", RecordType::TXT),
+        )
+        .await;
+        assert_eq!(resp.metadata.id, 0x6001);
+        assert!(resp.metadata.truncation);
+        assert_eq!(resp.metadata.response_code, ResponseCode::NoError);
+
+        shutdown_tx.send(true).unwrap();
+        let _ = stop_doh.send(true);
+        let _ = (udp_task.await, tcp_task.await);
     }
 }

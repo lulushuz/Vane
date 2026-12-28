@@ -243,6 +243,14 @@ pub(super) fn is_domain_blocked(domain: &str) -> bool {
 }
 
 #[cfg(test)]
+pub(super) fn replace_adblock_list_for_test(
+    next: Option<HashSet<String>>,
+) -> Option<HashSet<String>> {
+    let mut guard = ADBLOCK_LIST.write().expect("adblock write lock");
+    std::mem::replace(&mut *guard, next)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

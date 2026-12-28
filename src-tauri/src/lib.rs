@@ -48,7 +48,7 @@ pub struct AppState {
     pub last_main_destroyed: Mutex<Option<std::time::Instant>>,
 }
 
-fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppState {
+pub(crate) fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppState {
     AppState {
         engine_manager: EngineManager::new(),
         config_loader: Mutex::new(loader),

@@ -100,7 +100,7 @@ fn lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
         .map_err(|_| "Settings repository lock is poisoned".to_string())
 }
 
-fn paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
+fn paths<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(PathBuf, PathBuf), String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok((dir.join("settings.json"), dir.join("settings.json.bak")))
@@ -255,14 +255,16 @@ fn restore_store_snapshot_at_paths(
     Ok(())
 }
 
-pub(crate) fn snapshot_store(app: &AppHandle) -> Result<SettingsStoreSnapshot, String> {
+pub(crate) fn snapshot_store<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<SettingsStoreSnapshot, String> {
     let _guard = lock()?;
     let (primary, backup) = paths(app)?;
     snapshot_store_at_paths(&primary, &backup)
 }
 
-pub(crate) fn restore_store_snapshot(
-    app: &AppHandle,
+pub(crate) fn restore_store_snapshot<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     snapshot: &SettingsStoreSnapshot,
 ) -> Result<(), String> {
     let _guard = lock()?;
@@ -307,7 +309,10 @@ pub fn atomic_replace_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
     res
 }
 
-pub fn get_value(app: &AppHandle, key: &str) -> Result<Option<String>, String> {
+pub fn get_value<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+) -> Result<Option<String>, String> {
     let _guard = lock()?;
     let (primary, backup) = paths(app)?;
     let store = load_with_recovery(&primary, &backup)?;
@@ -318,7 +323,11 @@ pub fn get_value(app: &AppHandle, key: &str) -> Result<Option<String>, String> {
     }
 }
 
-pub fn set_value(app: &AppHandle, key: &str, value: String) -> Result<(), String> {
+pub fn set_value<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+    value: String,
+) -> Result<(), String> {
     let _guard = lock()?;
     let (primary, backup) = paths(app)?;
     let mut store = if primary.exists() || backup.exists() {
@@ -337,7 +346,7 @@ pub fn set_value(app: &AppHandle, key: &str, value: String) -> Result<(), String
     atomic_write(&primary, &backup, &store)
 }
 
-fn merge_ui_preferences_at_paths(
+pub(crate) fn merge_ui_preferences_at_paths(
     primary: &Path,
     backup: &Path,
     key: &str,
@@ -390,7 +399,11 @@ fn merge_ui_preferences_at_paths(
     atomic_write(primary, backup, &store)
 }
 
-fn merge_ui_preferences(app: &AppHandle, key: &str, incoming: String) -> Result<(), String> {
+fn merge_ui_preferences<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+    incoming: String,
+) -> Result<(), String> {
     let _guard = lock()?;
     let (primary, backup) = paths(app)?;
     merge_ui_preferences_at_paths(&primary, &backup, key, &incoming)
@@ -437,8 +450,8 @@ pub(crate) fn write_runtime_settings_at_paths(
     atomic_write(primary, backup, &store)
 }
 
-pub(crate) fn write_runtime_settings(
-    app: &AppHandle,
+pub(crate) fn write_runtime_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     settings: &RuntimeSettings,
 ) -> Result<(), String> {
     let _guard = lock()?;
@@ -446,7 +459,7 @@ pub(crate) fn write_runtime_settings(
     write_runtime_settings_at_paths(&primary, &backup, settings)
 }
 
-pub fn remove_value(app: &AppHandle, key: &str) -> Result<(), String> {
+pub fn remove_value<R: tauri::Runtime>(app: &AppHandle<R>, key: &str) -> Result<(), String> {
     let _guard = lock()?;
     let (primary, backup) = paths(app)?;
     let mut store = load_with_recovery(&primary, &backup)?;
@@ -454,7 +467,7 @@ pub fn remove_value(app: &AppHandle, key: &str) -> Result<(), String> {
     atomic_write(&primary, &backup, &store)
 }
 
-pub fn read_zustand_state(app: &AppHandle) -> Result<Option<Value>, String> {
+pub fn read_zustand_state<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Option<Value>, String> {
     let Some(raw) = get_value(app, "vane-settings")? else {
         return Ok(None);
     };
@@ -463,7 +476,9 @@ pub fn read_zustand_state(app: &AppHandle) -> Result<Option<Value>, String> {
     Ok(root.get("state").cloned())
 }
 
-pub fn read_runtime_settings(app: &AppHandle) -> Result<Option<RuntimeSettings>, String> {
+pub fn read_runtime_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<RuntimeSettings>, String> {
     let Some(state) = read_zustand_state(app)? else {
         return Ok(None);
     };
@@ -473,20 +488,27 @@ pub fn read_runtime_settings(app: &AppHandle) -> Result<Option<RuntimeSettings>,
 }
 
 #[tauri::command]
-pub fn settings_get(app: AppHandle, key: String) -> Result<Option<String>, String> {
+pub fn settings_get<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    key: String,
+) -> Result<Option<String>, String> {
     validate_ipc_key(&key)?;
     get_value(&app, &key)
 }
 
 #[tauri::command]
-pub fn settings_set(app: AppHandle, key: String, value: String) -> Result<(), String> {
+pub fn settings_set<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    key: String,
+    value: String,
+) -> Result<(), String> {
     validate_ipc_key(&key)?;
     validate_ipc_payload(&value)?;
     merge_ui_preferences(&app, &key, value)
 }
 
 #[tauri::command]
-pub fn settings_remove(app: AppHandle, key: String) -> Result<(), String> {
+pub fn settings_remove<R: tauri::Runtime>(app: AppHandle<R>, key: String) -> Result<(), String> {
     validate_ipc_key(&key)?;
     remove_value(&app, &key)
 }

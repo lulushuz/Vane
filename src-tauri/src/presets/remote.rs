@@ -232,6 +232,21 @@ pub async fn fetch_remote_presets(
     _client: &reqwest::Client,
     cached_version: Option<&str>,
 ) -> RemoteFetchOutcome {
+    fetch_remote_presets_from_urls(
+        REMOTE_PRESETS_URL,
+        REMOTE_PRESETS_SIG_URL,
+        MANIFEST_PUBLIC_KEY,
+        cached_version,
+    )
+    .await
+}
+
+pub(crate) async fn fetch_remote_presets_from_urls(
+    manifest_url: &str,
+    sig_url: &str,
+    pubkey_b64: &str,
+    cached_version: Option<&str>,
+) -> RemoteFetchOutcome {
     let client = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(5))
@@ -245,7 +260,7 @@ pub async fn fetch_remote_presets(
     };
 
     let response = match client
-        .get(REMOTE_PRESETS_URL)
+        .get(manifest_url)
         .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
@@ -273,13 +288,13 @@ pub async fn fetch_remote_presets(
     };
 
     // ─── CVE-5: Mandatory Minisign ED25519 Verification (fail-closed) ───
-    if MANIFEST_PUBLIC_KEY.is_empty() {
+    if pubkey_b64.is_empty() {
         tracing::error!("Remote presets public key is empty; refusing unsigned manifest.");
         return RemoteFetchOutcome::SignatureInvalid;
     }
 
     let sig_response = match client
-        .get(REMOTE_PRESETS_SIG_URL)
+        .get(sig_url)
         .timeout(std::time::Duration::from_secs(3))
         .send()
         .await
@@ -303,7 +318,7 @@ pub async fn fetch_remote_presets(
         Err(_) => return RemoteFetchOutcome::SignatureInvalid,
     };
 
-    let pub_key = match PublicKey::from_base64(MANIFEST_PUBLIC_KEY) {
+    let pub_key = match PublicKey::from_base64(pubkey_b64) {
         Ok(k) => k,
         Err(e) => {
             tracing::error!("Embedded public key is invalid: {}", e);

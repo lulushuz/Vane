@@ -101,7 +101,7 @@ fn select_restore_snapshot(
         .unwrap_or_else(|| handle_previous_dns.to_vec())
 }
 
-fn disable_kill_switch_then_restore_dns<RemoveKs, RestoreDns>(
+pub(crate) fn disable_kill_switch_then_restore_dns<RemoveKs, RestoreDns>(
     remove_kill_switch: RemoveKs,
     restore_dns: RestoreDns,
 ) -> Result<(), String>

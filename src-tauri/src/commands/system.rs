@@ -352,8 +352,8 @@ pub fn get_network_stats() -> (u64, u64) {
 }
 
 #[tauri::command]
-pub async fn get_artifact_integrity_status(
-    app: AppHandle,
+pub async fn get_artifact_integrity_status<R: tauri::Runtime>(
+    app: AppHandle<R>,
 ) -> Result<crate::security::ArtifactIntegrityStatusDto, EngineError> {
     use crate::security::{
         ArtifactIntegrityError, ArtifactIntegrityVerifier, ArtifactPlatform,
@@ -385,22 +385,56 @@ pub async fn get_artifact_integrity_status(
             ),
         }),
         Err(err) => {
-            let (status_str, failed_id) = match &err {
+            let (status_str, failed_id, error_code) = match &err {
                 ArtifactIntegrityError::Io(path, io_err)
                     if io_err.kind() == std::io::ErrorKind::NotFound =>
                 {
                     (
                         "missing",
                         path.file_name().map(|n| n.to_string_lossy().to_string()),
+                        "artifact_not_found",
                     )
                 }
+                ArtifactIntegrityError::Io(path, _) => (
+                    "invalid_manifest",
+                    path.file_name().map(|n| n.to_string_lossy().to_string()),
+                    "artifact_io_error",
+                ),
                 ArtifactIntegrityError::ArtifactHashMismatch { id, .. } => {
-                    ("modified", Some(id.clone()))
+                    ("modified", Some(id.clone()), "artifact_hash_mismatch")
                 }
                 ArtifactIntegrityError::ArtifactSizeMismatch { id, .. } => {
-                    ("modified", Some(id.clone()))
+                    ("modified", Some(id.clone()), "artifact_size_mismatch")
                 }
-                _ => ("invalid_manifest", None),
+                ArtifactIntegrityError::ArtifactNotRegularFile(path) => (
+                    "modified",
+                    path.file_name().map(|n| n.to_string_lossy().to_string()),
+                    "artifact_not_regular_file",
+                ),
+                ArtifactIntegrityError::ArtifactOutsideResourceRoot(_) => {
+                    ("invalid_manifest", None, "artifact_outside_resource_root")
+                }
+                ArtifactIntegrityError::SymbolicLinkRejected(path) => (
+                    "modified",
+                    path.file_name().map(|n| n.to_string_lossy().to_string()),
+                    "artifact_symlink_rejected",
+                ),
+                ArtifactIntegrityError::ArtifactChangedDuringVerification(path) => (
+                    "modified",
+                    path.file_name().map(|n| n.to_string_lossy().to_string()),
+                    "artifact_toctou_changed",
+                ),
+                ArtifactIntegrityError::RequiredDependencyMissing(id) => {
+                    ("missing", Some(id.clone()), "required_dependency_missing")
+                }
+                ArtifactIntegrityError::InvalidExecutablePermissions(path, _) => (
+                    "modified",
+                    path.file_name().map(|n| n.to_string_lossy().to_string()),
+                    "invalid_executable_permissions",
+                ),
+                ArtifactIntegrityError::ManifestParseFailed(_) => {
+                    ("invalid_manifest", None, "manifest_parse_failed")
+                }
             };
 
             Ok(crate::security::ArtifactIntegrityStatusDto {
@@ -408,7 +442,7 @@ pub async fn get_artifact_integrity_status(
                 target: current_platform,
                 verified_artifacts: 0,
                 failed_artifact_id: failed_id,
-                error_code: Some(format!("{err:?}")),
+                error_code: Some(error_code.into()),
                 last_verified_at: Some(
                     std::time::SystemTime::now()
                         .duration_since(std::time::SystemTime::UNIX_EPOCH)
