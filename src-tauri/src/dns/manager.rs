@@ -242,6 +242,8 @@ pub(crate) fn ipv6_pair_for_ipv4(
         ("208.67.222.222", "208.67.220.220") => Some(("2620:119:35::35", "2620:119:53::53")),
         ("94.140.14.14", "94.140.15.15") => Some(("2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff")),
         ("77.88.8.8", "77.88.8.1") => Some(("2a02:6b8::feed:0ff", "2a02:6b8:0:1::feed:0ff")),
+        ("45.90.28.167", "45.90.30.167") => Some(("2a07:a8c0::", "2a07:a8c1::")),
+        ("194.242.2.4", "194.242.2.5") => Some(("2a07:e340::4", "2a07:e340::5")),
         _ => None,
     }
 }
@@ -614,9 +616,22 @@ fn apply_nmcli_connection_changes(conn_name: &str, device: Option<&str>) {
             "nmcli device reapply failed for '{dev}' (connection '{conn_name}'); falling back to connection up."
         );
     }
-    let _ = std::process::Command::new(&nmcli)
+    match std::process::Command::new(&nmcli)
         .args(["con", "up", conn_name])
-        .output();
+        .output()
+    {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            tracing::warn!(
+                "nmcli con up failed for '{conn_name}' (exit={:?}): {}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Err(error) => {
+            tracing::warn!("Failed to execute nmcli con up for '{conn_name}': {error}");
+        }
+    }
 }
 
 /// Applies the given DNS (IPv4 + matching IPv6 when known) to all active adapters.
@@ -744,7 +759,7 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
         }
     }
 
-    let is_successful = !applied.is_empty();
+    let is_successful = !applied.is_empty() && errors.is_empty();
     ApplyDnsResult {
         success: is_successful,
         applied_adapters: applied,
@@ -1289,6 +1304,7 @@ pub fn reset_dns_to_dhcp() -> ApplyDnsResult {
 #[cfg(target_os = "windows")]
 pub fn is_using_trusted_dns() -> bool {
     let trusted = [
+        "127.0.0.1",
         "1.1.1.1",
         "1.0.0.1", // Cloudflare
         "8.8.8.8",
@@ -1299,6 +1315,12 @@ pub fn is_using_trusted_dns() -> bool {
         "208.67.220.220", // OpenDNS
         "94.140.14.14",
         "94.140.15.15", // AdGuard
+        "45.90.28.167",
+        "45.90.30.167", // NextDNS
+        "77.88.8.8",
+        "77.88.8.1", // Yandex
+        "194.242.2.4",
+        "194.242.2.5", // Mullvad
     ];
 
     let adapters = get_active_adapters();
@@ -1315,6 +1337,7 @@ pub fn is_using_trusted_dns() -> bool {
 #[cfg(not(target_os = "windows"))]
 pub fn is_using_trusted_dns() -> bool {
     let trusted = [
+        "127.0.0.1",
         "1.1.1.1",
         "1.0.0.1",
         "8.8.8.8",
@@ -1325,6 +1348,12 @@ pub fn is_using_trusted_dns() -> bool {
         "208.67.220.220",
         "94.140.14.14",
         "94.140.15.15",
+        "45.90.28.167",
+        "45.90.30.167",
+        "77.88.8.8",
+        "77.88.8.1",
+        "194.242.2.4",
+        "194.242.2.5",
     ];
 
     let adapters = get_active_adapters();

@@ -608,22 +608,44 @@ static DOT_RESOLVER_CLOUDFLARE: RwLock<Option<TokioResolver>> = RwLock::new(None
 static DOT_RESOLVER_GOOGLE: RwLock<Option<TokioResolver>> = RwLock::new(None);
 
 fn build_dot_resolver(endpoint: DoHEndpoint) -> Result<TokioResolver, String> {
-    let (ip, name) = match endpoint {
+    let (ips, name) = match endpoint {
         DoHEndpoint::Cloudflare => (
-            std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)),
+            [
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)),
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 0, 0, 1)),
+            ],
             "cloudflare-dns.com",
         ),
         DoHEndpoint::Google => (
-            std::net::IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, 8)),
+            [
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, 8)),
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 4, 4)),
+            ],
             "dns.google",
         ),
     };
-    let ns = NameServerConfig::tls(ip, Arc::<str>::from(name));
-    let config = ResolverConfig::from_parts(None, Vec::new(), vec![ns]);
+    let nameservers = ips
+        .into_iter()
+        .map(|ip| NameServerConfig::tls(ip, Arc::<str>::from(name)))
+        .collect();
+    let config = ResolverConfig::from_parts(None, Vec::new(), nameservers);
+    let mut opts = ResolverOpts::default();
+    opts.cache_size = 0;
+    opts.use_hosts_file = hickory_resolver::config::ResolveHosts::Never;
+    opts.max_active_requests = 128;
     TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
-        .with_options(ResolverOpts::default())
+        .with_options(opts)
         .build()
         .map_err(|error| error.to_string())
+}
+
+pub(crate) fn clear_dot_resolvers() {
+    if let Ok(mut guard) = DOT_RESOLVER_CLOUDFLARE.write() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = DOT_RESOLVER_GOOGLE.write() {
+        *guard = None;
+    }
 }
 
 fn get_or_create_dot_resolver(endpoint: DoHEndpoint) -> Option<TokioResolver> {
@@ -817,6 +839,7 @@ pub struct ForwarderHandle {
     pub endpoint: DoHEndpoint,
     pub shutdown: Arc<AtomicBool>,
     pub watchdog_enabled: bool,
+    watchdog_shutdown: Option<Arc<AtomicBool>>,
     pub previous_dns: Vec<crate::dns::NetworkAdapter>,
     #[cfg(target_os = "linux")]
     nat_guard: Option<crate::platform::linux::LinuxDnsNatGuard>,
@@ -824,18 +847,51 @@ pub struct ForwarderHandle {
 }
 
 impl ForwarderHandle {
+    pub(crate) fn set_watchdog(
+        &mut self,
+        enabled: bool,
+        client: reqwest::Client,
+        protocol: String,
+        health_target: String,
+        app: AppHandle,
+    ) {
+        if let Some(prev_wd) = self.watchdog_shutdown.take() {
+            prev_wd.store(true, Ordering::SeqCst);
+        }
+        self.watchdog_enabled = enabled;
+        if enabled {
+            let wd_shutdown = Arc::new(AtomicBool::new(false));
+            crate::dns::spawn_dns_watchdog(
+                client,
+                self.endpoint,
+                protocol,
+                health_target,
+                wd_shutdown.clone(),
+                self.shutdown.clone(),
+                app,
+            );
+            self.watchdog_shutdown = Some(wd_shutdown);
+        }
+    }
+
     pub async fn stop(self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(wd_shutdown) = self.watchdog_shutdown {
+            wd_shutdown.store(true, Ordering::SeqCst);
+        }
         self.task.abort();
         let _ = self.task.await;
+        clear_dot_resolvers();
         #[cfg(target_os = "linux")]
         if let Some(guard) = self.nat_guard {
-            if let Err(error) =
-                tokio::task::spawn_blocking(move || guard.remove_for_shutdown()).await
-            {
-                tracing::error!("Linux DNS NAT cleanup task panicked: {error}");
-            } else {
-                tracing::info!("Linux DNS NAT loopback guard removed.");
+            match tokio::task::spawn_blocking(move || guard.remove_for_shutdown()).await {
+                Ok(Ok(())) => tracing::info!("Linux DNS NAT loopback guard removed."),
+                Ok(Err(error)) => {
+                    tracing::error!("Linux DNS NAT loopback guard cleanup failed: {error}");
+                }
+                Err(error) => {
+                    tracing::error!("Linux DNS NAT cleanup task panicked: {error}");
+                }
             }
         }
         tracing::info!("DoH/DoT Forwarder durduruldu (port {}).", self.port);
@@ -860,7 +916,12 @@ pub async fn spawn_doh_forwarder(
     ) = match bind_forwarder_sockets_with_retry(address, ForwarderBindRetryPolicy::default()).await
     {
         Ok(sockets) => (port, sockets, None),
-        Err(err) if err.kind == io::ErrorKind::PermissionDenied && port < 1024 => {
+        Err(err)
+            if matches!(
+                err.kind,
+                io::ErrorKind::PermissionDenied | io::ErrorKind::AddrInUse
+            ) && port < 1024 =>
+        {
             let (unpriv_port, sockets) = bind_unprivileged_linux_loopback_sockets()
                 .await
                 .map_err(|error| error.to_string())?;
@@ -983,6 +1044,7 @@ pub async fn spawn_doh_forwarder(
         endpoint,
         shutdown,
         watchdog_enabled: false,
+        watchdog_shutdown: None,
         previous_dns,
         #[cfg(target_os = "linux")]
         nat_guard,
@@ -1119,14 +1181,18 @@ pub(crate) async fn probe_dot_upstream(endpoint: DoHEndpoint, domain: &str) -> b
     let Some(resolver) = get_or_create_dot_resolver(endpoint) else {
         return false;
     };
+    let fqdn = format!("{}.", domain.trim_end_matches('.'));
+    let Ok(name) = Name::from_utf8(fqdn) else {
+        return false;
+    };
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        resolver.lookup_ip(format!("{}.", domain.trim_end_matches('.'))),
+        resolver.lookup(name, RecordType::A),
     )
     .await
     .ok()
     .and_then(Result::ok)
-    .map(|response| response.iter().next().is_some())
+    .map(|response| response.answers().iter().next().is_some())
     .unwrap_or(false)
 }
 
@@ -1201,7 +1267,17 @@ async fn run_forwarder_loop(
                     }
                 }
             };
-            if let Err(e) = socket_clone.send_to(&response, client_addr).await {
+            let max_udp = parsed
+                .edns
+                .as_ref()
+                .map(|edns| usize::from(edns.max_payload()).max(512))
+                .unwrap_or(512);
+            let final_response = if response.len() > max_udp {
+                build_truncated_response(&parsed).unwrap_or(response)
+            } else {
+                response
+            };
+            if let Err(e) = socket_clone.send_to(&final_response, client_addr).await {
                 tracing::warn!("DNS Forwarder send failed for {}: {}", client_addr, e);
             }
         });
@@ -1267,6 +1343,21 @@ fn build_blocked_response(
     }
 
     response.to_bytes().unwrap_or_default().into()
+}
+
+fn build_truncated_response(query: &Message) -> Result<bytes::Bytes, String> {
+    let mut response = Message::response(query.metadata.id, query.metadata.op_code);
+    response.metadata.recursion_desired = query.metadata.recursion_desired;
+    response.metadata.recursion_available = true;
+    response.metadata.truncation = true;
+    response.metadata.response_code = ResponseCode::NoError;
+    for question in &query.queries {
+        response.add_query(question.clone());
+    }
+    response
+        .to_bytes()
+        .map(bytes::Bytes::from)
+        .map_err(|error| error.to_string())
 }
 
 fn build_servfail_response(query: &Message) -> Result<bytes::Bytes, String> {
@@ -1347,15 +1438,11 @@ async fn proxy_dns_query(
         let response_bytes = if settings.protocol == "dot" {
             let resolver = get_or_create_dot_resolver(client.endpoint)
                 .ok_or_else(|| DnsForwardError::DotResolution("resolver unavailable".into()))?;
-            let name = Name::from_utf8(&qname_clean)
-                .map_err(|error| DnsForwardError::InvalidQuery(error.to_string()))?;
+            let name = query.name().clone();
             let mut response = Message::response(parsed.metadata.id, parsed.metadata.op_code);
             response.metadata.recursion_desired = parsed.metadata.recursion_desired;
             response.metadata.recursion_available = true;
             response.metadata.checking_disabled = parsed.metadata.checking_disabled;
-            if let Some(edns) = parsed.edns.as_ref() {
-                response.set_edns(edns.clone());
-            }
             response.add_query(query.clone());
             match resolver.lookup(name, qtype).await {
                 Ok(lookup) => {

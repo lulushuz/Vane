@@ -548,10 +548,12 @@ impl DnsTransactionManager {
             .flatten();
         }
 
-        let dns_settings = dns_settings_from_verified(&verified);
+        if verified.enabled {
+            let dns_settings = dns_settings_from_verified(&verified);
 
-        if let Err(e) = crate::dns::forwarder::update_dns_settings_cache(dns_settings) {
-            return Err(format!("DNS settings cache update failed: {e}"));
+            if let Err(e) = crate::dns::forwarder::update_dns_settings_cache(dns_settings) {
+                return Err(format!("DNS settings cache update failed: {e}"));
+            }
         }
 
         let old_forwarder_handle = {

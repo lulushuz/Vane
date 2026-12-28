@@ -8,7 +8,8 @@ pub fn spawn_dns_watchdog(
     endpoint: crate::dns::forwarder::DoHEndpoint,
     protocol: String,
     health_check_target: String,
-    shutdown: Arc<AtomicBool>,
+    watchdog_shutdown: Arc<AtomicBool>,
+    forwarder_shutdown: Arc<AtomicBool>,
     app_handle: tauri::AppHandle,
 ) {
     tokio::spawn(async move {
@@ -23,13 +24,15 @@ pub fn spawn_dns_watchdog(
         tracing::info!("DNS watchdog task started.");
 
         loop {
-            if shutdown.load(Ordering::SeqCst) {
+            if watchdog_shutdown.load(Ordering::SeqCst) || forwarder_shutdown.load(Ordering::SeqCst)
+            {
                 break;
             }
 
             tokio::time::sleep(Duration::from_secs(5)).await;
 
-            if shutdown.load(Ordering::SeqCst) {
+            if watchdog_shutdown.load(Ordering::SeqCst) || forwarder_shutdown.load(Ordering::SeqCst)
+            {
                 break;
             }
 
@@ -93,7 +96,8 @@ pub fn spawn_dns_watchdog(
                         std::collections::BTreeMap::new(),
                     ),
                 );
-                shutdown.store(true, Ordering::SeqCst);
+                watchdog_shutdown.store(true, Ordering::SeqCst);
+                forwarder_shutdown.store(true, Ordering::SeqCst);
                 tracing::error!(
                     "DNS watchdog recovery requires the authoritative DnsTransactionManager"
                 );
@@ -133,6 +137,8 @@ pub fn spawn_dns_watchdog(
                         crate::ipc::EVENT_DNS_AUTO_APPLIED,
                         crate::ipc::DNS_WATCHDOG_ROLLBACK_CODE,
                     );
+                    let _ = app_handle.emit("sync_kill_switch", false);
+                    let _ = app_handle.emit("sync_dns_forwarder_enabled", false);
                 } else {
                     tracing::error!("DnsTransactionManager could not roll back watchdog failure.");
                 }

@@ -81,6 +81,26 @@ pub fn get_network_adapters() -> Vec<NetworkAdapter> {
     get_active_adapters()
 }
 
+fn validate_plain_dns_ipv4(raw: &str, allow_empty: bool) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return if allow_empty {
+            Ok(())
+        } else {
+            Err("Primary DNS address cannot be empty.".into())
+        };
+    }
+    let ip: std::net::Ipv4Addr = trimmed
+        .parse()
+        .map_err(|_| format!("Invalid IPv4 DNS address: '{trimmed}'."))?;
+    if ip.is_unspecified() || ip.is_loopback() || ip.is_broadcast() || ip.is_multicast() {
+        return Err(format!(
+            "DNS address '{trimmed}' is reserved and cannot be used as a system DNS server."
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn apply_dns_settings(
     primary: String,
@@ -103,11 +123,17 @@ pub async fn apply_dns_settings(
             ),
         });
     }
-    let _provider = match (primary.as_str(), secondary.as_str()) {
-        ("1.1.1.1", "1.0.0.1") => "cloudflare",
-        ("8.8.8.8", "8.8.4.4") => "google",
-        _ => return Ok(ApplyDnsResult { success: false, applied_adapters: vec![], error: Some("Only an explicitly selected encrypted DNS provider may mutate DNS through the transaction manager.".into()) }),
-    };
+    let primary = primary.trim().to_string();
+    let secondary = secondary.trim().to_string();
+    if let Err(err) = validate_plain_dns_ipv4(&primary, false)
+        .and_then(|()| validate_plain_dns_ipv4(&secondary, true))
+    {
+        return Ok(ApplyDnsResult {
+            success: false,
+            applied_adapters: vec![],
+            error: Some(err),
+        });
+    }
     match state
         .dns_transaction_manager
         .apply_plain_system_dns(&primary, &secondary, &app, state.inner())
@@ -133,52 +159,56 @@ pub async fn start_engine_with_dns_guard(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<EngineStatus, EngineError> {
-    let forwarder_active = state
-        .forwarder
-        .lock()
-        .map(|guard| guard.is_some())
-        .unwrap_or(false);
-    let dns_ok = forwarder_active || is_using_trusted_dns();
-    if !dns_ok {
+    {
         let _sync_guard = state.dns_sync.lock().await;
-        let candidate = crate::dns::DnsConfigCandidate {
-            enabled: true,
-            protocol: "doh".into(),
-            provider: Some("cloudflare".into()),
-            adblock: false,
-            cache_enabled: true,
-            socks5: None,
-            kill_switch: false,
-            health_check_targets: crate::dns::forwarder::current_health_check_targets(),
+        let forwarder_active = state
+            .forwarder
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false);
+        let dns_ok = if forwarder_active {
+            true
+        } else {
+            tokio::task::spawn_blocking(is_using_trusted_dns)
+                .await
+                .unwrap_or(false)
         };
-        match state
-            .dns_transaction_manager
-            .apply_candidate(candidate, &app, state.inner())
-            .await
-        {
-            Ok(_) => {
-                crate::ipc::emit_structured_log(
-                    &app,
-                    crate::ipc::StructuredLogEvent::new(
-                        crate::ipc::StructuredLogCode::DnsAutoGuardApplied,
-                        crate::ipc::LogCategory::Dns,
-                        crate::ipc::LogLevel::Info,
-                        std::collections::BTreeMap::new(),
-                    ),
-                );
-            }
-            Err(e) => {
-                let mut params = std::collections::BTreeMap::new();
-                params.insert("error".into(), e.to_string());
-                crate::ipc::emit_structured_log(
-                    &app,
-                    crate::ipc::StructuredLogEvent::new(
-                        crate::ipc::StructuredLogCode::DnsAutoGuardFailed,
-                        crate::ipc::LogCategory::Dns,
-                        crate::ipc::LogLevel::Warn,
-                        params,
-                    ),
-                );
+        if !dns_ok {
+            let runtime = crate::settings::read_runtime_settings(&app)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let endpoint = if runtime.selected_dns_id == "google" {
+                DoHEndpoint::Google
+            } else {
+                DoHEndpoint::Cloudflare
+            };
+            match start_dns_forwarder_runtime(&app, state.inner(), runtime.watchdog, endpoint).await
+            {
+                Ok(_) => {
+                    crate::ipc::emit_structured_log(
+                        &app,
+                        crate::ipc::StructuredLogEvent::new(
+                            crate::ipc::StructuredLogCode::DnsAutoGuardApplied,
+                            crate::ipc::LogCategory::Dns,
+                            crate::ipc::LogLevel::Info,
+                            std::collections::BTreeMap::new(),
+                        ),
+                    );
+                }
+                Err(e) => {
+                    let mut params = std::collections::BTreeMap::new();
+                    params.insert("error".into(), e);
+                    crate::ipc::emit_structured_log(
+                        &app,
+                        crate::ipc::StructuredLogEvent::new(
+                            crate::ipc::StructuredLogCode::DnsAutoGuardFailed,
+                            crate::ipc::LogCategory::Dns,
+                            crate::ipc::LogLevel::Warn,
+                            params,
+                        ),
+                    );
+                }
             }
         }
     }
@@ -541,6 +571,18 @@ pub(crate) async fn start_dns_forwarder_runtime(
     endpoint: DoHEndpoint,
 ) -> Result<ForwarderStatus, String> {
     let settings = crate::dns::forwarder::read_dns_settings(app);
+    let runtime_settings = crate::settings::read_runtime_settings(app).ok().flatten();
+    let effective_socks_raw = if !settings.socks5_proxy.trim().is_empty() {
+        settings.socks5_proxy.as_str()
+    } else {
+        runtime_settings
+            .as_ref()
+            .map(|s| s.proxy_socks5.as_str())
+            .unwrap_or("")
+    };
+    let socks5 = socks_candidate_from_str(effective_socks_raw)?;
+    let kill_switch = crate::engine::manager::kill_switch_enabled()
+        || runtime_settings.as_ref().is_some_and(|s| s.kill_switch);
     let candidate = crate::dns::DnsConfigCandidate {
         enabled: true,
         protocol: settings.protocol.clone(),
@@ -550,8 +592,8 @@ pub(crate) async fn start_dns_forwarder_runtime(
         }),
         adblock: settings.adblock,
         cache_enabled: settings.cache,
-        socks5: None,
-        kill_switch: crate::engine::manager::kill_switch_enabled(),
+        socks5,
+        kill_switch,
         health_check_targets: settings.health_check_targets.clone(),
     };
     state
@@ -566,22 +608,18 @@ pub(crate) async fn start_dns_forwarder_runtime(
     let handle = guard
         .as_mut()
         .ok_or_else(|| "DNS transaction completed without an owned forwarder.".to_string())?;
-    handle.watchdog_enabled = watchdog;
-    if watchdog {
-        let health_target = settings
-            .health_check_targets
-            .first()
-            .cloned()
-            .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_TARGET.to_string());
-        crate::dns::spawn_dns_watchdog(
-            state.http_client.clone(),
-            handle.endpoint,
-            settings.protocol.clone(),
-            health_target,
-            handle.shutdown.clone(),
-            app.clone(),
-        );
-    }
+    let health_target = settings
+        .health_check_targets
+        .first()
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_TARGET.to_string());
+    handle.set_watchdog(
+        watchdog,
+        state.http_client.clone(),
+        settings.protocol.clone(),
+        health_target,
+        app.clone(),
+    );
     Ok(forwarder_status(
         true,
         handle.port,
@@ -831,17 +869,40 @@ pub async fn set_dns_watchdog(
     state: State<'_, AppState>,
 ) -> Result<ForwarderStatus, String> {
     let _sync_guard = state.dns_sync.lock().await;
-    let existing = {
+    let settings = crate::dns::forwarder::read_dns_settings(&app);
+    let health_target = settings
+        .health_check_targets
+        .first()
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_TARGET.to_string());
+    let status = {
         let mut guard = state
             .forwarder
             .lock()
             .map_err(|_| "Forwarder lock poisoned.".to_string())?;
-        guard.take()
+        if let Some(handle) = guard.as_mut() {
+            handle.set_watchdog(
+                enabled,
+                state.http_client.clone(),
+                settings.protocol.clone(),
+                health_target,
+                app.clone(),
+            );
+            Some(forwarder_status(
+                true,
+                handle.port,
+                handle.endpoint.url().to_string(),
+                enabled,
+                &app,
+            ))
+        } else {
+            None
+        }
     };
-    let Some(handle) = existing else {
+    let Some(status) = status else {
         tracing::info!(
             structured = true,
-            "DNS watchdog setting saved; forwarder is not running."
+            "DNS watchdog preference updated; forwarder is not running."
         );
         crate::ipc::emit_structured_log(
             &app,
@@ -864,19 +925,9 @@ pub async fn set_dns_watchdog(
             &app,
         ));
     };
-    let endpoint = handle.endpoint;
-    handle.stop().await;
-    let status = match start_dns_forwarder_runtime(&app, state.inner(), enabled, endpoint).await {
-        Ok(status) => status,
-        Err(error) => {
-            return Err(format!(
-                "DNS watchdog transaction could not restart the forwarder: {error}"
-            ));
-        }
-    };
     tracing::info!(
         structured = true,
-        "DNS watchdog runtime state was changed and verified: enabled={enabled}."
+        "DNS watchdog runtime state was updated without restarting the forwarder: enabled={enabled}."
     );
     crate::ipc::emit_structured_log(
         &app,
@@ -891,6 +942,7 @@ pub async fn set_dns_watchdog(
             std::collections::BTreeMap::new(),
         ),
     );
+    let _ = app.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
     Ok(status)
 }
 
@@ -991,25 +1043,73 @@ pub async fn sync_dns_settings(
     let socks_cand = socks_candidate_from_str(&socks5_proxy)
         .map_err(|e| IpcError::validation(OPERATION, "SOCKS5_PROXY_INVALID", e))?;
 
-    let is_enabled = match enabled {
-        Some(e) => e,
-        None => state
-            .forwarder
-            .lock()
-            .map(|guard| guard.is_some())
-            .unwrap_or(false),
-    };
+    let (forwarder_currently_active, prev_watchdog) = state
+        .forwarder
+        .lock()
+        .map(|guard| (guard.is_some(), guard.as_ref().map(|h| h.watchdog_enabled)))
+        .unwrap_or((false, None));
+    let is_enabled = enabled.unwrap_or(forwarder_currently_active);
+    let effective_provider =
+        provider.or_else(|| Some(current_dns_provider_name(&app, state.inner())));
+    let effective_kill_switch =
+        kill_switch.unwrap_or_else(crate::engine::manager::kill_switch_enabled);
 
     let candidate = crate::dns::DnsConfigCandidate {
         enabled: is_enabled,
-        protocol,
-        provider,
+        protocol: protocol.clone(),
+        provider: effective_provider,
         adblock,
         cache_enabled: cache,
         socks5: socks_cand,
-        kill_switch: kill_switch.unwrap_or(false),
-        health_check_targets,
+        kill_switch: effective_kill_switch,
+        health_check_targets: health_check_targets.clone(),
     };
+
+    if !is_enabled && !forwarder_currently_active {
+        let verified =
+            crate::dns::verify_dns_config(candidate, crate::dns::DnsConfigRevision::new(1))
+                .map_err(|e| {
+                    IpcError::validation(OPERATION, "DNS_CONFIG_INVALID", e.to_string())
+                })?;
+        let settings = crate::dns::forwarder::DnsSettings {
+            protocol: verified.protocol.as_str().to_string(),
+            adblock: verified.adblock,
+            cache: verified.cache_enabled,
+            socks5_proxy: verified
+                .socks5
+                .as_ref()
+                .map(|s| format!("{}:{}", s.host, s.port))
+                .unwrap_or_default(),
+            health_check_targets: verified.health_check_targets.clone(),
+        };
+        crate::dns::forwarder::update_dns_settings_cache(settings.clone())
+            .map_err(|e| IpcError::validation(OPERATION, "DNS_CONFIG_INVALID", e))?;
+        let result = DnsConfigStatus {
+            protocol: settings.protocol,
+            adblock: settings.adblock,
+            cache: settings.cache,
+            socks5_proxy: settings.socks5_proxy,
+            forwarder_active: false,
+            config_revision: 0,
+            config_fingerprint: verified.fingerprint.as_str().to_string(),
+            stage: crate::dns::DnsApplyStage::Prepared,
+            applied_revision: None,
+            applied_fingerprint: None,
+            forwarder_state: crate::dns::DnsForwarderState::Stopped,
+            kill_switch_applied: false,
+            rollback_performed: false,
+            rollback_succeeded: false,
+            superseded: false,
+        };
+        if emit_event.unwrap_or(true) {
+            if let Err(error) = app.emit("dns_config_synced", result.clone()) {
+                tracing::warn!(
+                    "DNS preferences saved, but the cross-window notification failed: {error}"
+                );
+            }
+        }
+        return Ok(result);
+    }
 
     let outcome = state
         .dns_transaction_manager
@@ -1018,12 +1118,72 @@ pub async fn sync_dns_settings(
         .map_err(|e| IpcError::runtime(OPERATION, "DNS_TRANSACTION_FAILED", e))?;
 
     let forwarder_active = outcome.forwarder_state == crate::dns::DnsForwarderState::Ready;
+    let applied_cfg = if outcome.stage == crate::dns::DnsApplyStage::RolledBack {
+        state
+            .dns_transaction_manager
+            .runtime_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.applied().cloned())
+    } else {
+        None
+    };
+
+    let (status_protocol, status_adblock, status_cache, status_socks5, effective_targets) =
+        if let Some(ref applied) = applied_cfg {
+            (
+                applied.verified.protocol.as_str().to_string(),
+                applied.verified.adblock,
+                applied.verified.cache_enabled,
+                applied
+                    .verified
+                    .socks5
+                    .as_ref()
+                    .map(|s| format!("{}:{}", s.host, s.port))
+                    .unwrap_or_default(),
+                applied.verified.health_check_targets.clone(),
+            )
+        } else {
+            (
+                candidate.protocol.clone(),
+                adblock,
+                cache,
+                socks5_proxy,
+                health_check_targets,
+            )
+        };
+
+    if forwarder_active {
+        let effective_watchdog = prev_watchdog
+            .or_else(|| {
+                crate::settings::read_runtime_settings(&app)
+                    .ok()
+                    .flatten()
+                    .map(|s| s.watchdog)
+            })
+            .unwrap_or(false);
+        let target = effective_targets
+            .first()
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_TARGET.to_string());
+        if let Ok(mut guard) = state.forwarder.lock() {
+            if let Some(handle) = guard.as_mut() {
+                handle.set_watchdog(
+                    effective_watchdog,
+                    state.http_client.clone(),
+                    status_protocol.clone(),
+                    target,
+                    app.clone(),
+                );
+            }
+        }
+    }
 
     let result = DnsConfigStatus {
-        protocol: candidate.protocol.clone(),
-        adblock,
-        cache,
-        socks5_proxy,
+        protocol: status_protocol,
+        adblock: status_adblock,
+        cache: status_cache,
+        socks5_proxy: status_socks5,
         forwarder_active,
         config_revision: outcome.config_revision,
         config_fingerprint: outcome.config_fingerprint,
@@ -1493,15 +1653,21 @@ pub async fn sync_bypass_config(
                     ));
                 }
             };
+            let prev_watchdog = state
+                .forwarder
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|h| h.watchdog_enabled))
+                .unwrap_or(false);
             let candidate = crate::dns::DnsConfigCandidate {
                 enabled: true,
-                protocol: dns_settings.protocol,
+                protocol: dns_settings.protocol.clone(),
                 provider: Some(provider),
                 adblock: dns_settings.adblock,
                 cache_enabled: dns_settings.cache,
                 socks5,
                 kill_switch,
-                health_check_targets: dns_settings.health_check_targets,
+                health_check_targets: dns_settings.health_check_targets.clone(),
             };
             if let Err(error) = state
                 .dns_transaction_manager
@@ -1514,6 +1680,22 @@ pub async fn sync_bypass_config(
                     "DNS_KILL_SWITCH_UPDATE_FAILED",
                     error,
                 ));
+            }
+            if let Ok(mut guard) = state.forwarder.lock() {
+                if let Some(handle) = guard.as_mut() {
+                    let target = dns_settings
+                        .health_check_targets
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_TARGET.to_string());
+                    handle.set_watchdog(
+                        prev_watchdog,
+                        state.http_client.clone(),
+                        dns_settings.protocol,
+                        target,
+                        app.clone(),
+                    );
+                }
             }
         }
     }
@@ -1871,6 +2053,46 @@ mod tests {
         assert!(validate_open_url("http://example.com").is_err());
         assert!(validate_open_url("file:///etc/passwd").is_err());
         assert!(validate_open_url("https://github.com/lulushuz/Vane").is_ok());
+    }
+
+    #[test]
+    fn validate_plain_dns_ipv4_allows_all_providers_and_custom_ips_but_rejects_reserved() {
+        for (primary, secondary) in [
+            ("1.1.1.1", "1.0.0.1"),
+            ("8.8.8.8", "8.8.4.4"),
+            ("9.9.9.9", "149.112.112.112"),
+            ("208.67.222.222", "208.67.220.220"),
+            ("94.140.14.14", "94.140.15.15"),
+            ("45.90.28.167", "45.90.30.167"),
+            ("77.88.8.8", "77.88.8.1"),
+            ("194.242.2.4", "194.242.2.5"),
+            ("1.1.1.2", "9.9.9.11"),
+            ("1.1.1.1", ""),
+        ] {
+            assert!(
+                validate_plain_dns_ipv4(primary, false).is_ok(),
+                "rejected valid primary {primary}"
+            );
+            assert!(
+                validate_plain_dns_ipv4(secondary, true).is_ok(),
+                "rejected valid secondary {secondary}"
+            );
+        }
+        for bad in [
+            "",
+            "127.0.0.1",
+            "127.0.0.53",
+            "0.0.0.0",
+            "255.255.255.255",
+            "224.0.0.1",
+            "not-an-ip",
+            "::1",
+        ] {
+            assert!(
+                validate_plain_dns_ipv4(bad, false).is_err(),
+                "accepted invalid primary {bad}"
+            );
+        }
     }
 
     #[test]
