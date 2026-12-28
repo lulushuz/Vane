@@ -36,6 +36,6 @@ pub use helper::{
 pub use ownership::LinuxRuleOwnership;
 pub use recovery::{
     clear_linux_filter_metadata, recover_orphan_linux_filter_rules, save_linux_filter_metadata,
-    LinuxFilterRecoveryOutcome, PersistedLinuxFilterMetadata,
+    update_linux_filter_engine_pid, LinuxFilterRecoveryOutcome, PersistedLinuxFilterMetadata,
 };
 pub use runtime::{deterministic_queue, LinuxFilterGuard};

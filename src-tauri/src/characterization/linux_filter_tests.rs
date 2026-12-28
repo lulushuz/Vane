@@ -188,6 +188,7 @@ mod tests {
             table_name: ownership.table_name.clone(),
             chain_name: ownership.chain_name.clone(),
             created_at: "1700000000".into(),
+            engine_pid: None,
         };
 
         let json = serde_json::to_string(&meta).unwrap();

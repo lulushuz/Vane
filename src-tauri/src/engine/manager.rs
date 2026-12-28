@@ -305,6 +305,7 @@ impl EngineManager {
         let app_handle = dispatcher.clone_app_handle();
         let state_clone = self.state.clone();
         let status_clone = self.status.clone();
+        let runtime_config_clone = self.runtime_config_state.clone();
         let dispatcher_clone = dispatcher.clone();
 
         let handle_res = spawn_and_run_prepared(&prepared, generation, &app_handle, rx).await;
@@ -377,7 +378,14 @@ impl EngineManager {
                 ));
 
                 tokio::spawn(async move {
-                    watch_process(pid, app_handle, state_clone, status_clone).await;
+                    watch_process(
+                        pid,
+                        app_handle,
+                        state_clone,
+                        status_clone,
+                        runtime_config_clone,
+                    )
+                    .await;
                 });
 
                 Ok(applied)
@@ -428,7 +436,7 @@ impl EngineManager {
             .path()
             .app_data_dir()
             .unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let (prepared, _) =
+        let (prepared, active_filename) =
             crate::engine::pattern_transaction::prepare_runtime_config_for_transaction(
                 verified,
                 &app_data_dir,
@@ -448,6 +456,11 @@ impl EngineManager {
         {
             tracing::warn!("Engine started, but runtime config state commit failed: {err}");
         }
+        let _ = crate::engine::pattern_transaction::clean_stale_hostlists(
+            &app_data_dir,
+            active_filename.as_deref(),
+            None,
+        );
         Ok(())
     }
 
@@ -956,6 +969,12 @@ async fn spawn_and_run_prepared(
                 return Err(EngineError::IoError(error.to_string()));
             }
         }
+        if let Err(err) = crate::platform::linux::update_linux_filter_engine_pid(app, pid) {
+            tracing::warn!(
+                pid,
+                "Could not persist Linux nfqws PID for orphan cleanup: {err}"
+            );
+        }
         let Some(stdout) = child.stdout.take() else {
             let _ = child.start_kill();
             let _ = child.wait().await;
@@ -1070,6 +1089,7 @@ async fn watch_process(
     app: AppHandle,
     state: Arc<Mutex<EngineState>>,
     status: Arc<Mutex<EngineStatus>>,
+    runtime_config_state: Arc<Mutex<crate::engine::runtime_state::RuntimeConfigState>>,
 ) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -1106,6 +1126,10 @@ async fn watch_process(
             if let Some(mut handle) = dead_handle {
                 let _ = handle.terminate().await;
             }
+            runtime_config_state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear_active();
             set_status_error(
                 &status,
                 &app,

@@ -61,26 +61,11 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
 
     if let Some(state) = app.try_state::<crate::AppState>() {
         tracing::info!("Stopping engine and cleaning up DNS/Kill Switch before update...");
-        let _ = state.engine_manager.stop(&app).await;
-        let _dns_guard =
-            tokio::time::timeout(std::time::Duration::from_secs(5), state.dns_sync.lock()).await;
-        let disabled = crate::dns::DnsConfigCandidate {
-            enabled: false,
-            protocol: "doh".into(),
-            provider: Some("cloudflare".into()),
-            adblock: false,
-            cache_enabled: false,
-            socks5: None,
-            kill_switch: false,
-            health_check_targets: Vec::new(),
-        };
-        if let Err(err) = state
-            .dns_transaction_manager
-            .apply_candidate(disabled, &app, state.inner())
-            .await
-        {
-            tracing::warn!("Pre-update DNS cleanup failed (continuing update): {err}");
-        }
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            state.coordinator.shutdown(),
+        )
+        .await;
     }
 
     update

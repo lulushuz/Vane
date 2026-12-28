@@ -20,8 +20,8 @@ macro_rules! lock_or_err {
 }
 
 #[tauri::command]
-pub async fn stop_engine(app: AppHandle, state: State<'_, AppState>) -> Result<(), EngineError> {
-    state.engine_manager.stop(&app).await
+pub async fn stop_engine(state: State<'_, AppState>) -> Result<(), EngineError> {
+    state.coordinator.stop_engine().await
 }
 
 #[tauri::command]
@@ -109,10 +109,17 @@ fn validate_plain_dns_ipv4(raw: &str, allow_empty: bool) -> Result<(), String> {
 pub async fn apply_dns_settings(
     primary: String,
     secondary: String,
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ApplyDnsResult, String> {
-    let _sync_guard = state.dns_sync.lock().await;
+    state.coordinator.apply_plain_dns(primary, secondary).await
+}
+
+pub(crate) async fn apply_dns_settings_inner(
+    primary: String,
+    secondary: String,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<ApplyDnsResult, String> {
     if state
         .forwarder
         .lock()
@@ -140,7 +147,7 @@ pub async fn apply_dns_settings(
     }
     match state
         .dns_transaction_manager
-        .apply_plain_system_dns(&primary, &secondary, &app, state.inner())
+        .apply_plain_system_dns(&primary, &secondary, app, state)
         .await
     {
         Ok(result) => {
@@ -160,11 +167,18 @@ pub async fn apply_dns_settings(
 #[tauri::command]
 pub async fn start_engine_with_dns_guard(
     preset_id: String,
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<EngineStatus, EngineError> {
+    state.coordinator.start_engine(preset_id).await
+}
+
+pub(crate) async fn start_engine_with_dns_guard_inner(
+    preset_id: String,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<EngineStatus, EngineError> {
+    let mut auto_started_forwarder = false;
     {
-        let _sync_guard = state.dns_sync.lock().await;
         let forwarder_active = state
             .forwarder
             .lock()
@@ -178,7 +192,7 @@ pub async fn start_engine_with_dns_guard(
                 .unwrap_or(false)
         };
         if !dns_ok {
-            let runtime = crate::settings::read_runtime_settings(&app)
+            let runtime = crate::settings::read_runtime_settings(app)
                 .ok()
                 .flatten()
                 .unwrap_or_default();
@@ -187,11 +201,11 @@ pub async fn start_engine_with_dns_guard(
             } else {
                 DoHEndpoint::Cloudflare
             };
-            match start_dns_forwarder_runtime(&app, state.inner(), runtime.watchdog, endpoint).await
-            {
+            match start_dns_forwarder_runtime(app, state, runtime.watchdog, endpoint).await {
                 Ok(_) => {
+                    auto_started_forwarder = true;
                     crate::ipc::emit_structured_log(
-                        &app,
+                        app,
                         crate::ipc::StructuredLogEvent::new(
                             crate::ipc::StructuredLogCode::DnsAutoGuardApplied,
                             crate::ipc::LogCategory::Dns,
@@ -204,7 +218,7 @@ pub async fn start_engine_with_dns_guard(
                     let mut params = std::collections::BTreeMap::new();
                     params.insert("error".into(), e);
                     crate::ipc::emit_structured_log(
-                        &app,
+                        app,
                         crate::ipc::StructuredLogEvent::new(
                             crate::ipc::StructuredLogCode::DnsAutoGuardFailed,
                             crate::ipc::LogCategory::Dns,
@@ -223,7 +237,7 @@ pub async fn start_engine_with_dns_guard(
             .find_preset(&preset_id)
             .ok_or(EngineError::InvalidPreset(preset_id))?
     };
-    let start_res = state.engine_manager.start(&preset, &app).await;
+    let start_res = state.engine_manager.start(&preset, app).await;
     match start_res {
         Ok(()) => {}
         Err(EngineError::AlreadyRunning) => {
@@ -232,7 +246,7 @@ pub async fn start_engine_with_dns_guard(
                 "Engine already running with active configuration, returning current status idempotently."
             );
             crate::ipc::emit_structured_log(
-                &app,
+                app,
                 crate::ipc::StructuredLogEvent::new(
                     crate::ipc::StructuredLogCode::EngineAlreadyRunning,
                     crate::ipc::LogCategory::Engine,
@@ -241,7 +255,24 @@ pub async fn start_engine_with_dns_guard(
                 ),
             );
         }
-        Err(e) => return Err(e),
+        Err(e) => {
+            if auto_started_forwarder {
+                tracing::warn!(
+                    "Engine start failed after auto-starting DNS forwarder; rolling back forwarder/Kill Switch."
+                );
+                let _ = state
+                    .dns_transaction_manager
+                    .apply_candidate(crate::coordinator::disabled_dns_candidate(), app, state)
+                    .await;
+                let _ = crate::settings::patch_runtime_fields(
+                    app,
+                    &[("dnsForwarderEnabled", serde_json::Value::Bool(false))],
+                );
+                let _ = app.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
+                let _ = app.emit("sync_dns_forwarder_enabled", false);
+            }
+            return Err(e);
+        }
     }
 
     let status = state.engine_manager.current_status();
@@ -559,15 +590,9 @@ fn forwarder_status(
 #[tauri::command]
 pub async fn start_doh_forwarder(
     watchdog: bool,
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ForwarderStatus, String> {
-    let _sync_guard = state.dns_sync.lock().await;
-    let endpoint = match crate::settings::read_runtime_settings(&app)? {
-        Some(settings) if settings.selected_dns_id == "google" => DoHEndpoint::Google,
-        _ => DoHEndpoint::Cloudflare,
-    };
-    start_dns_forwarder_runtime(&app, state.inner(), watchdog, endpoint).await
+    state.coordinator.start_forwarder(watchdog, None).await
 }
 
 pub(crate) async fn start_dns_forwarder_runtime(
@@ -635,8 +660,14 @@ pub(crate) async fn start_dns_forwarder_runtime(
     Ok(status)
 }
 #[tauri::command]
-pub async fn stop_doh_forwarder(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let _sync_guard = state.dns_sync.lock().await;
+pub async fn stop_doh_forwarder(state: State<'_, AppState>) -> Result<(), String> {
+    state.coordinator.stop_forwarder().await
+}
+
+pub(crate) async fn stop_doh_forwarder_inner(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<(), String> {
     let candidate = crate::dns::DnsConfigCandidate {
         enabled: false,
         protocol: "doh".into(),
@@ -649,10 +680,10 @@ pub async fn stop_doh_forwarder(app: AppHandle, state: State<'_, AppState>) -> R
     };
     state
         .dns_transaction_manager
-        .apply_candidate(candidate, &app, state.inner())
+        .apply_candidate(candidate, app, state)
         .await?;
     if let Err(err) = crate::settings::patch_runtime_fields(
-        &app,
+        app,
         &[
             ("killSwitch", serde_json::Value::Bool(false)),
             ("dnsForwarderEnabled", serde_json::Value::Bool(false)),
@@ -697,20 +728,9 @@ pub struct HealthStatus {
 
 const MAX_HEALTH_TARGETS: usize = 16;
 
-#[tauri::command]
-pub async fn get_engine_health(
-    targets: Option<Vec<String>>,
-    _state: State<'_, AppState>,
-) -> Result<HealthStatus, String> {
-    let raw_targets = targets.unwrap_or_default();
-    if raw_targets.len() > MAX_HEALTH_TARGETS {
-        return Err(format!(
-            "Too many health targets (maximum {MAX_HEALTH_TARGETS} allowed)."
-        ));
-    }
-    let mut cleaned_targets = Vec::new();
-
-    for t in &raw_targets {
+fn canonicalize_health_targets(raw_targets: &[String]) -> Vec<String> {
+    let mut actual_targets = Vec::new();
+    for t in raw_targets {
         let clean = t
             .trim()
             .trim_start_matches("https://")
@@ -722,17 +742,38 @@ pub async fn get_engine_health(
             .next()
             .unwrap_or("")
             .to_lowercase();
-        if !clean.is_empty() && !clean.starts_with("*.") {
-            cleaned_targets.push(clean);
+        if clean.is_empty() || clean.starts_with("*.") {
+            continue;
+        }
+        if let Ok(mut canonical) = crate::config::domain::canonicalize_domain_rules(&[clean]) {
+            if let Some(domain) = canonical.pop() {
+                if !actual_targets.contains(&domain) {
+                    actual_targets.push(domain);
+                    if actual_targets.len() >= MAX_HEALTH_TARGETS {
+                        break;
+                    }
+                }
+            }
         }
     }
-
-    if cleaned_targets.is_empty() {
-        cleaned_targets.push(DEFAULT_HEALTH_CHECK_TARGET.to_string());
+    if actual_targets.is_empty() {
+        actual_targets.push(DEFAULT_HEALTH_CHECK_TARGET.to_string());
     }
+    actual_targets
+}
 
-    let actual_targets = crate::config::domain::canonicalize_domain_rules(&cleaned_targets)
-        .unwrap_or_else(|_| vec![DEFAULT_HEALTH_CHECK_TARGET.to_string()]);
+#[tauri::command]
+pub async fn get_engine_health(
+    targets: Option<Vec<String>>,
+    _state: State<'_, AppState>,
+) -> Result<HealthStatus, String> {
+    let raw_targets = targets.unwrap_or_default();
+    if raw_targets.len() > MAX_HEALTH_TARGETS {
+        return Err(format!(
+            "Too many health targets (maximum {MAX_HEALTH_TARGETS} allowed)."
+        ));
+    }
+    let actual_targets = canonicalize_health_targets(&raw_targets);
 
     let mut tasks = Vec::new();
 
@@ -753,14 +794,18 @@ pub async fn get_engine_health(
                 return (false, 0);
             };
 
-            let start = std::time::Instant::now();
-            let res = tokio::time::timeout(
-                Duration::from_millis(1500),
-                tokio::net::TcpStream::connect(safe_addr),
-            )
-            .await;
+            let Ok(client) = reqwest::Client::builder()
+                .resolve(&host, safe_addr)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_millis(2500))
+                .build()
+            else {
+                return (false, 0);
+            };
 
-            let is_ok = matches!(res, Ok(Ok(_)));
+            let start = std::time::Instant::now();
+            let res = client.head(format!("https://{host}/")).send().await;
+            let is_ok = res.is_ok();
             let latency = start.elapsed().as_millis() as u64;
             (is_ok, latency)
         });
@@ -910,11 +955,17 @@ pub fn get_network_stats() -> (u64, u64) {
 #[tauri::command]
 pub async fn set_dns_watchdog(
     enabled: bool,
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ForwarderStatus, String> {
-    let _sync_guard = state.dns_sync.lock().await;
-    let settings = crate::dns::forwarder::read_dns_settings(&app);
+    state.coordinator.set_watchdog(enabled).await
+}
+
+pub(crate) async fn set_dns_watchdog_inner(
+    enabled: bool,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<ForwarderStatus, String> {
+    let settings = crate::dns::forwarder::read_dns_settings(app);
     let health_target = settings
         .health_check_targets
         .first()
@@ -938,7 +989,7 @@ pub async fn set_dns_watchdog(
                 handle.port,
                 handle.endpoint.url().to_string(),
                 enabled,
-                &app,
+                app,
             ))
         } else {
             None
@@ -950,7 +1001,7 @@ pub async fn set_dns_watchdog(
             "DNS watchdog preference updated; forwarder is not running."
         );
         crate::ipc::emit_structured_log(
-            &app,
+            app,
             crate::ipc::StructuredLogEvent::new(
                 if enabled {
                     crate::ipc::StructuredLogCode::DnsWatchdogEnabled
@@ -967,7 +1018,7 @@ pub async fn set_dns_watchdog(
             DOH_FORWARDER_DEFAULT_PORT,
             DoHEndpoint::Cloudflare.url().to_string(),
             false,
-            &app,
+            app,
         ));
     };
     tracing::info!(
@@ -975,7 +1026,7 @@ pub async fn set_dns_watchdog(
         "DNS watchdog runtime state was updated without restarting the forwarder: enabled={enabled}."
     );
     crate::ipc::emit_structured_log(
-        &app,
+        app,
         crate::ipc::StructuredLogEvent::new(
             if enabled {
                 crate::ipc::StructuredLogCode::DnsWatchdogEnabled
@@ -1067,6 +1118,18 @@ fn canonicalize_valid_subset(domains: &[String]) -> Vec<String> {
     crate::config::domain::canonicalize_domain_rules(&valid_raw).unwrap_or_default()
 }
 
+pub(crate) struct DnsSyncRequest {
+    pub protocol: String,
+    pub adblock: bool,
+    pub cache: bool,
+    pub socks5_proxy: String,
+    pub health_check_targets: Vec<String>,
+    pub emit_event: Option<bool>,
+    pub provider: Option<String>,
+    pub kill_switch: Option<bool>,
+    pub enabled: Option<bool>,
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // Flat arguments preserve the existing Tauri IPC contract.
 pub async fn sync_dns_settings(
@@ -1079,11 +1142,41 @@ pub async fn sync_dns_settings(
     provider: Option<String>,
     kill_switch: Option<bool>,
     enabled: Option<bool>,
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<DnsConfigStatus, IpcError> {
+    state
+        .coordinator
+        .apply_dns(DnsSyncRequest {
+            protocol,
+            adblock,
+            cache,
+            socks5_proxy,
+            health_check_targets,
+            emit_event,
+            provider,
+            kill_switch,
+            enabled,
+        })
+        .await
+}
+
+pub(crate) async fn sync_dns_settings_inner(
+    request: DnsSyncRequest,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<DnsConfigStatus, IpcError> {
     const OPERATION: &str = "sync_dns_settings";
-    let _sync_guard = state.dns_sync.lock().await;
+    let DnsSyncRequest {
+        protocol,
+        adblock,
+        cache,
+        socks5_proxy,
+        health_check_targets,
+        emit_event,
+        provider,
+        kill_switch,
+        enabled,
+    } = request;
 
     let socks_cand = socks_candidate_from_str(&socks5_proxy)
         .map_err(|e| IpcError::validation(OPERATION, "SOCKS5_PROXY_INVALID", e))?;
@@ -1094,8 +1187,7 @@ pub async fn sync_dns_settings(
         .map(|guard| (guard.is_some(), guard.as_ref().map(|h| h.watchdog_enabled)))
         .unwrap_or((false, None));
     let is_enabled = enabled.unwrap_or(forwarder_currently_active);
-    let effective_provider =
-        provider.or_else(|| Some(current_dns_provider_name(&app, state.inner())));
+    let effective_provider = provider.or_else(|| Some(current_dns_provider_name(app, state)));
     let effective_kill_switch =
         kill_switch.unwrap_or_else(crate::engine::manager::kill_switch_enabled);
 
@@ -1110,7 +1202,7 @@ pub async fn sync_dns_settings(
         health_check_targets: health_check_targets.clone(),
     };
 
-    let prev_socks5 = crate::dns::forwarder::read_dns_settings(&app).socks5_proxy;
+    let prev_socks5 = crate::dns::forwarder::read_dns_settings(app).socks5_proxy;
     if !is_enabled && !forwarder_currently_active {
         let rev = state.dns_transaction_manager.next_revision();
         let verified = crate::dns::verify_dns_config(candidate, rev)
@@ -1136,7 +1228,7 @@ pub async fn sync_dns_settings(
         if let Some(ks) = kill_switch {
             crate::engine::manager::set_kill_switch_enabled(ks);
             if let Err(err) = crate::settings::patch_runtime_fields(
-                &app,
+                app,
                 &[("killSwitch", serde_json::Value::Bool(ks))],
             ) {
                 tracing::warn!("Could not persist killSwitch preference: {err}");
@@ -1171,7 +1263,7 @@ pub async fn sync_dns_settings(
 
     let outcome = state
         .dns_transaction_manager
-        .apply_candidate(candidate.clone(), &app, state.inner())
+        .apply_candidate(candidate.clone(), app, state)
         .await
         .map_err(|e| IpcError::runtime(OPERATION, "DNS_TRANSACTION_FAILED", e))?;
 
@@ -1214,7 +1306,7 @@ pub async fn sync_dns_settings(
     if forwarder_active {
         let effective_watchdog = prev_watchdog
             .or_else(|| {
-                crate::settings::read_runtime_settings(&app)
+                crate::settings::read_runtime_settings(app)
                     .ok()
                     .flatten()
                     .map(|s| s.watchdog)
@@ -1262,7 +1354,7 @@ pub async fn sync_dns_settings(
     }
     if outcome.stage == crate::dns::DnsApplyStage::RolledBack {
         if let Err(err) = crate::settings::patch_runtime_fields(
-            &app,
+            app,
             &[
                 (
                     "dnsProtocol",
@@ -1344,6 +1436,16 @@ pub(crate) fn merge_restored_domain_lists(
     }
 }
 
+pub(crate) struct BypassSyncRequest {
+    pub mode: String,
+    pub list: String,
+    pub proxy: String,
+    pub kill_switch: bool,
+    pub whitelist_domains: Vec<String>,
+    pub blacklist_domains: Vec<String>,
+    pub active_preset_id: String,
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // Flat arguments preserve the existing Tauri IPC contract.
 pub async fn sync_bypass_config(
@@ -1354,11 +1456,37 @@ pub async fn sync_bypass_config(
     whitelist_domains: Vec<String>,
     blacklist_domains: Vec<String>,
     active_preset_id: String,
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<BypassConfigStatus, IpcError> {
+    state
+        .coordinator
+        .apply_bypass(BypassSyncRequest {
+            mode,
+            list,
+            proxy,
+            kill_switch,
+            whitelist_domains,
+            blacklist_domains,
+            active_preset_id,
+        })
+        .await
+}
+
+pub(crate) async fn sync_bypass_config_inner(
+    request: BypassSyncRequest,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<BypassConfigStatus, IpcError> {
     const OPERATION: &str = "sync_bypass_config";
-    let _sync_guard = state.bypass_sync.lock().await;
+    let BypassSyncRequest {
+        mode,
+        list,
+        proxy,
+        kill_switch,
+        whitelist_domains,
+        blacklist_domains,
+        active_preset_id,
+    } = request;
 
     if mode != "all" && mode != "whitelist" && mode != "blacklist" {
         return Err(IpcError::validation(
@@ -1506,9 +1634,9 @@ pub async fn sync_bypass_config(
         });
     }
 
-    let previous_settings_snapshot = crate::settings::snapshot_store(&app)
+    let previous_settings_snapshot = crate::settings::snapshot_store(app)
         .map_err(|error| IpcError::runtime(OPERATION, "SETTINGS_SNAPSHOT_FAILED", error))?;
-    let previous_runtime_settings = crate::settings::read_runtime_settings(&app)
+    let previous_runtime_settings = crate::settings::read_runtime_settings(app)
         .map_err(|error| IpcError::runtime(OPERATION, "SETTINGS_SNAPSHOT_FAILED", error))?;
     let previous_applied = state.engine_manager.applied_config();
 
@@ -1530,7 +1658,7 @@ pub async fn sync_bypass_config(
             crate::engine::manager::set_kill_switch_enabled(false);
         }
         if let Err(restore_error) =
-            crate::settings::restore_store_snapshot(&app, &previous_settings_snapshot)
+            crate::settings::restore_store_snapshot(app, &previous_settings_snapshot)
         {
             tracing::error!(
                 "Failed to restore settings snapshot after pre-restart sync_bypass_config error: {restore_error}"
@@ -1627,6 +1755,11 @@ pub async fn sync_bypass_config(
     }
 
     if !is_running {
+        let _ = crate::engine::pattern_transaction::clean_stale_hostlists(
+            &app_data_dir,
+            active_filename.as_deref(),
+            None,
+        );
         let result = BypassConfigStatus {
             mode: mode.clone(),
             domain_count: match mode.as_str() {
@@ -1656,7 +1789,7 @@ pub async fn sync_bypass_config(
         log_params.insert("count".into(), result.domain_count.to_string());
         log_params.insert("restarted".into(), result.engine_restarted.to_string());
         crate::ipc::emit_structured_log(
-            &app,
+            app,
             crate::ipc::StructuredLogEvent::new(
                 crate::ipc::StructuredLogCode::PatternSaved,
                 crate::ipc::LogCategory::Pattern,
@@ -1671,7 +1804,6 @@ pub async fn sync_bypass_config(
     let mut started_forwarder_for_ks = false;
     let mut ks_toggled_on_running_forwarder: Option<(bool, bool)> = None;
     {
-        let _sync_guard = state.dns_sync.lock().await;
         let forwarder_active = match state.forwarder.lock() {
             Ok(guard) => guard.is_some(),
             Err(_) => {
@@ -1692,7 +1824,7 @@ pub async fn sync_bypass_config(
             .unwrap_or(false);
 
         if kill_switch && !forwarder_active {
-            let runtime = match crate::settings::read_runtime_settings(&app) {
+            let runtime = match crate::settings::read_runtime_settings(app) {
                 Ok(settings) => settings.unwrap_or_default(),
                 Err(error) => {
                     restore_pre_restart_state();
@@ -1705,7 +1837,7 @@ pub async fn sync_bypass_config(
                 DoHEndpoint::Cloudflare
             };
             if let Err(error) =
-                start_dns_forwarder_runtime(&app, state.inner(), runtime.watchdog, endpoint).await
+                start_dns_forwarder_runtime(app, state, runtime.watchdog, endpoint).await
             {
                 restore_pre_restart_state();
                 return Err(IpcError::runtime(
@@ -1716,8 +1848,8 @@ pub async fn sync_bypass_config(
             }
             started_forwarder_for_ks = true;
         } else if forwarder_active && active_ks_applied != kill_switch {
-            let dns_settings = crate::dns::forwarder::read_dns_settings(&app);
-            let provider = current_dns_provider_name(&app, state.inner());
+            let dns_settings = crate::dns::forwarder::read_dns_settings(app);
+            let provider = current_dns_provider_name(app, state);
             let socks5 = match socks_candidate_from_str(&dns_settings.socks5_proxy) {
                 Ok(val) => val,
                 Err(error) => {
@@ -1747,7 +1879,7 @@ pub async fn sync_bypass_config(
             };
             if let Err(error) = state
                 .dns_transaction_manager
-                .apply_candidate(candidate, &app, state.inner())
+                .apply_candidate(candidate, app, state)
                 .await
             {
                 restore_pre_restart_state();
@@ -1778,12 +1910,11 @@ pub async fn sync_bypass_config(
     }
 
     let rollback_dns_ks_change = || async {
-        let _sync_guard = state.dns_sync.lock().await;
         if started_forwarder_for_ks {
             let rollback_dns = crate::dns::DnsConfigCandidate {
                 enabled: false,
                 protocol: "doh".into(),
-                provider: Some(current_dns_provider_name(&app, state.inner())),
+                provider: Some(current_dns_provider_name(app, state)),
                 adblock: false,
                 cache_enabled: false,
                 socks5: None,
@@ -1792,16 +1923,16 @@ pub async fn sync_bypass_config(
             };
             let _ = state
                 .dns_transaction_manager
-                .apply_candidate(rollback_dns, &app, state.inner())
+                .apply_candidate(rollback_dns, app, state)
                 .await;
             let _ = crate::settings::patch_runtime_fields(
-                &app,
+                app,
                 &[("dnsForwarderEnabled", serde_json::Value::Bool(false))],
             );
             let _ = app.emit("sync_dns_forwarder_enabled", false);
         } else if let Some((prev_ks, prev_watchdog)) = ks_toggled_on_running_forwarder {
-            let dns_settings = crate::dns::forwarder::read_dns_settings(&app);
-            let provider = current_dns_provider_name(&app, state.inner());
+            let dns_settings = crate::dns::forwarder::read_dns_settings(app);
+            let provider = current_dns_provider_name(app, state);
             if let Ok(socks5) = socks_candidate_from_str(&dns_settings.socks5_proxy) {
                 let rollback_dns = crate::dns::DnsConfigCandidate {
                     enabled: true,
@@ -1815,7 +1946,7 @@ pub async fn sync_bypass_config(
                 };
                 if state
                     .dns_transaction_manager
-                    .apply_candidate(rollback_dns, &app, state.inner())
+                    .apply_candidate(rollback_dns, app, state)
                     .await
                     .is_ok()
                 {
@@ -1841,7 +1972,7 @@ pub async fn sync_bypass_config(
     };
 
     crate::ipc::emit_structured_log(
-        &app,
+        app,
         crate::ipc::StructuredLogEvent::new(
             crate::ipc::StructuredLogCode::PatternRestartingEngine,
             crate::ipc::LogCategory::Pattern,
@@ -1849,7 +1980,7 @@ pub async fn sync_bypass_config(
             std::collections::BTreeMap::new(),
         ),
     );
-    if let Err(error) = state.engine_manager.stop(&app).await {
+    if let Err(error) = state.engine_manager.stop(app).await {
         rollback_dns_ks_change().await;
         restore_pre_restart_state();
         return Err(IpcError::runtime(
@@ -1861,7 +1992,7 @@ pub async fn sync_bypass_config(
 
     let candidate_start_res = state
         .engine_manager
-        .start_prepared_config(prepared_config, &app)
+        .start_prepared_config(prepared_config, app)
         .await;
 
     match candidate_start_res {
@@ -1908,7 +2039,7 @@ pub async fn sync_bypass_config(
             log_params.insert("count".into(), result.domain_count.to_string());
             log_params.insert("restarted".into(), result.engine_restarted.to_string());
             crate::ipc::emit_structured_log(
-                &app,
+                app,
                 crate::ipc::StructuredLogEvent::new(
                     crate::ipc::StructuredLogCode::PatternSaved,
                     crate::ipc::LogCategory::Pattern,
@@ -1933,7 +2064,7 @@ pub async fn sync_bypass_config(
                 crate::engine::manager::set_kill_switch_enabled(false);
             }
 
-            crate::settings::restore_store_snapshot(&app, &previous_settings_snapshot).map_err(
+            crate::settings::restore_store_snapshot(app, &previous_settings_snapshot).map_err(
                 |restore_error| {
                     IpcError::runtime(
                         OPERATION,
@@ -1945,7 +2076,7 @@ pub async fn sync_bypass_config(
                 },
             )?;
 
-            let restored_runtime_settings = crate::settings::read_runtime_settings(&app).map_err(
+            let restored_runtime_settings = crate::settings::read_runtime_settings(app).map_err(
                 |readback_error| {
                     IpcError::runtime(
                         OPERATION,
@@ -1978,7 +2109,7 @@ pub async fn sync_bypass_config(
 
                 match state
                     .engine_manager
-                    .start_prepared_config(prev_prep, &app)
+                    .start_prepared_config(prev_prep, app)
                     .await
                 {
                     Ok(restored_applied) => {
@@ -2259,6 +2390,25 @@ mod tests {
         assert_eq!(
             merge_restored_domain_lists("all", vec![], Some(&prev)),
             (vec!["wl.example".into()], vec!["bl.example".into()])
+        );
+    }
+
+    #[test]
+    fn canonicalize_health_targets_keeps_valid_entries_when_one_is_invalid() {
+        let targets = vec![
+            "not a valid host".into(),
+            "https://discord.com/app".into(),
+            "*.wildcard.example".into(),
+            "example.com:443".into(),
+            "discord.com".into(),
+        ];
+        assert_eq!(
+            canonicalize_health_targets(&targets),
+            vec!["discord.com".to_string(), "example.com".to_string()]
+        );
+        assert_eq!(
+            canonicalize_health_targets(&["invalid!!".into()]),
+            vec![DEFAULT_HEALTH_CHECK_TARGET.to_string()]
         );
     }
 }

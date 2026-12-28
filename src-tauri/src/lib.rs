@@ -6,6 +6,7 @@ use tauri::{AppHandle, Emitter, Listener, Manager};
 pub mod autostart;
 pub mod commands;
 pub mod config;
+pub mod coordinator;
 pub mod dns;
 pub mod engine;
 pub mod http;
@@ -41,8 +42,7 @@ pub struct AppState {
        Wrapped in Mutex so commands can start/stop it from different threads.
     */
     pub forwarder: Mutex<Option<ForwarderHandle>>,
-    pub bypass_sync: tokio::sync::Mutex<()>,
-    pub dns_sync: tokio::sync::Mutex<()>,
+    pub coordinator: crate::coordinator::RuntimeCoordinator,
     pub dns_transaction_manager: std::sync::Arc<crate::dns::DnsTransactionManager>,
     pub cached_geoip: Mutex<Option<crate::commands::IpWhoIsResponse>>,
     pub last_main_destroyed: Mutex<Option<std::time::Instant>>,
@@ -54,8 +54,7 @@ fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppSta
         config_loader: Mutex::new(loader),
         http_client,
         forwarder: Mutex::new(None),
-        bypass_sync: tokio::sync::Mutex::new(()),
-        dns_sync: tokio::sync::Mutex::new(()),
+        coordinator: crate::coordinator::RuntimeCoordinator::new(),
         dns_transaction_manager: std::sync::Arc::new(crate::dns::DnsTransactionManager::new()),
         cached_geoip: Mutex::new(None),
         last_main_destroyed: Mutex::new(None),
@@ -63,7 +62,7 @@ fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppSta
 }
 
 pub(crate) fn should_autostart_dns_forwarder(settings: &crate::settings::RuntimeSettings) -> bool {
-    settings.kill_switch
+    settings.kill_switch || settings.dns_forwarder_enabled
 }
 
 pub(crate) fn should_prevent_exit_for_tray(code: Option<i32>) -> bool {
@@ -127,13 +126,8 @@ pub(crate) fn show_or_create_main_window(app: &AppHandle) {
 
 /// Automatically resumes DPI bypass after an --autostart launch.
 /// Reads the persisted preset and starts the engine silently.
-async fn autostart_engine_with_last_preset(app: AppHandle) {
-    let Some(state) = app.try_state::<AppState>() else {
-        tracing::warn!("Auto-start: AppState henüz hazır değil, atlanıyor.");
-        return;
-    };
-
-    let settings = match crate::settings::read_runtime_settings(&app) {
+pub(crate) async fn autostart_engine_with_last_preset_inner(app: &AppHandle, state: &AppState) {
+    let settings = match crate::settings::read_runtime_settings(app) {
         Ok(Some(settings)) => settings,
         Ok(None) => {
             tracing::info!("Auto-start: Saved settings were not found; engine will not start.");
@@ -189,6 +183,34 @@ async fn autostart_engine_with_last_preset(app: AppHandle) {
         return;
     }
 
+    // Bounded network-ready wait on login before starting forwarder/engine.
+    let backoff_secs = [1u64, 2, 4, 8, 10];
+    let mut network_ready = tokio::task::spawn_blocking(crate::dns::get_active_adapters)
+        .await
+        .is_ok_and(|adapters| !adapters.is_empty());
+    if !network_ready {
+        for (attempt, delay) in backoff_secs.iter().enumerate() {
+            tracing::info!(
+                "Auto-start: Waiting for active network adapter (attempt {}/{}, backoff {}s)...",
+                attempt + 1,
+                backoff_secs.len(),
+                delay
+            );
+            tokio::time::sleep(Duration::from_secs(*delay)).await;
+            network_ready = tokio::task::spawn_blocking(crate::dns::get_active_adapters)
+                .await
+                .is_ok_and(|adapters| !adapters.is_empty());
+            if network_ready {
+                break;
+            }
+        }
+    }
+    if !network_ready {
+        tracing::warn!(
+            "Auto-start: No active network adapter detected after retries; proceeding best-effort."
+        );
+    }
+
     let preset = {
         let Ok(loader) = state.config_loader.lock() else {
             return;
@@ -202,13 +224,9 @@ async fn autostart_engine_with_last_preset(app: AppHandle) {
         } else {
             crate::dns::DoHEndpoint::Cloudflare
         };
-        if let Err(error) = crate::commands::start_dns_forwarder_runtime(
-            &app,
-            state.inner(),
-            settings.watchdog,
-            endpoint,
-        )
-        .await
+        if let Err(error) =
+            crate::commands::start_dns_forwarder_runtime(app, state, settings.watchdog, endpoint)
+                .await
         {
             tracing::error!("Auto-start: DNS forwarder could not be restored; engine startup was cancelled: {error}");
             return;
@@ -222,22 +240,23 @@ async fn autostart_engine_with_last_preset(app: AppHandle) {
                 "Auto-start: '{}' preset'i otomatik devreye alınıyor.",
                 p.label
             );
-            if let Err(e) = state.engine_manager.start(&p, &app).await {
+            if let Err(e) = state.engine_manager.start(&p, app).await {
                 tracing::error!("Auto-start: Engine could not be started: {}", e);
-                let rollback = crate::dns::DnsConfigCandidate {
-                    enabled: false,
-                    protocol: "doh".into(),
-                    provider: Some("cloudflare".into()),
-                    adblock: false,
-                    cache_enabled: false,
-                    socks5: None,
-                    kill_switch: false,
-                    health_check_targets: Vec::new(),
-                };
+                let rollback = crate::coordinator::disabled_dns_candidate();
                 let _ = state
                     .dns_transaction_manager
-                    .apply_candidate(rollback, &app, state.inner())
+                    .apply_candidate(rollback, app, state)
                     .await;
+                let _ = crate::settings::patch_runtime_fields(
+                    app,
+                    &[
+                        ("dnsForwarderEnabled", serde_json::Value::Bool(false)),
+                        ("killSwitch", serde_json::Value::Bool(false)),
+                    ],
+                );
+                let _ = app.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
+                let _ = app.emit("sync_dns_forwarder_enabled", false);
+                let _ = app.emit("sync_kill_switch", false);
                 tracing::warn!("Auto-start rollback completed through DnsTransactionManager.");
             }
         }
@@ -339,6 +358,7 @@ pub fn run() {
                 ),
             }
             let state = app.state::<AppState>();
+            state.coordinator.spawn_loop(app.handle().clone());
             if ks_recovery_ok {
                 match tauri::async_runtime::block_on(
                     state.dns_transaction_manager.recover_stale_snapshot(app.handle()),
@@ -486,7 +506,9 @@ pub fn run() {
             if is_autostart {
                 let autostart_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    autostart_engine_with_last_preset(autostart_handle).await;
+                    if let Some(state) = autostart_handle.try_state::<AppState>() {
+                        state.coordinator.autostart().await;
+                    }
                 });
             }
 
@@ -568,29 +590,13 @@ pub fn run() {
             tauri::RunEvent::Exit => {
                 tracing::info!("Tauri application closing (RunEvent::Exit). Stopping engine...");
                 if let Some(state) = app_handle.try_state::<AppState>() {
-                    let _ = tauri::async_runtime::block_on(state.engine_manager.stop(app_handle));
-                    let candidate = crate::dns::DnsConfigCandidate {
-                        enabled: false,
-                        protocol: "doh".into(),
-                        provider: Some("cloudflare".into()),
-                        adblock: false,
-                        cache_enabled: false,
-                        socks5: None,
-                        kill_switch: false,
-                        health_check_targets: Vec::new(),
-                    };
                     let cleanup_result = tauri::async_runtime::block_on(async {
-                        let _dns_guard =
-                            tokio::time::timeout(Duration::from_secs(5), state.dns_sync.lock())
-                                .await;
-                        state
-                            .dns_transaction_manager
-                            .apply_candidate(candidate, app_handle, state.inner())
+                        tokio::time::timeout(Duration::from_secs(6), state.coordinator.shutdown())
                             .await
                     });
-                    if let Err(error) = cleanup_result {
+                    if cleanup_result.is_err() {
                         tracing::error!(
-                            "Application exit DNS transaction rollback failed: {error}"
+                            "Application exit RuntimeCoordinator shutdown timed out after 6s."
                         );
                     }
                 }
@@ -615,13 +621,20 @@ mod startup_state_tests {
     }
 
     #[test]
-    fn autostart_only_starts_forwarder_when_kill_switch_enabled() {
+    fn autostart_starts_forwarder_when_kill_switch_or_forwarder_enabled() {
+        let neither = crate::settings::RuntimeSettings {
+            dns_forwarder_enabled: false,
+            kill_switch: false,
+            ..Default::default()
+        };
+        assert!(!should_autostart_dns_forwarder(&neither));
+
         let forwarder_only = crate::settings::RuntimeSettings {
             dns_forwarder_enabled: true,
             kill_switch: false,
             ..Default::default()
         };
-        assert!(!should_autostart_dns_forwarder(&forwarder_only));
+        assert!(should_autostart_dns_forwarder(&forwarder_only));
 
         let with_kill_switch = crate::settings::RuntimeSettings {
             dns_forwarder_enabled: false,

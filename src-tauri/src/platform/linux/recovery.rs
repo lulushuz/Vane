@@ -26,6 +26,8 @@ pub struct PersistedLinuxFilterMetadata {
     pub table_name: String,
     pub chain_name: String,
     pub created_at: String,
+    #[serde(default)]
+    pub engine_pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,11 +65,84 @@ pub fn save_linux_filter_metadata(
         table_name: ownership.table_name.clone(),
         chain_name: ownership.chain_name.clone(),
         created_at: format!("{now}"),
+        engine_pid: None,
     };
     let bytes = serde_json::to_vec_pretty(&payload)
         .map_err(|e| format!("Linux filter metadata serialization error: {e}"))?;
     crate::settings::atomic_replace_bytes(&path, &bytes)
         .map_err(|e| format!("Linux filter metadata persistence error: {e}"))
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn update_linux_filter_engine_pid(app: &AppHandle, pid: u32) -> Result<(), String> {
+    let path = filter_metadata_file_path(app)?;
+    if !path.exists() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("Linux filter metadata read error for PID update: {e}"))?;
+    let mut payload: PersistedLinuxFilterMetadata = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Linux filter metadata parse error for PID update: {e}"))?;
+    payload.engine_pid = Some(pid);
+    let updated = serde_json::to_vec_pretty(&payload)
+        .map_err(|e| format!("Linux filter metadata serialization error: {e}"))?;
+    crate::settings::atomic_replace_bytes(&path, &updated)
+        .map_err(|e| format!("Linux filter metadata PID persistence error: {e}"))
+}
+
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn is_owned_nfqws_cmdline(cmdline: &[u8]) -> bool {
+    let Some(arg0) = cmdline.split(|&b| b == 0).next() else {
+        return false;
+    };
+    let Ok(arg0_str) = std::str::from_utf8(arg0) else {
+        return false;
+    };
+    let base = arg0_str.rsplit('/').next().unwrap_or(arg0_str);
+    base == "nfqws" || base.starts_with("nfqws-")
+}
+
+#[cfg(target_os = "linux")]
+fn terminate_orphan_nfqws_pid(pid: u32) {
+    let Ok(safe_pid) = libc::pid_t::try_from(pid) else {
+        return;
+    };
+    if safe_pid <= 0 {
+        return;
+    }
+    let cmdline_path = format!("/proc/{safe_pid}/cmdline");
+    let Ok(cmdline) = std::fs::read(&cmdline_path) else {
+        return;
+    };
+    if !is_owned_nfqws_cmdline(&cmdline) {
+        tracing::info!(
+            pid,
+            "Skipping orphan PID termination because /proc cmdline does not match nfqws."
+        );
+        return;
+    }
+    let term_rc = unsafe { libc::kill(safe_pid, libc::SIGTERM) };
+    if term_rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ESRCH) {
+            tracing::warn!(pid, %err, "Failed to send SIGTERM to orphan nfqws process.");
+        }
+        return;
+    }
+    for _ in 0..6 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let alive = unsafe { libc::kill(safe_pid, 0) == 0 };
+        if !alive {
+            return;
+        }
+    }
+    let kill_rc = unsafe { libc::kill(safe_pid, libc::SIGKILL) };
+    if kill_rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ESRCH) {
+            tracing::warn!(pid, %err, "Failed to send SIGKILL to orphan nfqws process.");
+        }
+    }
 }
 
 fn clear_metadata_path(path: &Path) -> Result<(), String> {
@@ -163,6 +238,10 @@ fn recover_orphan_at_path(
     }
 
     let commands = recovery_commands_with_mode(&meta, batched_linux)?;
+    #[cfg(target_os = "linux")]
+    if let Some(pid) = meta.engine_pid {
+        terminate_orphan_nfqws_pid(pid);
+    }
     for command in &commands {
         let context = format!(
             "backend={} program={} args={:?}",
@@ -261,6 +340,7 @@ mod tests {
             table_name: "vane_tbl_owned".into(),
             chain_name: "vane_chn_owned".into(),
             created_at: "0".into(),
+            engine_pid: None,
         }
     }
 
@@ -416,5 +496,19 @@ mod tests {
             );
             assert!(!path.exists());
         }
+    }
+
+    #[test]
+    fn owned_nfqws_cmdline_matcher_rejects_unrelated_or_recycled_pids() {
+        assert!(is_owned_nfqws_cmdline(
+            b"/usr/local/libexec/vane/nfqws\0--qnum=4242\0"
+        ));
+        assert!(is_owned_nfqws_cmdline(
+            b"/opt/vane/nfqws-x86_64-unknown-linux-gnu\0--dpi-desync=fake\0"
+        ));
+        assert!(is_owned_nfqws_cmdline(b"nfqws\0--qnum=1234\0"));
+        assert!(!is_owned_nfqws_cmdline(b"/usr/bin/vim\0nfqws\0"));
+        assert!(!is_owned_nfqws_cmdline(b"/usr/bin/nfqwshelper\0"));
+        assert!(!is_owned_nfqws_cmdline(b""));
     }
 }

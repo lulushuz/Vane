@@ -1,15 +1,14 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
+use tokio::sync::watch;
 
 pub fn spawn_dns_watchdog(
     client: reqwest::Client,
     endpoint: crate::dns::forwarder::DoHEndpoint,
     protocol: String,
     health_check_target: String,
-    watchdog_shutdown: Arc<AtomicBool>,
-    forwarder_shutdown: Arc<AtomicBool>,
+    mut watchdog_rx: watch::Receiver<bool>,
+    mut forwarder_rx: watch::Receiver<bool>,
     app_handle: tauri::AppHandle,
 ) {
     tokio::spawn(async move {
@@ -24,15 +23,27 @@ pub fn spawn_dns_watchdog(
         tracing::info!("DNS watchdog task started.");
 
         loop {
-            if watchdog_shutdown.load(Ordering::SeqCst) || forwarder_shutdown.load(Ordering::SeqCst)
-            {
+            if *watchdog_rx.borrow() || *forwarder_rx.borrow() {
                 break;
             }
 
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                changed = watchdog_rx.changed() => {
+                    if changed.is_err() || *watchdog_rx.borrow() {
+                        break;
+                    }
+                    continue;
+                }
+                changed = forwarder_rx.changed() => {
+                    if changed.is_err() || *forwarder_rx.borrow() {
+                        break;
+                    }
+                    continue;
+                }
+            }
 
-            if watchdog_shutdown.load(Ordering::SeqCst) || forwarder_shutdown.load(Ordering::SeqCst)
-            {
+            if *watchdog_rx.borrow() || *forwarder_rx.borrow() {
                 break;
             }
 
@@ -96,30 +107,11 @@ pub fn spawn_dns_watchdog(
                         std::collections::BTreeMap::new(),
                     ),
                 );
-                watchdog_shutdown.store(true, Ordering::SeqCst);
-                forwarder_shutdown.store(true, Ordering::SeqCst);
                 tracing::error!(
                     "DNS watchdog recovery requires the authoritative DnsTransactionManager"
                 );
-                let candidate = crate::dns::DnsConfigCandidate {
-                    enabled: false,
-                    protocol: "doh".into(),
-                    provider: Some("cloudflare".into()),
-                    adblock: false,
-                    cache_enabled: false,
-                    socks5: None,
-                    kill_switch: false,
-                    health_check_targets: Vec::new(),
-                };
                 let recovered = match app_handle.try_state::<crate::AppState>() {
-                    Some(state) => {
-                        let _sync_guard = state.dns_sync.lock().await;
-                        state
-                            .dns_transaction_manager
-                            .apply_candidate(candidate, &app_handle, state.inner())
-                            .await
-                            .is_ok()
-                    }
+                    Some(state) => state.coordinator.watchdog_rollback().await,
                     None => false,
                 };
                 if recovered {

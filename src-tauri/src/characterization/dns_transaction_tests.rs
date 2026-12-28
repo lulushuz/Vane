@@ -278,13 +278,15 @@ mod tests {
         let commands = include_str!("../commands.rs");
         let app = include_str!("../lib.rs");
         let watchdog = include_str!("../dns/watchdog.rs");
-        for source in [commands, app, watchdog] {
+        let coordinator = include_str!("../coordinator/mod.rs");
+        for source in [commands, app, watchdog, coordinator] {
             assert!(!source.contains("crate::dns::apply_dns("));
             assert!(!source.contains("crate::dns::restore_dns_snapshot("));
             assert!(!source.contains("crate::dns::reset_dns_to_dhcp("));
         }
         assert!(commands.contains("dns_transaction_manager"));
-        assert!(watchdog.contains("dns_transaction_manager"));
+        assert!(watchdog.contains("coordinator.watchdog_rollback()"));
+        assert!(coordinator.contains("dns_transaction_manager"));
     }
 
     #[test]

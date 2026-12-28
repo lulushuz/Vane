@@ -8,12 +8,13 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
@@ -129,6 +130,30 @@ where
             }
         }
     }
+}
+
+async fn bind_forwarder_sockets_once_no_retry(
+    address: SocketAddr,
+) -> Result<BoundForwarderSockets, ForwarderBindError> {
+    let udp = UdpSocket::bind(address)
+        .await
+        .map_err(|source| ForwarderBindError {
+            protocol: ForwarderBindProtocol::Udp,
+            address,
+            attempts: 1,
+            kind: source.kind(),
+            raw_os_error: source.raw_os_error(),
+        })?;
+    let tcp = TcpListener::bind(address)
+        .await
+        .map_err(|source| ForwarderBindError {
+            protocol: ForwarderBindProtocol::Tcp,
+            address,
+            attempts: 1,
+            kind: source.kind(),
+            raw_os_error: source.raw_os_error(),
+        })?;
+    Ok(BoundForwarderSockets { udp, tcp })
 }
 
 async fn bind_forwarder_sockets_with_retry(
@@ -348,6 +373,26 @@ pub fn initialize_adblock(app_handle: &AppHandle) {
     }
 }
 
+fn is_allowed_adblock_redirect_url(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && matches!(
+            url.host_str(),
+            Some("raw.githubusercontent.com" | "objects.githubusercontent.com")
+        )
+}
+
+fn build_adblock_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 3 {
+            return attempt.error("Too many redirects while fetching AdBlock list");
+        }
+        if !is_allowed_adblock_redirect_url(attempt.url()) {
+            return attempt.error("Rejected redirect to disallowed host or non-HTTPS scheme");
+        }
+        attempt.follow()
+    })
+}
+
 pub async fn update_adblock_list(app_handle: AppHandle) {
     let Ok(app_data) = app_handle.path().app_data_dir() else {
         return;
@@ -355,7 +400,25 @@ pub async fn update_adblock_list(app_handle: AppHandle) {
     let cache_path = app_data.join("adblock_cache.txt");
 
     let url = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts";
-    let client = reqwest::Client::new();
+    let socks5_proxy = current_socks5_proxy();
+    let mut builder = reqwest::Client::builder()
+        .redirect(build_adblock_redirect_policy())
+        .timeout(std::time::Duration::from_secs(15));
+    if !socks5_proxy.is_empty() {
+        match reqwest::Proxy::all(format!("socks5h://{socks5_proxy}")) {
+            Ok(proxy) => {
+                builder = builder.proxy(proxy);
+            }
+            Err(err) => {
+                tracing::error!("AdBlock download cancelled due to invalid SOCKS5 proxy: {err}");
+                return;
+            }
+        }
+    }
+    let Ok(client) = builder.build() else {
+        tracing::error!("Could not build HTTP client for AdBlock download.");
+        return;
+    };
     match client
         .get(url)
         .timeout(std::time::Duration::from_secs(15))
@@ -523,14 +586,22 @@ pub(crate) async fn read_bounded_dns_response(
 }
 
 // ─── DNS CACHE ───
+static CACHE_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+
+fn monotonic_secs_since_epoch(now: std::time::Instant) -> u64 {
+    let epoch = CACHE_EPOCH.get_or_init(std::time::Instant::now);
+    now.saturating_duration_since(*epoch).as_secs()
+}
+
 struct CacheEntry {
     response_bytes: bytes::Bytes,
     stored_at: std::time::Instant,
     expires_at: std::time::Instant,
-    last_used: std::time::Instant,
+    last_used_secs: AtomicU64,
 }
 
 static DNS_CACHE: RwLock<Option<HashMap<String, CacheEntry>>> = RwLock::new(None);
+static LAST_DNS_ENDPOINT: RwLock<Option<DoHEndpoint>> = RwLock::new(None);
 
 pub fn init_dns_cache() {
     if let Ok(mut guard) = DNS_CACHE.write() {
@@ -549,15 +620,16 @@ pub fn clear_dns_cache() {
 }
 
 fn get_cached_dns(key: &str) -> Option<bytes::Bytes> {
-    let mut guard = DNS_CACHE.write().ok()?;
-    let cache = guard.as_mut()?;
+    let guard = DNS_CACHE.read().ok()?;
+    let cache = guard.as_ref()?;
     let now = std::time::Instant::now();
-    if cache.get(key).is_some_and(|entry| now >= entry.expires_at) {
-        cache.remove(key);
+    let entry = cache.get(key)?;
+    if now >= entry.expires_at {
         return None;
     }
-    let entry = cache.get_mut(key)?;
-    entry.last_used = now;
+    entry
+        .last_used_secs
+        .store(monotonic_secs_since_epoch(now), Ordering::Relaxed);
     let elapsed = now
         .saturating_duration_since(entry.stored_at)
         .as_secs()
@@ -583,7 +655,7 @@ fn set_cached_dns(key: String, response_bytes: bytes::Bytes, ttl: u32) {
             if cache.len() >= 5000 {
                 if let Some(oldest) = cache
                     .iter()
-                    .min_by_key(|(_, entry)| entry.last_used)
+                    .min_by_key(|(_, entry)| entry.last_used_secs.load(Ordering::Relaxed))
                     .map(|(key, _)| key.clone())
                 {
                     cache.remove(&oldest);
@@ -596,7 +668,7 @@ fn set_cached_dns(key: String, response_bytes: bytes::Bytes, ttl: u32) {
                     response_bytes,
                     stored_at: now,
                     expires_at,
-                    last_used: now,
+                    last_used_secs: AtomicU64::new(monotonic_secs_since_epoch(now)),
                 },
             );
         }
@@ -678,8 +750,20 @@ pub struct DnsSettings {
     pub health_check_targets: Vec<String>,
 }
 
-static DNS_SETTINGS_CACHE: RwLock<Option<DnsSettings>> = RwLock::new(None);
-static PROXY_CLIENT_CACHE: RwLock<Option<(String, reqwest::Client)>> = RwLock::new(None);
+struct DnsRuntimeConfigSnapshot {
+    settings: DnsSettings,
+    proxy_client: Option<reqwest::Client>,
+}
+
+static DNS_RUNTIME_STATE: RwLock<Option<DnsRuntimeConfigSnapshot>> = RwLock::new(None);
+
+fn current_socks5_proxy() -> String {
+    DNS_RUNTIME_STATE
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|s| s.settings.socks5_proxy.clone()))
+        .unwrap_or_default()
+}
 
 pub fn normalize_socks5_proxy(value: &str) -> Result<String, String> {
     let value = value.trim();
@@ -734,11 +818,9 @@ pub fn update_dns_settings_cache(mut settings: DnsSettings) -> Result<(), String
     if settings.protocol == "dot" && !settings.socks5_proxy.is_empty() {
         return Err("SOCKS5 upstream is supported with DoH only; DoT would bypass the proxy and was rejected.".into());
     }
-    if settings.socks5_proxy.is_empty() {
-        if let Ok(mut guard) = PROXY_CLIENT_CACHE.write() {
-            *guard = None;
-        }
+    let proxy_client = if settings.socks5_proxy.is_empty() {
         tracing::info!("DNS upstream connection verified: direct encrypted transport.");
+        None
     } else {
         let proxy = reqwest::Proxy::all(format!("socks5h://{}", settings.socks5_proxy))
             .map_err(|e| format!("SOCKS5 proxy configuration is invalid: {e}"))?;
@@ -747,9 +829,6 @@ pub fn update_dns_settings_cache(mut settings: DnsSettings) -> Result<(), String
             .timeout(std::time::Duration::from_secs(5))
             .build()
             .map_err(|e| format!("SOCKS5 DNS client could not be created: {e}"))?;
-        if let Ok(mut guard) = PROXY_CLIENT_CACHE.write() {
-            *guard = Some((settings.socks5_proxy.clone(), client));
-        }
         tracing::info!(
             structured = true,
             "DNS upstream connection verified: SOCKS5H client created; hostname resolution will occur through the proxy."
@@ -760,19 +839,38 @@ pub fn update_dns_settings_cache(mut settings: DnsSettings) -> Result<(), String
             crate::ipc::LogLevel::Info,
             std::collections::BTreeMap::new(),
         ));
-    }
-    if !settings.cache {
+        Some(client)
+    };
+    let should_clear_cache = {
+        let mut guard = DNS_RUNTIME_STATE
+            .write()
+            .map_err(|_| "DNS runtime state lock poisoned.".to_string())?;
+        let changed = guard.as_ref().is_some_and(|prev| {
+            prev.settings.protocol != settings.protocol
+                || prev.settings.adblock != settings.adblock
+                || prev.settings.socks5_proxy != settings.socks5_proxy
+        });
+        let disable_cache = !settings.cache;
+        *guard = Some(DnsRuntimeConfigSnapshot {
+            settings: settings.clone(),
+            proxy_client,
+        });
+        changed || disable_cache
+    };
+    if should_clear_cache {
         clear_dns_cache();
-        tracing::info!(
-            structured = true,
-            "Smart DNS Cache is disabled and all RAM cache entries were cleared."
-        );
-        crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
-            crate::ipc::StructuredLogCode::DnsCacheDisabled,
-            crate::ipc::LogCategory::Dns,
-            crate::ipc::LogLevel::Info,
-            std::collections::BTreeMap::new(),
-        ));
+        if !settings.cache {
+            tracing::info!(
+                structured = true,
+                "Smart DNS Cache is disabled and all RAM cache entries were cleared."
+            );
+            crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
+                crate::ipc::StructuredLogCode::DnsCacheDisabled,
+                crate::ipc::LogCategory::Dns,
+                crate::ipc::LogLevel::Info,
+                std::collections::BTreeMap::new(),
+            ));
+        }
     } else {
         init_dns_cache();
         tracing::info!(
@@ -786,16 +884,13 @@ pub fn update_dns_settings_cache(mut settings: DnsSettings) -> Result<(), String
             std::collections::BTreeMap::new(),
         ));
     }
-    if let Ok(mut guard) = DNS_SETTINGS_CACHE.write() {
-        *guard = Some(settings);
-    }
     Ok(())
 }
 
 pub fn read_dns_settings(app: &AppHandle) -> DnsSettings {
-    if let Ok(guard) = DNS_SETTINGS_CACHE.read() {
+    if let Ok(guard) = DNS_RUNTIME_STATE.read() {
         if let Some(ref cached) = *guard {
-            return cached.clone();
+            return cached.settings.clone();
         }
     }
 
@@ -828,8 +923,28 @@ pub fn read_dns_settings(app: &AppHandle) -> DnsSettings {
             default_settings
         }
     };
-    if let Ok(mut guard) = DNS_SETTINGS_CACHE.write() {
-        *guard = Some(res.clone());
+    let proxy_client = if !res.socks5_proxy.is_empty() && res.protocol != "dot" {
+        normalize_socks5_proxy(&res.socks5_proxy)
+            .ok()
+            .filter(|addr| !addr.is_empty())
+            .and_then(|addr| reqwest::Proxy::all(format!("socks5h://{addr}")).ok())
+            .and_then(|proxy| {
+                reqwest::Client::builder()
+                    .proxy(proxy)
+                    .timeout(std::time::Duration::from_secs(5))
+                    .build()
+                    .ok()
+            })
+    } else {
+        None
+    };
+    if let Ok(mut guard) = DNS_RUNTIME_STATE.write() {
+        if guard.is_none() {
+            *guard = Some(DnsRuntimeConfigSnapshot {
+                settings: res.clone(),
+                proxy_client,
+            });
+        }
     }
     res
 }
@@ -837,9 +952,9 @@ pub fn read_dns_settings(app: &AppHandle) -> DnsSettings {
 pub struct ForwarderHandle {
     pub port: u16,
     pub endpoint: DoHEndpoint,
-    pub shutdown: Arc<AtomicBool>,
+    pub shutdown_tx: watch::Sender<bool>,
     pub watchdog_enabled: bool,
-    watchdog_shutdown: Option<Arc<AtomicBool>>,
+    watchdog_shutdown_tx: Option<watch::Sender<bool>>,
     pub previous_dns: Vec<crate::dns::NetworkAdapter>,
     #[cfg(target_os = "linux")]
     nat_guard: Option<crate::platform::linux::LinuxDnsNatGuard>,
@@ -855,32 +970,41 @@ impl ForwarderHandle {
         health_target: String,
         app: AppHandle,
     ) {
-        if let Some(prev_wd) = self.watchdog_shutdown.take() {
-            prev_wd.store(true, Ordering::SeqCst);
+        if let Some(prev_wd) = self.watchdog_shutdown_tx.take() {
+            let _ = prev_wd.send(true);
         }
         self.watchdog_enabled = enabled;
         if enabled {
-            let wd_shutdown = Arc::new(AtomicBool::new(false));
+            let (wd_tx, wd_rx) = watch::channel(false);
             crate::dns::spawn_dns_watchdog(
                 client,
                 self.endpoint,
                 protocol,
                 health_target,
-                wd_shutdown.clone(),
-                self.shutdown.clone(),
+                wd_rx,
+                self.shutdown_tx.subscribe(),
                 app,
             );
-            self.watchdog_shutdown = Some(wd_shutdown);
+            self.watchdog_shutdown_tx = Some(wd_tx);
         }
     }
 
     pub async fn stop(self) {
-        self.shutdown.store(true, Ordering::SeqCst);
-        if let Some(wd_shutdown) = self.watchdog_shutdown {
-            wd_shutdown.store(true, Ordering::SeqCst);
+        let _ = self.shutdown_tx.send(true);
+        if let Some(wd_tx) = self.watchdog_shutdown_tx {
+            let _ = wd_tx.send(true);
         }
-        self.task.abort();
-        let _ = self.task.await;
+        let mut task = self.task;
+        if tokio::time::timeout(std::time::Duration::from_millis(1500), &mut task)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "DNS forwarder loop did not drain within 1500ms; aborting remaining task."
+            );
+            task.abort();
+            let _ = task.await;
+        }
         clear_dot_resolvers();
         #[cfg(target_os = "linux")]
         if let Some(guard) = self.nat_guard {
@@ -951,18 +1075,29 @@ pub async fn spawn_doh_forwarder(
         (port, sockets)
     };
 
-    let ipv6_sockets = match bind_forwarder_sockets_with_retry(
-        SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, bound_port)),
-        ForwarderBindRetryPolicy::default(),
-    )
-    .await
-    {
-        Ok(sockets) => Some(sockets),
-        Err(err) => {
-            tracing::debug!("IPv6 loopback DNS listener [::1]:{bound_port} unavailable: {err}");
-            None
+    let ipv6_sockets = if bound_port == port {
+        match bind_forwarder_sockets_once_no_retry(SocketAddr::from((
+            std::net::Ipv6Addr::LOCALHOST,
+            bound_port,
+        )))
+        .await
+        {
+            Ok(sockets) => Some(sockets),
+            Err(err) => {
+                tracing::debug!("IPv6 loopback DNS listener [::1]:{bound_port} unavailable: {err}");
+                None
+            }
         }
+    } else {
+        None
     };
+
+    if let Ok(mut last_ep) = LAST_DNS_ENDPOINT.write() {
+        if last_ep.is_some_and(|prev| prev != endpoint) {
+            clear_dns_cache();
+        }
+        *last_ep = Some(endpoint);
+    }
 
     let client = DohUpstreamClient::direct(endpoint)?;
     let addr = if bound_port == port {
@@ -994,14 +1129,13 @@ pub async fn spawn_doh_forwarder(
     );
 
     let socket = Arc::new(socket);
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let shutdown_clone = Arc::clone(&shutdown);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     let app_clone = app.clone();
     let task = tokio::spawn(async move {
         let tcp_app = app_clone.clone();
         let tcp_client = client.clone();
-        let tcp_shutdown = Arc::clone(&shutdown_clone);
+        let tcp_shutdown = shutdown_rx.clone();
         if let Some(BoundForwarderSockets {
             udp: udp6,
             tcp: tcp6,
@@ -1009,12 +1143,12 @@ pub async fn spawn_doh_forwarder(
         {
             let udp6_app = app_clone.clone();
             let udp6_client = client.clone();
-            let udp6_shutdown = Arc::clone(&shutdown_clone);
+            let udp6_shutdown = shutdown_rx.clone();
             let tcp6_app = app_clone.clone();
             let tcp6_client = client.clone();
-            let tcp6_shutdown = Arc::clone(&shutdown_clone);
+            let tcp6_shutdown = shutdown_rx.clone();
             tokio::join!(
-                run_forwarder_loop(app_clone, socket, client, fallback_dns, shutdown_clone),
+                run_forwarder_loop(app_clone, socket, client, fallback_dns, shutdown_rx),
                 run_tcp_forwarder_loop(
                     tcp_app,
                     tcp_listener,
@@ -1034,7 +1168,7 @@ pub async fn spawn_doh_forwarder(
             return;
         }
         tokio::join!(
-            run_forwarder_loop(app_clone, socket, client, fallback_dns, shutdown_clone),
+            run_forwarder_loop(app_clone, socket, client, fallback_dns, shutdown_rx),
             run_tcp_forwarder_loop(
                 tcp_app,
                 tcp_listener,
@@ -1048,9 +1182,9 @@ pub async fn spawn_doh_forwarder(
     Ok(ForwarderHandle {
         port,
         endpoint,
-        shutdown,
+        shutdown_tx,
         watchdog_enabled: false,
-        watchdog_shutdown: None,
+        watchdog_shutdown_tx: None,
         previous_dns,
         #[cfg(target_os = "linux")]
         nat_guard,
@@ -1063,20 +1197,28 @@ async fn run_tcp_forwarder_loop(
     listener: TcpListener,
     client: DohUpstreamClient,
     fallback_dns: Option<std::net::IpAddr>,
-    shutdown: Arc<AtomicBool>,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) {
     const TCP_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
     let semaphore = Arc::new(tokio::sync::Semaphore::new(100));
-    while !shutdown.load(Ordering::SeqCst) {
-        let accepted =
-            tokio::time::timeout(std::time::Duration::from_secs(1), listener.accept()).await;
+    let mut join_set = JoinSet::new();
+    while !*shutdown_rx.borrow() {
+        while join_set.try_join_next().is_some() {}
+        let accepted = tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            res = listener.accept() => res,
+        };
         let (mut stream, peer) = match accepted {
-            Ok(Ok(value)) => value,
-            Ok(Err(error)) => {
+            Ok(value) => value,
+            Err(error) => {
                 tracing::warn!("DNS TCP accept failed: {error}");
                 continue;
             }
-            Err(_) => continue,
         };
         let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
             tracing::warn!("DNS TCP concurrency limit reached; dropping {peer}.");
@@ -1084,7 +1226,7 @@ async fn run_tcp_forwarder_loop(
         };
         let app = app.clone();
         let client = client.clone();
-        tokio::spawn(async move {
+        join_set.spawn(async move {
             let _permit = permit;
             loop {
                 let length = match tokio::time::timeout(TCP_IO_TIMEOUT, stream.read_u16()).await {
@@ -1141,16 +1283,18 @@ async fn run_tcp_forwarder_loop(
             }
         });
     }
+    join_set.abort_all();
+    while join_set.join_next().await.is_some() {}
 }
 
 pub(crate) fn current_health_check_targets() -> Vec<String> {
-    DNS_SETTINGS_CACHE
+    DNS_RUNTIME_STATE
         .read()
         .ok()
         .and_then(|guard| {
             guard
                 .as_ref()
-                .map(|settings| settings.health_check_targets.clone())
+                .map(|snap| snap.settings.health_check_targets.clone())
         })
         .filter(|targets| !targets.is_empty())
         .unwrap_or_else(|| vec![crate::dns::DEFAULT_HEALTH_CHECK_TARGET.to_string()])
@@ -1161,26 +1305,14 @@ pub(crate) fn build_bootstrap_doh_client(endpoint: DoHEndpoint) -> Result<reqwes
 }
 
 pub(crate) fn current_doh_client(default_client: &reqwest::Client) -> Option<reqwest::Client> {
-    let settings = DNS_SETTINGS_CACHE
-        .read()
-        .ok()?
-        .clone()
-        .unwrap_or(DnsSettings {
-            protocol: "doh".into(),
-            adblock: false,
-            cache: true,
-            socks5_proxy: String::new(),
-            health_check_targets: vec![crate::dns::DEFAULT_HEALTH_CHECK_TARGET.into()],
-        });
-    if settings.socks5_proxy.is_empty() {
+    let guard = DNS_RUNTIME_STATE.read().ok()?;
+    let Some(snap) = guard.as_ref() else {
+        return Some(default_client.clone());
+    };
+    if snap.settings.socks5_proxy.is_empty() {
         return Some(default_client.clone());
     }
-    PROXY_CLIENT_CACHE
-        .read()
-        .ok()?
-        .as_ref()
-        .filter(|(address, _)| address == &settings.socks5_proxy)
-        .map(|(_, client)| client.clone())
+    snap.proxy_client.clone()
 }
 
 pub(crate) async fn probe_dot_upstream(endpoint: DoHEndpoint, domain: &str) -> bool {
@@ -1207,30 +1339,35 @@ async fn run_forwarder_loop(
     socket: Arc<UdpSocket>,
     client: DohUpstreamClient,
     fallback_dns: Option<std::net::IpAddr>,
-    shutdown: Arc<AtomicBool>,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let mut buf = vec![0u8; 65_535];
     const MAX_CONCURRENT_DNS_REQUESTS: usize = 100;
     let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_DNS_REQUESTS));
+    let mut join_set = JoinSet::new();
 
     loop {
-        if shutdown.load(Ordering::SeqCst) {
+        if *shutdown_rx.borrow() {
             break;
         }
+        while join_set.try_join_next().is_some() {}
 
-        let recv_result = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            socket.recv_from(&mut buf),
-        )
-        .await;
+        let recv_result = tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            res = socket.recv_from(&mut buf) => res,
+        };
 
         let (len, client_addr) = match recv_result {
-            Ok(Ok(r)) => r,
-            Ok(Err(e)) => {
+            Ok(r) => r,
+            Err(e) => {
                 tracing::warn!("DNS Forwarder recv hatası: {}", e);
                 continue;
             }
-            Err(_) => continue,
         };
 
         let query_bytes = bytes::Bytes::copy_from_slice(&buf[..len]);
@@ -1247,7 +1384,7 @@ async fn run_forwarder_loop(
             continue;
         };
 
-        tokio::spawn(async move {
+        join_set.spawn(async move {
             let _permit = permit;
             let parsed = match Message::from_bytes(&query_bytes) {
                 Ok(parsed) => parsed,
@@ -1288,6 +1425,8 @@ async fn run_forwarder_loop(
             }
         });
     }
+    join_set.abort_all();
+    while join_set.join_next().await.is_some() {}
 }
 
 async fn query_fallback_dns_addr(target: SocketAddr, query_bytes: &[u8]) -> Option<bytes::Bytes> {
@@ -1485,14 +1624,14 @@ async fn proxy_dns_query(
             let doh_client = if settings.socks5_proxy.is_empty() {
                 client.client.clone()
             } else {
-                PROXY_CLIENT_CACHE
+                DNS_RUNTIME_STATE
                     .read()
                     .ok()
                     .and_then(|guard| {
                         guard
                             .as_ref()
-                            .filter(|(address, _)| address == &settings.socks5_proxy)
-                            .map(|(_, client)| client.clone())
+                            .filter(|snap| snap.settings.socks5_proxy == settings.socks5_proxy)
+                            .and_then(|snap| snap.proxy_client.clone())
                     })
                     .ok_or_else(|| {
                         DnsForwardError::BootstrapUnavailable("SOCKS5H client unavailable".into())
@@ -1574,7 +1713,7 @@ async fn proxy_dns_query(
 #[cfg(test)]
 mod bind_retry_tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn immediate_retry_policy() -> ForwarderBindRetryPolicy {
         ForwarderBindRetryPolicy {
@@ -2073,7 +2212,7 @@ mod bootstrap_and_error_response_tests {
             .expect("spawn_doh_forwarder exists");
         let body = &src[fn_start..];
         let bind_idx = body
-            .find("let ipv6_sockets = match bind_forwarder_sockets_with_retry(")
+            .find("let ipv6_sockets = if bound_port == port {")
             .expect("ipv6_sockets bind exists");
         let before_bind = &body[bind_idx.saturating_sub(80)..bind_idx];
         assert!(
@@ -2090,8 +2229,7 @@ mod bootstrap_and_error_response_tests {
         );
 
         let v6_addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0));
-        match bind_forwarder_sockets_with_retry(v6_addr, ForwarderBindRetryPolicy::default()).await
-        {
+        match bind_forwarder_sockets_once_no_retry(v6_addr).await {
             Ok(sockets) => {
                 let udp_addr = sockets.udp.local_addr().expect("v6 udp local_addr");
                 assert!(udp_addr.ip().is_loopback());
@@ -2113,6 +2251,26 @@ mod bootstrap_and_error_response_tests {
                 panic!("unexpected IPv6 loopback bind error: {err}");
             }
         }
+    }
+
+    #[test]
+    fn adblock_redirect_url_allowlist_blocks_http_and_foreign_hosts() {
+        assert!(is_allowed_adblock_redirect_url(
+            &reqwest::Url::parse(
+                "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+            )
+            .unwrap()
+        ));
+        assert!(is_allowed_adblock_redirect_url(
+            &reqwest::Url::parse("https://objects.githubusercontent.com/some/path").unwrap()
+        ));
+        assert!(!is_allowed_adblock_redirect_url(
+            &reqwest::Url::parse("http://raw.githubusercontent.com/StevenBlack/hosts/master/hosts")
+                .unwrap()
+        ));
+        assert!(!is_allowed_adblock_redirect_url(
+            &reqwest::Url::parse("https://evil.example/hosts").unwrap()
+        ));
     }
 
     #[test]
