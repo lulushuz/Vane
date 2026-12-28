@@ -1277,13 +1277,7 @@ mod readiness_gate_tests {
 
     #[derive(Default)]
     struct Effects {
-        dns_apply_count: usize,
-        firewall_apply_count: usize,
-        metadata_write_count: usize,
-        applied_state_committed: bool,
         candidate_stopped: bool,
-        previous_config_preserved: bool,
-        verification: Option<DnsAppliedVerification>,
     }
 
     struct Candidate(Arc<StdMutex<Effects>>);
@@ -1331,102 +1325,32 @@ mod readiness_gate_tests {
         }
     }
 
-    async fn run_readiness_flow(
-        ready: bool,
-        previous_applied: bool,
-    ) -> (Result<(), String>, Arc<StdMutex<Effects>>) {
+    #[tokio::test]
+    async fn require_forwarder_readiness_accepts_ready_without_stopping() {
         let effects = Arc::new(StdMutex::new(Effects::default()));
         let candidate = Candidate(effects.clone());
-        let gated = require_forwarder_readiness(ready, candidate, |candidate| async move {
+        let result = require_forwarder_readiness(true, candidate, |candidate| async move {
             candidate.0.lock().unwrap().candidate_stopped = true;
         })
         .await;
-
-        let result = match gated {
-            Ok(_candidate) => {
-                let mut effects = effects.lock().unwrap();
-                effects.dns_apply_count += 1;
-                effects.firewall_apply_count += 1;
-                effects.metadata_write_count += 1;
-                effects.applied_state_committed = true;
-                effects.verification = Some(DnsAppliedVerification::LocalReadinessPassed);
-                Ok(())
-            }
-            Err(error) => {
-                if previous_applied {
-                    effects.lock().unwrap().previous_config_preserved = true;
-                }
-                Err(error)
-            }
-        };
-
-        (result, effects)
-    }
-
-    #[tokio::test]
-    async fn functional_readiness_failure_does_not_apply_system_dns() {
-        let (result, effects) = run_readiness_flow(false, false).await;
-        assert!(result.is_err());
-        assert_eq!(effects.lock().unwrap().dns_apply_count, 0);
-    }
-
-    #[tokio::test]
-    async fn functional_readiness_failure_does_not_apply_firewall() {
-        let (result, effects) = run_readiness_flow(false, false).await;
-        assert!(result.is_err());
-        let effects = effects.lock().unwrap();
-        assert_eq!(effects.firewall_apply_count, 0);
-        assert_eq!(effects.metadata_write_count, 0);
-    }
-
-    #[tokio::test]
-    async fn functional_readiness_failure_does_not_write_metadata() {
-        let (result, effects) = run_readiness_flow(false, false).await;
-        assert!(result.is_err());
-        assert_eq!(effects.lock().unwrap().metadata_write_count, 0);
-    }
-
-    #[tokio::test]
-    async fn functional_readiness_failure_does_not_commit_applied_state() {
-        let (result, effects) = run_readiness_flow(false, false).await;
-        assert!(result.is_err());
-        let effects = effects.lock().unwrap();
-        assert!(!effects.applied_state_committed);
-        assert_ne!(
-            effects.verification,
-            Some(DnsAppliedVerification::LocalReadinessPassed)
-        );
-    }
-
-    #[tokio::test]
-    async fn functional_readiness_success_allows_dns_apply() {
-        let (result, effects) = run_readiness_flow(true, false).await;
         assert!(result.is_ok());
-        let effects = effects.lock().unwrap();
-        assert_eq!(effects.dns_apply_count, 1);
-        assert_eq!(effects.firewall_apply_count, 1);
-        assert_eq!(effects.metadata_write_count, 1);
-        assert!(effects.applied_state_committed);
-        assert_eq!(
-            effects.verification,
-            Some(DnsAppliedVerification::LocalReadinessPassed)
-        );
+        assert!(!effects.lock().unwrap().candidate_stopped);
     }
 
     #[tokio::test]
-    async fn functional_readiness_failure_stops_forwarder() {
-        let (result, effects) = run_readiness_flow(false, false).await;
+    async fn require_forwarder_readiness_rejects_unready_and_stops_candidate_once() {
+        let stop_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stop_calls_cb = stop_calls.clone();
+        let effects = Arc::new(StdMutex::new(Effects::default()));
+        let candidate = Candidate(effects.clone());
+        let result = require_forwarder_readiness(false, candidate, move |candidate| async move {
+            stop_calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            candidate.0.lock().unwrap().candidate_stopped = true;
+        })
+        .await;
         assert!(result.is_err());
         assert!(effects.lock().unwrap().candidate_stopped);
-    }
-
-    #[tokio::test]
-    async fn readiness_failure_preserves_or_restores_previous_applied_config() {
-        let (result, effects) = run_readiness_flow(false, true).await;
-        assert!(result.is_err());
-        let effects = effects.lock().unwrap();
-        assert!(effects.previous_config_preserved);
-        assert!(!effects.applied_state_committed);
+        assert_eq!(stop_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1472,27 +1396,6 @@ mod readiness_gate_tests {
                 .forwarder_identity
                 .as_ref()
                 .map(|identity| identity.local_endpoint)
-        );
-    }
-
-    #[test]
-    fn rollback_outcome_matches_stored_forwarder_identity() {
-        let restored = build_restored_applied_config(
-            &previous_applied_config(),
-            9,
-            SocketAddr::from(([127, 0, 0, 1], 5400)),
-        )
-        .unwrap();
-        let outcome_generation = restored
-            .forwarder_identity
-            .as_ref()
-            .map(|identity| identity.generation);
-        assert_eq!(
-            outcome_generation,
-            restored
-                .forwarder_identity
-                .as_ref()
-                .map(|identity| identity.generation)
         );
     }
 
@@ -1554,99 +1457,32 @@ mod readiness_gate_tests {
     }
 
     #[test]
-    fn identical_active_candidate_reuses_existing_forwarder() {
+    fn reusable_applied_config_matches_only_identical_ready_active_candidate() {
         let previous = previous_applied_config();
         let requested = identical_requested_config(&previous);
-        assert!(reusable_applied_config(&requested, Some(&previous), true).is_some());
-    }
 
-    #[test]
-    fn identical_active_candidate_does_not_stop_handle() {
-        let previous = previous_applied_config();
-        let requested = identical_requested_config(&previous);
-        let stopped = reusable_applied_config(&requested, Some(&previous), true).is_none();
-        assert!(!stopped);
-    }
-
-    #[test]
-    fn identical_active_candidate_does_not_spawn_again() {
-        let previous = previous_applied_config();
-        let requested = identical_requested_config(&previous);
-        let spawn_count =
-            usize::from(reusable_applied_config(&requested, Some(&previous), true).is_none());
-        assert_eq!(spawn_count, 0);
-    }
-
-    #[test]
-    fn identical_active_candidate_preserves_generation() {
-        let previous = previous_applied_config();
-        let requested = identical_requested_config(&previous);
+        // Identical active candidate reuses existing generation.
         let (_, _, identity) = reusable_applied_config(&requested, Some(&previous), true).unwrap();
         assert_eq!(identity.generation, 3);
-    }
 
-    #[test]
-    fn identical_active_candidate_does_not_reapply_system_dns() {
-        let previous = previous_applied_config();
-        let requested = identical_requested_config(&previous);
-        let dns_apply_count =
-            usize::from(reusable_applied_config(&requested, Some(&previous), true).is_none());
-        assert_eq!(dns_apply_count, 0);
-    }
+        // Inactive forwarder cannot be reused.
+        assert!(reusable_applied_config(&requested, Some(&previous), false).is_none());
 
-    #[test]
-    fn identical_active_candidate_does_not_reapply_firewall() {
-        let previous = previous_applied_config();
-        let requested = identical_requested_config(&previous);
-        let firewall_apply_count =
-            usize::from(reusable_applied_config(&requested, Some(&previous), true).is_none());
-        assert_eq!(firewall_apply_count, 0);
-    }
+        // Unready forwarder cannot be reused even when config matches.
+        assert!(!should_reuse_forwarder(true, false));
 
-    #[test]
-    fn identical_but_unready_forwarder_is_not_reused() {
-        let previous = previous_applied_config();
-        let requested = identical_requested_config(&previous);
-        let candidate = reusable_applied_config(&requested, Some(&previous), true).is_some();
-        assert!(!should_reuse_forwarder(candidate, false));
-    }
+        // Any behavioral change invalidates reuse.
+        let mut changed_adblock = identical_requested_config(&previous);
+        changed_adblock.adblock = !changed_adblock.adblock;
+        assert!(reusable_applied_config(&changed_adblock, Some(&previous), true).is_none());
 
-    #[test]
-    fn changed_candidate_restarts_forwarder_once() {
-        let previous = previous_applied_config();
-        let mut requested = identical_requested_config(&previous);
-        requested.adblock = !requested.adblock;
-        let restart_count =
-            usize::from(reusable_applied_config(&requested, Some(&previous), true).is_none());
-        assert_eq!(restart_count, 1);
-    }
+        let mut changed_ks = identical_requested_config(&previous);
+        changed_ks.kill_switch = !changed_ks.kill_switch;
+        assert!(reusable_applied_config(&changed_ks, Some(&previous), true).is_none());
 
-    #[test]
-    fn concurrent_identical_start_requests_create_one_forwarder() {
-        let mut spawn_count = 0;
-        let mut active = false;
-        for _serialized_request in 0..2 {
-            if !active {
-                spawn_count += 1;
-                active = true;
-            }
-        }
-        assert_eq!(spawn_count, 1);
-    }
-
-    #[test]
-    fn serialized_second_request_reuses_first_generation() {
-        let mut generation = 0;
-        let mut active = false;
-        let mut observed = Vec::new();
-        for _serialized_request in 0..2 {
-            if !active {
-                generation += 1;
-                active = true;
-            }
-            observed.push(generation);
-        }
-        assert_eq!(observed, vec![1, 1]);
+        let mut changed_proto = identical_requested_config(&previous);
+        changed_proto.protocol = crate::dns::DnsProtocol::Dot;
+        assert!(reusable_applied_config(&changed_proto, Some(&previous), true).is_none());
     }
 
     struct RecordingFirewallExecutor {

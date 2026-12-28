@@ -211,11 +211,40 @@ mod tests {
 
     #[test]
     fn f09_platform_executable_path_does_not_affect_fingerprint() {
+        let preset = builtin_presets().into_iter().next().unwrap();
         let cand = make_test_candidate("all", vec![]);
-        let v1 = verify_runtime_config(cand.clone(), ConfigRevision::new(1)).unwrap();
-        let v2 = verify_runtime_config(cand, ConfigRevision::new(1)).unwrap();
+        let verified = verify_runtime_config(cand, ConfigRevision::new(1)).unwrap();
 
-        assert_eq!(v1.fingerprint, v2.fingerprint);
+        let win_exe = PathBuf::from("C:\\Vane\\winws.exe");
+        let lin_exe = PathBuf::from("/usr/bin/nfqws");
+        let win_plan = crate::engine::launch_plan::build_engine_launch_plan(
+            crate::engine::launch_plan::EngineLaunchInput {
+                preset: &preset,
+                platform: crate::engine::launch_plan::EnginePlatform::Windows,
+                executable: win_exe.clone(),
+                bypass: verified.to_launch_bypass_input(None),
+            },
+        )
+        .unwrap();
+        let lin_plan = crate::engine::launch_plan::build_engine_launch_plan(
+            crate::engine::launch_plan::EngineLaunchInput {
+                preset: &preset,
+                platform: crate::engine::launch_plan::EnginePlatform::Linux,
+                executable: lin_exe.clone(),
+                bypass: verified.to_launch_bypass_input(None),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(win_plan.binary.executable, win_exe);
+        assert_eq!(lin_plan.binary.executable, lin_exe);
+        assert_ne!(win_plan.binary.executable, lin_plan.binary.executable);
+        assert_eq!(
+            verified.fingerprint,
+            verify_runtime_config(make_test_candidate("all", vec![]), ConfigRevision::new(1))
+                .unwrap()
+                .fingerprint
+        );
     }
 
     #[test]

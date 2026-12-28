@@ -1017,15 +1017,6 @@ mod tests {
     }
 
     #[test]
-    fn rollback_success_requires_forwarder_firewall_and_metadata() {
-        let forwarder_ready = true;
-        let executor = SequenceExecutor::new((0..4).map(|_| Ok(())).collect());
-        let firewall_and_metadata =
-            apply_plan_with_metadata(&executor, &plan(FirewallPlatform::Linux), |_| Ok(()));
-        assert!(forwarder_ready && firewall_and_metadata.is_ok());
-    }
-
-    #[test]
     fn windows_block_rule_uses_valid_ipv6_non_loopback_range() {
         let command = command_for(
             FirewallPlatform::Windows,

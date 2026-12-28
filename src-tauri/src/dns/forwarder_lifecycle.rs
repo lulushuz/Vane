@@ -356,10 +356,18 @@ mod tests {
             .is_err());
     }
     #[tokio::test]
-    async fn udp_timeout_is_rejected() {
-        assert!(check(udp_server("silent").await, ReadinessProtocol::Udp)
-            .await
-            .is_err());
+    async fn udp_timeout_is_bounded_and_rejected() {
+        let addr = udp_server("silent").await;
+        let started = std::time::Instant::now();
+        let res = verify_forwarder_functional_readiness(
+            addr,
+            ReadinessProtocol::Udp,
+            "example.com",
+            Duration::from_millis(80),
+        )
+        .await;
+        assert!(res.is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
     #[tokio::test]
     async fn tcp_listener_only_without_response_is_not_ready() {
@@ -387,9 +395,23 @@ mod tests {
             .is_err());
     }
     #[tokio::test]
-    async fn tcp_timeout_is_rejected() {
-        assert!(check(tcp_server("silent").await, ReadinessProtocol::Tcp)
-            .await
-            .is_err());
+    async fn tcp_immediate_eof_is_rejected() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+        let started = std::time::Instant::now();
+        assert!(verify_forwarder_functional_readiness(
+            addr,
+            ReadinessProtocol::Tcp,
+            "example.com",
+            Duration::from_millis(500),
+        )
+        .await
+        .is_err());
+        assert!(started.elapsed() < Duration::from_millis(450));
     }
 }

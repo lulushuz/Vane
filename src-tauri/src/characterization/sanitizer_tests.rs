@@ -109,24 +109,19 @@ mod tests {
 
     #[test]
     fn b06_max_arg_len_boundaries() {
-        // 127 chars: Pass
-        let arg_127 = format!("--dpi-desync={}", "fake,".repeat(25)); // 13 chars * 9 = 117 + prefix
-        if arg_127.len() <= 128 {
-            let _ = validate_preset_args(&[arg_127]);
-        }
+        // 127 chars: exact valid port list below MAX_ARG_LEN (9 + 39*3 + 1 = 127)
+        let arg_127 = format!("--wf-tcp={}8", "80,".repeat(39));
+        assert_eq!(arg_127.len(), 127);
+        assert!(validate_preset_args(&[arg_127]).is_ok());
 
-        // 128 chars: Pass (exact limit)
-        let prefix = "--dpi-desync=";
-        let fill_len = 128 - prefix.len();
-        // create valid strategy repeated
-        let valid_fill = "fake,".repeat(fill_len / 5);
-        let arg_128 = format!("{prefix}{valid_fill}fake");
-        if arg_128.len() == 128 {
-            let _ = validate_preset_args(&[arg_128]);
-        }
+        // 128 chars: exact MAX_ARG_LEN boundary (9 + 39*3 + 2 = 128)
+        let arg_128 = format!("--wf-tcp={}80", "80,".repeat(39));
+        assert_eq!(arg_128.len(), 128);
+        assert!(validate_preset_args(&[arg_128]).is_ok());
 
-        // 129 chars: Fail (above limit)
-        let arg_129 = format!("--dpi-desync={}", "x".repeat(129 - prefix.len()));
+        // 129 chars: above MAX_ARG_LEN boundary (9 + 39*3 + 3 = 129)
+        let arg_129 = format!("--wf-tcp={}808", "80,".repeat(39));
+        assert_eq!(arg_129.len(), 129);
         assert!(validate_preset_args(&[arg_129]).is_err());
     }
 

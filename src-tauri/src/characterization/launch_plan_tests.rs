@@ -275,8 +275,8 @@ mod tests {
     }
 
     #[test]
-    fn l04_documents_current_linux_udp_filter_not_being_applied() {
-        // Characterization / Reproducer: On Linux target, declared UDP filters are stripped from final nfqws CLI args
+    fn l04_linux_udp_filter_is_mapped_to_effective_nfqueue_spec() {
+        // On Linux target, --wf-udp is stripped from nfqws CLI args and mapped to effective_linux_udp_spec.
         let preset = Preset {
             id: "udp-preset".to_string(),
             label: "UDP".to_string(),
@@ -298,6 +298,7 @@ mod tests {
         );
 
         let plan = build_engine_launch_plan(input).unwrap();
+        assert!(!plan.final_arguments.iter().any(|a| a.starts_with("--wf-")));
         assert_eq!(
             plan.traffic_filter.declared_udp_spec,
             Some("443".to_string())
@@ -344,19 +345,21 @@ mod tests {
     #[test]
     fn s03_no_filesystem_side_effects_on_temp_dir() {
         let temp = TempTestDir::new("s03");
+        let hostlist_path = temp.path().join("must-not-be-created.txt");
         let preset = builtin_presets().into_iter().next().unwrap();
         let input = make_test_input(
             &preset,
             EnginePlatform::Windows,
             PathBuf::from("C:\\Vane\\winws.exe"),
-            LaunchBypassMode::All,
-            "",
-            None,
+            LaunchBypassMode::Whitelist,
+            "example.com",
+            Some(hostlist_path.clone()),
             false,
         );
 
-        let _plan = build_engine_launch_plan(input).unwrap();
-        // Verify temp directory remains completely empty (no side effect files created during planning)
+        let plan = build_engine_launch_plan(input).unwrap();
+        assert!(matches!(plan.hostlist, HostlistPlan::Include { .. }));
+        assert!(!hostlist_path.exists());
         let entries: Vec<_> = std::fs::read_dir(temp.path()).unwrap().collect();
         assert!(entries.is_empty());
     }

@@ -607,13 +607,22 @@ mod startup_state_tests {
     use super::*;
 
     #[test]
-    fn startup_recovery_runs_only_after_app_state_is_managed() {
+    fn build_app_state_initializes_clean_default_runtime() {
         let state = build_app_state(ConfigLoader::new(), reqwest::Client::new());
 
         assert_eq!(
-            std::sync::Arc::strong_count(&state.dns_transaction_manager),
-            1
+            state.engine_manager.current_status(),
+            crate::engine::EngineStatus::Stopped
         );
+        assert!(state.forwarder.lock().unwrap().is_none());
+        assert!(state.cached_geoip.lock().unwrap().is_none());
+        let snap = state
+            .coordinator
+            .snapshot(state.engine_manager.current_status());
+        assert_eq!(snap.state_revision, 1);
+        assert_eq!(snap.engine_status, crate::engine::EngineStatus::Stopped);
+        assert!(!snap.kill_switch);
+        assert!(!snap.dns_forwarder_enabled);
     }
 
     #[test]

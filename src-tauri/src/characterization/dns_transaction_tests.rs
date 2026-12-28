@@ -9,18 +9,31 @@ mod tests {
         DnsProtocol, DnsProvider, DnsSocksCandidate, DnsValidationError, VerifiedDnsSocks,
     };
 
-    // Fake Firewall Executor for Step Failure Injection
+    // Fake Firewall Executor for Step Failure Injection and Call Recording
     struct FakeFirewallExecutor {
         pub fail_at_step: Option<usize>,
+        pub events: std::sync::Mutex<Vec<String>>,
     }
 
     impl FirewallExecutor for FakeFirewallExecutor {
         fn execute(&self, step: &FirewallStep) -> Result<(), FirewallExecutionError> {
-            if let FirewallStep::AddRule(spec) = step {
-                if spec.name.contains("TCP53") && self.fail_at_step == Some(3) {
-                    return Err(FirewallExecutionError::CommandFailed(
-                        "Injected simulated step failure".into(),
-                    ));
+            match step {
+                FirewallStep::AddRule(spec) => {
+                    self.events
+                        .lock()
+                        .unwrap()
+                        .push(format!("add:{}", spec.name));
+                    if spec.name.contains("UDP53") && self.fail_at_step == Some(3) {
+                        return Err(FirewallExecutionError::CommandFailed(
+                            "Injected simulated step failure".into(),
+                        ));
+                    }
+                }
+                FirewallStep::RemoveRule(spec) => {
+                    self.events
+                        .lock()
+                        .unwrap()
+                        .push(format!("remove:{}", spec.name));
                 }
             }
             Ok(())
@@ -252,16 +265,28 @@ mod tests {
 
         let fake_executor = FakeFirewallExecutor {
             fail_at_step: Some(3),
+            events: std::sync::Mutex::new(Vec::new()),
         };
         let res = execute_firewall_plan(&fake_executor, &plan);
         assert!(res.is_err());
+
+        let events = fake_executor.events.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![
+                format!("add:{}", plan.ownership.rule_ids[0]),
+                format!("add:{}", plan.ownership.rule_ids[1]),
+                format!("add:{}", plan.ownership.rule_ids[2]),
+                format!("remove:{}", plan.ownership.rule_ids[1]),
+                format!("remove:{}", plan.ownership.rule_ids[0]),
+            ]
+        );
     }
 
-    // ─── Group H: Crash Recovery ───
+    // ─── Group H: Disabled Plan & Ownership Rules ───
 
     #[test]
-    fn h01_legacy_rule_migration_removes_known_legacy_rules() {
-        // Safe migration test helper
+    fn h01_disabled_kill_switch_plan_emits_no_steps_and_retains_ownership_ids() {
         let plan = build_kill_switch_plan(
             "legacy-inst",
             "legacy-instance",
@@ -271,6 +296,14 @@ mod tests {
             false,
         );
         assert!(plan.apply_steps.is_empty());
+        assert!(plan.rollback_steps.is_empty());
+        assert!(plan.remove_steps.is_empty());
+        assert_eq!(plan.ownership.rule_ids.len(), 4);
+        assert!(plan
+            .ownership
+            .rule_ids
+            .iter()
+            .all(|id| id.starts_with("Vane-DNS-legacy-i-legacy-i-r1-")));
     }
 
     #[test]

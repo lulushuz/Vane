@@ -21,8 +21,27 @@ pub enum ReplayLogEntry {
     Structured(crate::ipc::StructuredLogEvent),
 }
 
+struct LogRingBuffer(VecDeque<ReplayLogEntry>);
+
+impl LogRingBuffer {
+    const fn new() -> Self {
+        Self(VecDeque::new())
+    }
+
+    fn push(&mut self, entry: ReplayLogEntry) {
+        if self.0.len() >= MAX_RECENT_LOGS {
+            self.0.pop_front();
+        }
+        self.0.push_back(entry);
+    }
+
+    fn entries(&self) -> Vec<ReplayLogEntry> {
+        self.0.iter().cloned().collect()
+    }
+}
+
 static APP_HANDLE: Mutex<Option<AppHandle>> = Mutex::new(None);
-static RECENT_LOGS: Mutex<VecDeque<ReplayLogEntry>> = Mutex::new(VecDeque::new());
+static RECENT_LOGS: Mutex<LogRingBuffer> = Mutex::new(LogRingBuffer::new());
 
 // Guarantees the subscriber is only ever installed once, even if run() is
 // somehow invoked more than once.  A second call to try_init() in release
@@ -37,10 +56,7 @@ pub fn set_app_handle(handle: AppHandle) {
 
 fn push_recent_log(entry: ReplayLogEntry) {
     if let Ok(mut guard) = RECENT_LOGS.lock() {
-        if guard.len() >= MAX_RECENT_LOGS {
-            guard.pop_front();
-        }
-        guard.push_back(entry);
+        guard.push(entry);
     }
 }
 
@@ -59,7 +75,7 @@ pub(crate) fn record_structured_log(event: crate::ipc::StructuredLogEvent) {
 pub(crate) fn recent_logs() -> Vec<ReplayLogEntry> {
     RECENT_LOGS
         .lock()
-        .map(|guard| guard.iter().cloned().collect())
+        .map(|guard| guard.entries())
         .unwrap_or_default()
 }
 
@@ -223,25 +239,23 @@ mod tests {
 
     #[test]
     fn ring_buffer_caps_at_500_entries_and_preserves_order() {
-        let mut buf: VecDeque<ReplayLogEntry> = VecDeque::new();
+        let mut buf = LogRingBuffer::new();
         for i in 0..550 {
-            if buf.len() >= MAX_RECENT_LOGS {
-                buf.pop_front();
-            }
-            buf.push_back(ReplayLogEntry::Raw {
+            buf.push(ReplayLogEntry::Raw {
                 timestamp_ms: i,
                 line: format!("line-{i}"),
             });
         }
-        assert_eq!(buf.len(), 500);
-        match buf.front().unwrap() {
+        let entries = buf.entries();
+        assert_eq!(entries.len(), 500);
+        match entries.first().unwrap() {
             ReplayLogEntry::Raw { timestamp_ms, line } => {
                 assert_eq!(*timestamp_ms, 50);
                 assert_eq!(line, "line-50");
             }
             _ => panic!("expected Raw entry"),
         }
-        match buf.back().unwrap() {
+        match entries.last().unwrap() {
             ReplayLogEntry::Raw { timestamp_ms, line } => {
                 assert_eq!(*timestamp_ms, 549);
                 assert_eq!(line, "line-549");

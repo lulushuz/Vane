@@ -112,12 +112,13 @@ describe('Test Group K — Hydration and Persisted State Characterization', () =
     resetStoreToDefaults();
   });
 
-  it('K-01: returns default initial state when no persisted settings exist', () => {
-    const state = useEngineStore.getState();
-    expect(state.activePresetId).toBe('default');
-    expect(state.bypassMode).toBe('all');
-    expect(state.dnsProtocol).toBe('doh');
-    expect(state.killSwitch).toBe(false);
+  it('K-01: migratePersistedEngineState returns safe defaults for empty persisted object', () => {
+    const migrated = migratePersistedEngineState({});
+    expect(migrated.activePresetId).toBeUndefined();
+    expect(migrated.bypassMode).toBeUndefined();
+    expect(migrated.dnsForwarderEnabled).toBeUndefined();
+    expect('dnsForwarderEnabled' in migrated).toBe(false);
+    expect(migrated.advancedConfigSchemaVersion).toBeGreaterThanOrEqual(1);
   });
 
   it('K-02: restores valid persisted state correctly', () => {

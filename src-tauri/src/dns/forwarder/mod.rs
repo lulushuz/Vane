@@ -18,6 +18,8 @@ pub use doh::{
     normalize_socks5_proxy, read_dns_settings, update_dns_settings_cache, DnsSettings, DoHEndpoint,
 };
 pub(crate) use dot::probe_dot_upstream;
+#[cfg(test)]
+pub(crate) use server::{build_blocked_response, build_truncated_response};
 pub use server::{
     spawn_doh_forwarder, ForwarderBindError, ForwarderBindRetryPolicy, ForwarderHandle,
     DOH_FORWARDER_DEFAULT_PORT,

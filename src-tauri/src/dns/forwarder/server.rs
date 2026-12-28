@@ -752,7 +752,7 @@ async fn query_fallback_dns(
     query_fallback_dns_addr(SocketAddr::new(fallback_ip, 53), query_bytes).await
 }
 
-fn build_blocked_response(
+pub(crate) fn build_blocked_response(
     parsed: &Message,
     query: &hickory_resolver::proto::op::Query,
 ) -> bytes::Bytes {
@@ -774,7 +774,7 @@ fn build_blocked_response(
     response.to_bytes().unwrap_or_default().into()
 }
 
-fn build_truncated_response(query: &Message) -> Result<bytes::Bytes, String> {
+pub(crate) fn build_truncated_response(query: &Message) -> Result<bytes::Bytes, String> {
     let mut response = Message::response(query.metadata.id, query.metadata.op_code);
     response.metadata.recursion_desired = query.metadata.recursion_desired;
     response.metadata.recursion_available = true;
@@ -1021,7 +1021,7 @@ impl std::fmt::Display for DnsForwardError {
 #[cfg(test)]
 mod bind_retry_tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn immediate_retry_policy() -> ForwarderBindRetryPolicy {
         ForwarderBindRetryPolicy {
@@ -1094,42 +1094,27 @@ mod bind_retry_tests {
 
     #[tokio::test]
     async fn tcp_addr_in_use_drops_udp_before_retry() {
-        struct UdpAttempt(Arc<AtomicUsize>);
-        impl Drop for UdpAttempt {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
+        let occupied_tcp = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("bind occupied tcp port");
+        let port = occupied_tcp.local_addr().expect("tcp local_addr").port();
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
 
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let drops = Arc::new(AtomicUsize::new(0));
-        let observed_attempts = Arc::clone(&attempts);
-        let observed_drops = Arc::clone(&drops);
-        let result = bind_forwarder_sockets_with_retry_by(
-            SocketAddr::from(([127, 0, 0, 1], 5300)),
-            immediate_retry_policy(),
-            move |_| {
-                let attempts = Arc::clone(&observed_attempts);
-                let drops = Arc::clone(&observed_drops);
-                async move {
-                    let udp = UdpAttempt(drops);
-                    if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-                        drop(udp);
-                        Err(failure(
-                            ForwarderBindProtocol::Tcp,
-                            io::Error::new(io::ErrorKind::AddrInUse, "busy"),
-                        ))
-                    } else {
-                        Ok(udp)
-                    }
-                }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        drop(result);
-        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        let err = bind_forwarder_sockets_with_retry(addr, immediate_retry_policy())
+            .await
+            .err()
+            .expect("bind must fail when tcp port is already occupied");
+        assert_eq!(err.protocol, ForwarderBindProtocol::Tcp);
+        assert_eq!(err.kind, io::ErrorKind::AddrInUse);
+        assert_eq!(err.attempts, 4);
+
+        // Verify UDP socket acquired on earlier attempts was dropped cleanly and port is free.
+        let udp_after = UdpSocket::bind(addr).await;
+        assert!(
+            udp_after.is_ok(),
+            "UDP port {port} leaked after TCP bind failure: {:?}",
+            udp_after.err()
+        );
     }
 
     #[tokio::test]
@@ -1181,50 +1166,19 @@ mod bind_retry_tests {
     }
 
     #[tokio::test]
-    async fn failed_bind_leaves_no_socket_task() {
-        let live_resources = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&live_resources);
-        let _ = bind_forwarder_sockets_with_retry_by::<(), _, _>(
-            SocketAddr::from(([127, 0, 0, 1], 5300)),
-            immediate_retry_policy(),
-            move |_| {
-                let observed = Arc::clone(&observed);
-                async move {
-                    observed.fetch_add(1, Ordering::SeqCst);
-                    observed.fetch_sub(1, Ordering::SeqCst);
-                    Err(failure(
-                        ForwarderBindProtocol::Tcp,
-                        io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
-                    ))
-                }
-            },
-        )
-        .await;
-        assert_eq!(live_resources.load(Ordering::SeqCst), 0);
-    }
+    async fn bind_forwarder_sockets_with_retry_binds_both_udp_and_tcp_on_loopback() {
+        let probe = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("probe free port");
+        let port = probe.local_addr().expect("probe addr").port();
+        drop(probe);
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
 
-    #[tokio::test]
-    async fn successful_pair_is_returned_only_after_udp_and_tcp_bind() {
-        let udp_bound = Arc::new(AtomicBool::new(false));
-        let tcp_bound = Arc::new(AtomicBool::new(false));
-        let observed_udp = Arc::clone(&udp_bound);
-        let observed_tcp = Arc::clone(&tcp_bound);
-        let pair = bind_forwarder_sockets_with_retry_by(
-            SocketAddr::from(([127, 0, 0, 1], 5300)),
-            immediate_retry_policy(),
-            move |_| {
-                let udp = Arc::clone(&observed_udp);
-                let tcp = Arc::clone(&observed_tcp);
-                async move {
-                    udp.store(true, Ordering::SeqCst);
-                    tcp.store(true, Ordering::SeqCst);
-                    Ok((udp.load(Ordering::SeqCst), tcp.load(Ordering::SeqCst)))
-                }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(pair, (true, true));
+        let sockets = bind_forwarder_sockets_with_retry(addr, immediate_retry_policy())
+            .await
+            .expect("bind udp+tcp pair on loopback");
+        assert_eq!(sockets.udp.local_addr().unwrap(), addr);
+        assert_eq!(sockets.tcp.local_addr().unwrap(), addr);
     }
 }
 

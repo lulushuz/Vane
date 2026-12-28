@@ -55,9 +55,10 @@ describe('P10 Frontend — Transactional DNS & Revision Gating Test Suite', () =
     expect(useEngineStore.getState().dnsAdBlock).toBe(true);
   });
 
-  it('FE-03: DoQ selection is not permitted in frontend or backend model', () => {
-    const currentProtocol = useEngineStore.getState().dnsProtocol;
-    expect(['doh', 'dot']).toContain(currentProtocol);
+  it('FE-03: legacy doq selection is migrated to doh in persistence layer', async () => {
+    const { migratePersistedEngineState } = await import('../store/persistence');
+    const migrated = migratePersistedEngineState({ dnsProtocol: 'doq' });
+    expect(migrated.dnsProtocol).toBe('doh');
   });
 
   it('FE-04: SOCKS5 proxy registration with DoT is rejected to prevent DNS leaks', async () => {

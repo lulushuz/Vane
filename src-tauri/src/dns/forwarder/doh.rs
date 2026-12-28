@@ -371,10 +371,46 @@ mod tests {
     }
 
     #[test]
-    fn socks5h_path_does_not_force_local_bootstrap_resolution() {
-        let proxy_url = "socks5h://127.0.0.1:1080";
-        assert!(reqwest::Proxy::all(proxy_url).is_ok());
-        assert!(proxy_url.starts_with("socks5h://"));
+    fn update_dns_settings_cache_manages_socks5h_client_and_rejects_dot_proxy() {
+        let default_client = reqwest::Client::new();
+
+        // Direct DoH returns the provided default client.
+        update_dns_settings_cache(DnsSettings {
+            protocol: "doh".into(),
+            adblock: false,
+            cache: true,
+            socks5_proxy: String::new(),
+            health_check_targets: vec!["example.com".into()],
+        })
+        .expect("direct doh settings succeed");
+        assert!(current_doh_client(&default_client).is_some());
+
+        // DoH with SOCKS5 creates a dedicated proxy client.
+        update_dns_settings_cache(DnsSettings {
+            protocol: "doh".into(),
+            adblock: false,
+            cache: true,
+            socks5_proxy: "127.0.0.1:1080".into(),
+            health_check_targets: vec!["example.com".into()],
+        })
+        .expect("socks5h doh settings succeed");
+        assert!(current_doh_client(&default_client).is_some());
+        assert_eq!(current_socks5_proxy(), "127.0.0.1:1080");
+
+        // DoT with SOCKS5 is rejected to prevent DNS leaks.
+        let dot_err = update_dns_settings_cache(DnsSettings {
+            protocol: "dot".into(),
+            adblock: false,
+            cache: true,
+            socks5_proxy: "127.0.0.1:1080".into(),
+            health_check_targets: vec!["example.com".into()],
+        });
+        assert!(dot_err.is_err());
+
+        // Reset shared runtime state back to clean direct defaults.
+        if let Ok(mut guard) = DNS_RUNTIME_STATE.write() {
+            *guard = None;
+        }
     }
 
     #[test]

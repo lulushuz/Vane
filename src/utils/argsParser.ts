@@ -142,9 +142,25 @@ export function parseAdvancedArguments(
         .map((s) => s.trim())
         .filter(Boolean);
     } else if (trimmed === '--dpi-desync-autottl') {
+      if (ttlMode === 'fixed') {
+        diagnostics.push({
+          argument: trimmed,
+          code: 'CONFLICTING_TTL',
+          message: 'Auto TTL (--dpi-desync-autottl) cannot be combined with fixed TTL (--dpi-desync-ttl).',
+          severity: 'error',
+        });
+      }
       ttlMode = 'auto';
       ttlValue = undefined;
     } else if (trimmed.startsWith('--dpi-desync-ttl=')) {
+      if (ttlMode === 'auto') {
+        diagnostics.push({
+          argument: trimmed,
+          code: 'CONFLICTING_TTL',
+          message: 'Fixed TTL (--dpi-desync-ttl) cannot be combined with auto TTL (--dpi-desync-autottl).',
+          severity: 'error',
+        });
+      }
       const parsed = parseIntegerStrict(valueAfterEquals(trimmed));
       if (parsed === null) {
         diagnostics.push({

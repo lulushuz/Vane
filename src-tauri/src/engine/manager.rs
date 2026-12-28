@@ -626,10 +626,10 @@ pub(crate) fn set_kill_switch_enabled(enabled: bool) {
     KILL_SWITCH_ENABLED.store(enabled, Ordering::SeqCst);
 }
 
-fn read_bypass_config(app: &AppHandle) -> Result<BypassConfig, EngineError> {
-    let Some(settings) =
-        crate::settings::read_runtime_settings(app).map_err(EngineError::ConfigParseError)?
-    else {
+fn bypass_config_from_runtime_settings(
+    settings: Option<crate::settings::RuntimeSettings>,
+) -> Result<BypassConfig, EngineError> {
+    let Some(settings) = settings else {
         return Ok(BypassConfig::all_sites());
     };
     if !matches!(
@@ -650,121 +650,81 @@ fn read_bypass_config(app: &AppHandle) -> Result<BypassConfig, EngineError> {
         crate::config::domain::canonicalize_domain_rules(&raw_domains).map_err(|error| {
             EngineError::ConfigParseError(format!("Persisted bypass domain is invalid: {error}"))
         })?;
-    let config = BypassConfig {
+    Ok(BypassConfig {
         mode: settings.bypass_mode,
         domain_list: domains.join("\n"),
         _proxy: settings.proxy_socks5,
         kill_switch: settings.kill_switch,
-    };
-    Ok(config)
+    })
 }
 
-#[cfg(test)]
-fn parse_bypass_config(content: &str) -> Result<BypassConfig, EngineError> {
-    let file_json = serde_json::from_str::<serde_json::Value>(content).map_err(|error| {
-        EngineError::ConfigParseError(format!("Settings JSON is invalid: {error}"))
-    })?;
-    let zustand_raw = file_json.get("vane-settings").ok_or_else(|| {
-        EngineError::ConfigParseError("The persisted Vane settings entry is missing.".to_string())
-    })?;
-    let zustand_json = match zustand_raw {
-        serde_json::Value::String(value) => serde_json::from_str::<serde_json::Value>(value)
-            .map_err(|error| {
-                EngineError::ConfigParseError(format!(
-                    "Persisted Vane settings are invalid: {error}"
-                ))
-            })?,
-        object => object.clone(),
-    };
-    let state = zustand_json.get("state").ok_or_else(|| {
-        EngineError::ConfigParseError("The persisted Vane settings state is missing.".to_string())
-    })?;
-    let mode = state
-        .get("bypassMode")
-        .and_then(|value| value.as_str())
-        .unwrap_or("all")
-        .to_string();
-    if !matches!(mode.as_str(), "all" | "whitelist" | "blacklist") {
-        return Err(EngineError::ConfigParseError(format!(
-            "Unsupported persisted bypass mode: {mode}"
-        )));
-    }
-
-    let array_key = if mode == "whitelist" {
-        "whitelistDomains"
-    } else {
-        "blacklistDomains"
-    };
-    let raw_domains: Vec<String> = state
-        .get(array_key)
-        .and_then(|value| value.as_array())
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    let domains =
-        crate::config::domain::canonicalize_domain_rules(&raw_domains).map_err(|error| {
-            EngineError::ConfigParseError(format!("Persisted bypass domain is invalid: {error}"))
-        })?;
-
-    Ok(BypassConfig {
-        mode,
-        domain_list: domains.join("\n"),
-        _proxy: state
-            .get("proxySocks5")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .to_string(),
-        kill_switch: state
-            .get("killSwitch")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false),
-    })
+fn read_bypass_config(app: &AppHandle) -> Result<BypassConfig, EngineError> {
+    let settings =
+        crate::settings::read_runtime_settings(app).map_err(EngineError::ConfigParseError)?;
+    bypass_config_from_runtime_settings(settings)
 }
 
 #[cfg(test)]
 mod bypass_config_tests {
-    use super::parse_bypass_config;
+    use super::bypass_config_from_runtime_settings;
+    use crate::settings::RuntimeSettings;
 
     #[test]
-    fn corrupt_settings_are_rejected_instead_of_falling_back_to_all() {
-        assert!(parse_bypass_config("{not-json").is_err());
+    fn none_runtime_settings_defaults_to_all_sites() {
+        let cfg = bypass_config_from_runtime_settings(None).expect("defaults succeed");
+        assert_eq!(cfg.mode, "all");
+        assert!(cfg.domain_list.is_empty());
+        assert!(cfg.validate_for_start().is_ok());
     }
 
     #[test]
-    fn whitelist_is_built_from_verified_array_not_legacy_domain_list() {
-        let settings = serde_json::json!({
-            "vane-settings": serde_json::json!({
-                "state": {
-                    "bypassMode": "whitelist",
-                    "domainList": "attacker.example",
-                    "whitelistDomains": [" Roblox.COM. "],
-                    "blacklistDomains": [],
-                    "proxySocks5": "",
-                    "killSwitch": false
-                }
-            }).to_string()
-        });
-        let config = parse_bypass_config(&settings.to_string()).expect("valid settings");
-        assert_eq!(config.domain_list, "roblox.com");
-        assert!(config.validate_for_start().is_ok());
+    fn invalid_bypass_mode_and_invalid_domain_are_rejected() {
+        let bad_mode = RuntimeSettings {
+            bypass_mode: "bogus".into(),
+            ..Default::default()
+        };
+        assert!(bypass_config_from_runtime_settings(Some(bad_mode)).is_err());
+
+        let bad_domain = RuntimeSettings {
+            bypass_mode: "whitelist".into(),
+            whitelist_domains: vec!["not a domain!!".into()],
+            ..Default::default()
+        };
+        assert!(bypass_config_from_runtime_settings(Some(bad_domain)).is_err());
+    }
+
+    #[test]
+    fn whitelist_and_blacklist_canonicalize_selected_array() {
+        let wl = RuntimeSettings {
+            bypass_mode: "whitelist".into(),
+            whitelist_domains: vec![" Roblox.COM. ".into()],
+            blacklist_domains: vec!["ignored.example".into()],
+            ..Default::default()
+        };
+        let cfg = bypass_config_from_runtime_settings(Some(wl)).expect("valid whitelist");
+        assert_eq!(cfg.domain_list, "roblox.com");
+        assert!(cfg.validate_for_start().is_ok());
+
+        let bl = RuntimeSettings {
+            bypass_mode: "blacklist".into(),
+            whitelist_domains: vec!["ignored.example".into()],
+            blacklist_domains: vec![" Example.ORG. ".into()],
+            ..Default::default()
+        };
+        let bl_cfg = bypass_config_from_runtime_settings(Some(bl)).expect("valid blacklist");
+        assert_eq!(bl_cfg.domain_list, "example.org");
+        assert!(bl_cfg.validate_for_start().is_ok());
     }
 
     #[test]
     fn empty_whitelist_is_fail_closed() {
-        let settings = serde_json::json!({
-            "vane-settings": serde_json::json!({
-                "state": {
-                    "bypassMode": "whitelist",
-                    "whitelistDomains": [],
-                    "blacklistDomains": []
-                }
-            }).to_string()
-        });
-        let config = parse_bypass_config(&settings.to_string()).expect("valid settings");
+        let settings = RuntimeSettings {
+            bypass_mode: "whitelist".into(),
+            whitelist_domains: vec![],
+            blacklist_domains: vec!["ignored.example".into()],
+            ..Default::default()
+        };
+        let config = bypass_config_from_runtime_settings(Some(settings)).expect("valid schema");
         assert!(config.validate_for_start().is_err());
     }
 }

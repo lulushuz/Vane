@@ -814,15 +814,6 @@ mod tests {
     }
 
     #[test]
-    fn successful_pattern_transaction_does_not_restore_snapshot() {
-        let previous = store_with_payload(json!({"state": {"marker": "previous"}, "version": 1}));
-        let candidate = store_with_payload(json!({"state": {"marker": "candidate"}, "version": 2}));
-        let (_directory, primary, _backup, _snapshot) =
-            rollback_fixture(previous, candidate.clone());
-        assert_eq!(parse_store(&primary).unwrap(), candidate);
-    }
-
-    #[test]
     fn validate_ipc_payload_rejects_proxy_credentials() {
         let bad = r#"{"state":{"proxySocks5":"user:pass@127.0.0.1:1080"}}"#;
         assert!(validate_ipc_payload(bad).is_err());
