@@ -232,6 +232,7 @@ pub fn has_nfqws_file_capabilities(nfqws_path: &std::path::Path) -> bool {
     false
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn is_restricted_root_staged_mode(mode: u32) -> bool {
     (mode & 0o027) == 0
 }
