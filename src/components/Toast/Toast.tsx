@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import styles from './Toast.module.css';
 
 interface ToastProps {
@@ -23,12 +23,17 @@ export function Toast({
   onDismiss,
   duration = 5000,
 }: ToastProps) {
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
   useEffect(() => {
     if (!message || duration === 0) return;
 
-    const timer = setTimeout(onDismiss, duration);
+    const timer = setTimeout(() => {
+      onDismissRef.current();
+    }, duration);
     return () => clearTimeout(timer);
-  }, [message, duration, onDismiss]);
+  }, [message, duration]);
 
   return (
     <AnimatePresence>

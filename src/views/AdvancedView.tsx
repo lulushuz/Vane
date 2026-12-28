@@ -68,19 +68,29 @@ export function AdvancedView() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const t = translations[language];
 
-  const isRunning = status.variant === 'ready';
+  const isRunning = status.variant === 'ready' || status.variant === 'running';
+  const defaultCustomLabel = language === 'tr' ? 'Özel Profilim' : 'My Custom Preset';
+  const defaultPresetLabel = language === 'tr' ? 'Varsayılan' : 'Default';
   const [isApplying, setIsApplying] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [isReset, setIsReset] = useState(false);
-  const [profileName, setProfileName] = useState(language === 'tr' ? 'Özel Profilim' : 'My Custom Preset');
+  const [profileName, setProfileName] = useState(defaultCustomLabel);
 
   const [snapshot, setSnapshot] = useState<AdvancedConfigCandidate>(advancedConfig);
   const [capabilities, setCapabilities] = useState<AdvancedCapabilities | null>(null);
   const [pendingDeletePreset, setPendingDeletePreset] = useState<Preset | null>(null);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<
+    { kind: 'switch'; presetId: string } | { kind: 'import' } | null
+  >(null);
   const [toast, setToast] = useState<{ message: string | null; type: 'error' | 'success' | 'warning' }>({
     message: null,
     type: 'error',
   });
+  const isDirtyRef = useRef(isDirty);
+  const loadedPresetKeyRef = useRef<string | null>(null);
+  const languageRef = useRef(language);
+  isDirtyRef.current = isDirty;
+  languageRef.current = language;
 
   const activePreset = presets.find((p) => p.id === activePresetId);
 
@@ -90,11 +100,35 @@ export function AdvancedView() {
       .catch((error) => appendLog(`[ADVANCED] Capability discovery failed: ${error}`, 'error'));
   }, [appendLog]);
 
-  const handlePresetSelect = async (newId: string) => {
-    setActivePreset(newId);
+  const applyPresetSwitch = async (newId: string) => {
+    await setActivePreset(newId);
     if (isRunning) {
       await stopEngine();
       await startEngine(newId);
+    }
+  };
+
+  const handlePresetSelect = async (newId: string) => {
+    if (newId === activePresetId) return;
+    if (isDirty) {
+      setPendingDiscardAction({ kind: 'switch', presetId: newId });
+      return;
+    }
+    await applyPresetSwitch(newId);
+  };
+
+  const confirmDiscardAndProceed = async () => {
+    const action = pendingDiscardAction;
+    setPendingDiscardAction(null);
+    if (!action) return;
+    setIsDirty(false);
+    isDirtyRef.current = false;
+    setIsReset(false);
+    if (action.kind === 'switch') {
+      loadedPresetKeyRef.current = null;
+      await applyPresetSwitch(action.presetId);
+    } else if (action.kind === 'import') {
+      fileInputRef.current?.click();
     }
   };
 
@@ -108,8 +142,12 @@ export function AdvancedView() {
 
   useEffect(() => {
     if (!activePresetId || !capabilities) return;
+    if (isDirtyRef.current) return;
     const preset = presets.find((p) => p.id === activePresetId);
     if (!preset?.args) return;
+
+    const presetKey = `${activePresetId}:${JSON.stringify(preset.args)}`;
+    if (loadedPresetKeyRef.current === presetKey) return;
 
     const parseResult = parseAdvancedArguments(preset.args, capabilities);
     const validation = validateAdvancedCandidate(parseResult.candidate, capabilities);
@@ -119,35 +157,36 @@ export function AdvancedView() {
     }
     const candidate = verifiedAdvancedConfigToCandidate(validation.config);
     const invalidArgs = parseResult.diagnostics.map((diagnostic) => diagnostic.argument);
+    const isTrNow = languageRef.current === 'tr';
     if (invalidArgs.length > 0) {
       appendLog(
-        language === 'tr'
+        isTrNow
           ? `[ADVANCED] ${invalidArgs.length} geçersiz veya desteklenmeyen argüman güvenlik için uygulanmadı: ${invalidArgs.join(', ')}`
           : `[ADVANCED] ${invalidArgs.length} invalid or unsupported argument(s) were not applied for safety: ${invalidArgs.join(', ')}`,
         'warn',
       );
     }
+    loadedPresetKeyRef.current = presetKey;
     setAdvancedConfig(candidate);
     setSnapshot(candidate);
     setIsDirty(false);
-    setProfileName(preset.isCustom ? preset.label : 'My Custom Preset');
-  }, [activePresetId, presets, setAdvancedConfig, appendLog, language, capabilities]);
+    setProfileName(preset.isCustom ? preset.label : (isTrNow ? 'Özel Profilim' : 'My Custom Preset'));
+  }, [activePresetId, presets, setAdvancedConfig, appendLog, capabilities]);
 
   const update = <K extends keyof AdvancedConfigCandidate>(key: K, value: AdvancedConfigCandidate[K]) => {
     setAdvancedConfig({ [key]: value } as Partial<AdvancedConfigCandidate>);
     if (!isDirty) {
       setIsDirty(true);
-      if (!activePreset?.isCustom) setProfileName('My Custom Preset');
+      if (!activePreset?.isCustom) setProfileName(defaultCustomLabel);
     }
     setIsReset(false);
   };
 
   const handleReset = () => {
     resetAdvancedConfig();
-    setSnapshot(DEFAULT_ADVANCED_CANDIDATE);
     setIsDirty(true);
     setIsReset(true);
-    setProfileName('Default');
+    setProfileName(activePreset?.isCustom ? activePreset.label : defaultPresetLabel);
   };
 
   const handleCancel = () => {
@@ -178,21 +217,58 @@ export function AdvancedView() {
     if (!profileName.trim()) return;
     setIsApplying(true);
     try {
-      const newPreset = buildPreset(profileName.trim());
+      if (isReset && !activePreset?.isCustom) {
+        loadedPresetKeyRef.current = null;
+        await setActivePreset('default');
+        setSnapshot(DEFAULT_ADVANCED_CANDIDATE);
+        setIsDirty(false);
+        setIsReset(false);
+        if (isRunning) { await stopEngine(); await startEngine('default'); }
+        appendLog(language === 'tr'
+          ? '[ADVANCED] Varsayılan profil geri yüklendi.'
+          : '[ADVANCED] Default profile restored.', 'info');
+        setToast({
+          message: language === 'tr' ? 'Varsayılan profil geri yüklendi.' : 'Default profile restored.',
+          type: 'success',
+        });
+        return;
+      }
+
+      const newPreset = isReset && activePreset?.isCustom
+        ? {
+            ...activePreset,
+            args: serializeVerifiedAdvancedConfig(validateCurrentConfig()),
+          }
+        : buildPreset(profileName.trim());
       await invoke('save_custom_preset', { preset: newPreset });
+      loadedPresetKeyRef.current = `${newPreset.id}:${JSON.stringify(newPreset.args)}`;
       upsertPreset(newPreset);
-      setActivePreset(newPreset.id);
+      await setActivePreset(newPreset.id);
       setSnapshot(advancedConfig);
       setIsDirty(false);
+      setIsReset(false);
       if (isRunning) { await stopEngine(); await startEngine(newPreset.id); }
       appendLog(language === 'tr'
         ? `[ADVANCED] “${newPreset.label}” profili doğrulandı, atomik olarak kaydedildi ve seçildi.`
         : `[ADVANCED] Profile “${newPreset.label}” was validated, saved atomically, and selected.`, 'info');
+      setToast({
+        message: language === 'tr'
+          ? `“${newPreset.label}” kaydedildi.`
+          : `Saved “${newPreset.label}”.`,
+        type: 'success',
+      });
     } catch (e) {
       console.error('Save error:', e);
+      const errMsg = e instanceof Error ? e.message : String(e);
       appendLog(language === 'tr'
-        ? `[ERROR] Gelişmiş ayarlar doğrulanamadı ve motora gönderilmedi: ${e}`
-        : `[ERROR] Advanced settings failed validation and were not sent to the engine: ${e}`, 'error');
+        ? `[ERROR] Gelişmiş ayarlar doğrulanamadı ve motora gönderilmedi: ${errMsg}`
+        : `[ERROR] Advanced settings failed validation and were not sent to the engine: ${errMsg}`, 'error');
+      setToast({
+        message: language === 'tr'
+          ? `Ayarlar kaydedilemedi: ${errMsg}`
+          : `Could not save settings: ${errMsg}`,
+        type: 'error',
+      });
     } finally {
       setIsApplying(false);
     }
@@ -226,10 +302,9 @@ export function AdvancedView() {
 
   const handleExport = async () => {
     if (!profileName.trim()) return;
-    const preset = buildPreset(profileName.trim());
-    const jsonStr = JSON.stringify(preset, null, 2);
-
     try {
+      const preset = buildPreset(profileName.trim());
+      const jsonStr = JSON.stringify(preset, null, 2);
       const filePath = await save({
         filters: [{
           name: 'Vane Preset',
@@ -244,10 +319,22 @@ export function AdvancedView() {
           finalPath = `${finalPath}.vane`;
         }
         await invoke('export_preset', { filePath: finalPath, content: jsonStr });
+        setToast({
+          message: language === 'tr'
+            ? `“${preset.label}” dışa aktarıldı.`
+            : `Exported “${preset.label}”.`,
+          type: 'success',
+        });
       }
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : String(e);
       appendLog(`Export error: ${errMsg}`, 'error');
+      setToast({
+        message: language === 'tr'
+          ? `Dışa aktarma başarısız: ${errMsg}`
+          : `Export failed: ${errMsg}`,
+        type: 'error',
+      });
       console.error('Export error:', e);
     }
   };
@@ -257,6 +344,13 @@ export function AdvancedView() {
     if (!file) return;
 
     const reader = new FileReader();
+    reader.onerror = () => {
+      const failReadMsg = language === 'tr'
+        ? 'Dosya okunurken bir hata oluştu.'
+        : 'An error occurred while reading the file.';
+      appendLog(`[ERROR] ${failReadMsg}`, 'error');
+      setToast({ message: failReadMsg, type: 'error' });
+    };
     reader.onload = async (event) => {
       try {
         if (!capabilities) throw new Error('Advanced capabilities are not available');
@@ -282,12 +376,14 @@ export function AdvancedView() {
 
         // Persist sanitized canonical args FIRST; mutate UI state only after backend succeeds.
         await invoke('save_custom_preset', { preset: prepared.preset });
+        loadedPresetKeyRef.current = `${prepared.preset.id}:${JSON.stringify(prepared.preset.args)}`;
         setAdvancedConfig(prepared.candidate);
         setProfileName(prepared.preset.label);
         upsertPreset(prepared.preset);
-        setActivePreset(prepared.preset.id);
+        await setActivePreset(prepared.preset.id);
         setSnapshot(prepared.candidate);
         setIsDirty(false);
+        setIsReset(false);
         setToast({
           message: language === 'tr'
             ? `“${prepared.preset.label}” profili doğrulandı ve içe aktarıldı.`
@@ -326,7 +422,14 @@ export function AdvancedView() {
             <button
               type="button"
               className={styles.actionBtn}
-              onClick={() => fileInputRef.current?.click()}
+              disabled={!capabilities || isApplying}
+              onClick={() => {
+                if (isDirty) {
+                  setPendingDiscardAction({ kind: 'import' });
+                } else {
+                  fileInputRef.current?.click();
+                }
+              }}
               title={language === 'tr' ? 'Profil İçe Aktar' : 'Import Profile'}
             >
               <HardDriveUpload size={16} />
@@ -410,6 +513,21 @@ export function AdvancedView() {
         variant="danger"
         onConfirm={confirmDelete}
         onCancel={() => setPendingDeletePreset(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingDiscardAction !== null}
+        title={language === 'tr' ? 'Kaydedilmemiş Değişiklikler' : 'Unsaved Changes'}
+        message={
+          language === 'tr'
+            ? 'Kaydedilmemiş değişiklikleriniz var. Devam ederseniz bu değişiklikler kaybolacaktır.'
+            : 'You have unsaved changes. Continuing will discard them.'
+        }
+        confirmLabel={language === 'tr' ? 'Vazgeç ve Devam Et' : 'Discard & Continue'}
+        cancelLabel={language === 'tr' ? 'İptal' : 'Cancel'}
+        variant="danger"
+        onConfirm={() => void confirmDiscardAndProceed()}
+        onCancel={() => setPendingDiscardAction(null)}
       />
 
       <Toast

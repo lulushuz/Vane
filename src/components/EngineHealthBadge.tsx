@@ -46,35 +46,48 @@ export function EngineHealthBadge() {
     })),
   );
   const t = translations[language];
-  const isRunning = status.variant === 'ready';
+  const isRunning = status.variant === 'ready' || status.variant === 'running';
   const activePreset = presets.find((p) => p.id === activePresetId);
-  const presetLabel = activePreset?.label ?? activePresetId ?? 'Default';
+  const presetLabel = activePreset?.label ?? activePresetId ?? (language === 'tr' ? 'Varsayılan' : 'Default');
   const whitelistKey = whitelistDomains.join(',');
 
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [isChecking, setIsChecking] = useState(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasRetriedRef = useRef(false);
+  const isCheckingRef = useRef(false);
   const lastCheckTime = useRef<number>(0);
   const mountedRef = useRef(true);
   const requestIdRef = useRef(0);
+  const runCheckRef = useRef<(isManual?: boolean) => Promise<void>>(async () => {});
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       requestIdRef.current += 1;
+      isCheckingRef.current = false;
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      if (intervalRef.current) clearInterval(intervalRef.current);
     };
   }, []);
 
   const runCheck = async (isManual = false) => {
-    if (isChecking) return;
+    if (isCheckingRef.current) return;
 
     const now = Date.now();
     if (isManual && now - lastCheckTime.current < MANUAL_CHECK_COOLDOWN_MS) {
       return;
     }
 
+    if (isManual && retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+
     const currentId = ++requestIdRef.current;
+    isCheckingRef.current = true;
     setIsChecking(true);
     lastCheckTime.current = now;
 
@@ -92,22 +105,48 @@ export function EngineHealthBadge() {
       });
       if (!mountedRef.current || requestIdRef.current !== currentId) return;
       setHealth(result);
+      if (!result.healthy && !hasRetriedRef.current && !isManual) {
+        hasRetriedRef.current = true;
+        retryTimerRef.current = setTimeout(() => {
+          retryTimerRef.current = null;
+          void runCheckRef.current(false);
+        }, 3000);
+      }
     } catch {
       if (!mountedRef.current || requestIdRef.current !== currentId) return;
       setHealth({
         healthy: false,
         latencyMs: 0,
         checkedAt: '--:--:--',
-        target: targetsToCheck.length > 0 ? targetsToCheck.join(', ') : 'Unknown',
+        target: targetsToCheck.length > 0 ? targetsToCheck.join(', ') : (language === 'tr' ? 'Bilinmiyor' : 'Unknown'),
       });
+      if (!hasRetriedRef.current && !isManual) {
+        hasRetriedRef.current = true;
+        retryTimerRef.current = setTimeout(() => {
+          retryTimerRef.current = null;
+          void runCheckRef.current(false);
+        }, 3000);
+      }
     } finally {
-      if (mountedRef.current && requestIdRef.current === currentId) {
-        setIsChecking(false);
+      if (requestIdRef.current === currentId) {
+        isCheckingRef.current = false;
+        if (mountedRef.current) {
+          setIsChecking(false);
+        }
       }
     }
   };
 
+  runCheckRef.current = runCheck;
+
   useEffect(() => {
+    hasRetriedRef.current = false;
+    isCheckingRef.current = false;
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+
     if (!isRunning) {
       requestIdRef.current += 1;
       setHealth(null);
@@ -117,19 +156,23 @@ export function EngineHealthBadge() {
     }
 
     const startTimer = setTimeout(() => {
-      void runCheck();
+      void runCheckRef.current(false);
     }, 500);
 
     intervalRef.current = setInterval(() => {
-      void runCheck(false);
+      void runCheckRef.current(false);
     }, HEALTH_CHECK_INTERVAL_MS);
 
     return () => {
       requestIdRef.current += 1;
+      isCheckingRef.current = false;
       clearTimeout(startTimer);
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
       if (intervalRef.current) clearInterval(intervalRef.current);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRunning, healthCheckTargets, bypassMode, whitelistKey]);
 
   if (!isRunning || !health) {

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Radio } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
 import { Toggle } from '../ui/Toggle';
@@ -30,9 +31,17 @@ export function ProtocolPortsCard({ config: c, capabilities, update }: Props) {
     return null;
   }
 
+  const [udpEnabled, setUdpEnabled] = useState(c.udpPorts.trim().length > 0);
+  const hasUdpText = c.udpPorts.trim().length > 0;
+
+  useEffect(() => {
+    if (hasUdpText) {
+      setUdpEnabled(true);
+    }
+  }, [hasUdpText]);
+
   const tcpExperimental = tcpCap?.state === 'experimental' || customTcpCap?.state === 'experimental';
   const udpExperimental = udpCap?.state === 'experimental' || customUdpCap?.state === 'experimental';
-  const hasUdpPorts = c.udpPorts.trim().length > 0;
 
   return (
     <div className={styles.card}>
@@ -55,13 +64,16 @@ export function ProtocolPortsCard({ config: c, capabilities, update }: Props) {
                 </span>
               </div>
               <Toggle
-                checked={hasUdpPorts}
+                checked={udpEnabled}
                 ariaLabel={isTr ? 'QUIC / UDP İşleme' : 'QUIC / UDP Handling'}
-                onChange={(enabled) => update('udpPorts', enabled ? (c.udpPorts.trim() || '443') : '')}
+                onChange={(enabled) => {
+                  setUdpEnabled(enabled);
+                  update('udpPorts', enabled ? (c.udpPorts.trim() || '443') : '');
+                }}
               />
             </div>
 
-            {hasUdpPorts && (
+            {udpEnabled && (
               <div className={styles.settingRow}>
                 <div className={styles.settingInfo}>
                   <label>{isTr ? 'UDP Portları' : 'UDP Ports'}</label>

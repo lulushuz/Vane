@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { LayoutDashboard, Scroll, DatabaseZap, FlaskConical, LifeBuoy, Layers } from 'lucide-react';
 import { HomeView } from './HomeView';
@@ -29,22 +29,54 @@ export function SettingsWindow() {
   );
 
   const appWindow = getCurrentWebviewWindow();
+  const advancedDirtyRef = useRef(advancedDirty);
+  const forceCloseRef = useRef(false);
+  advancedDirtyRef.current = advancedDirty;
+
+  useEffect(() => {
+    let active = true;
+    let unlistenFn: (() => void) | null = null;
+    appWindow
+      .onCloseRequested((event) => {
+        if (advancedDirtyRef.current && !forceCloseRef.current) {
+          event.preventDefault();
+          setShowCloseConfirm(true);
+        }
+      })
+      .then((unlisten) => {
+        if (!active) {
+          unlisten();
+        } else {
+          unlistenFn = unlisten;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unlistenFn) unlistenFn();
+    };
+  }, [appWindow]);
+
   const closeWindow = async () => {
     if (advancedDirty) {
       setShowCloseConfirm(true);
       return;
     }
     try {
+      forceCloseRef.current = true;
       await appWindow.close();
     } catch (err) {
+      forceCloseRef.current = false;
       console.error('Failed to close settings window:', err);
     }
   };
   const confirmCloseWindow = async () => {
     setShowCloseConfirm(false);
     try {
+      forceCloseRef.current = true;
       await appWindow.close();
     } catch (err) {
+      forceCloseRef.current = false;
       console.error('Failed to close settings window:', err);
     }
   };
@@ -193,7 +225,7 @@ export function SettingsWindow() {
             )}
             {visitedTabs.has('connection') && (
               <div style={{ display: activeTab === 'connection' ? 'contents' : 'none' }}>
-                <LogView />
+                <LogView isActive={activeTab === 'connection'} />
               </div>
             )}
             {visitedTabs.has('dns') && (

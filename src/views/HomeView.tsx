@@ -9,6 +9,7 @@ import { translations } from '../utils/translations';
 import { CustomSelect } from '../components/CustomSelect/CustomSelect';
 import styles from './HomeView.module.css';
 import { DEFAULT_HEALTH_CHECK_TARGET } from '../types/ipc';
+import { isValidDomain, sanitizeDomainInput } from '../utils/domainValidation';
 
 type UnlistenFn = () => void;
 
@@ -47,16 +48,19 @@ export function HomeView() {
     })),
   );
 
-  const isRunning = status.variant === 'ready';
+  const isRunning = status.variant === 'ready' || status.variant === 'running';
   const t = translations[language];
+  const isTr = language === 'tr';
   const activePreset = presets.find((p) => p.id === activePresetId);
-  const presetLabel = activePreset?.label ?? activePresetId ?? 'Default';
+  const presetLabel = activePreset?.label ?? activePresetId ?? (isTr ? 'Varsayılan' : 'Default');
 
   const activeDns = selectedDnsId === 'custom'
-    ? 'Custom DNS'
-    : (dnsProviders.find(d => d.id === selectedDnsId)?.name || 'Default');
+    ? t.customDnsEntry
+    : (dnsProviders.find(d => d.id === selectedDnsId)?.name || (isTr ? 'Varsayılan' : 'Default'));
+  const notAvailableLabel = isTr ? 'Yok' : 'N/A';
 
   const [geoStatus, setGeoStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+  const [geoError, setGeoError] = useState<string | null>(null);
   const [geoData, setGeoData] = useState<{
     query: string | null;
     isp: string | null;
@@ -84,37 +88,55 @@ export function HomeView() {
   const [autostartError, setAutostartError] = useState<string | null>(null);
 
   // Remote presets state
-  const [remoteStatus, setRemoteStatus] = useState<'idle' | 'syncing' | 'offline' | 'updated'>('idle');
+  const [remoteStatus, setRemoteStatus] = useState<'idle' | 'syncing' | 'offline' | 'updated' | 'error'>('idle');
+  const [remoteError, setRemoteError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   const remoteResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const installingUpdateRef = useRef(false);
+  const geoLoadingRef = useRef(false);
+  const autostartLoadingRef = useRef(false);
 
   // Health check targets state
   const [newTarget, setNewTarget] = useState('');
+  const [targetError, setTargetError] = useState<string | null>(null);
 
   const handleAddTarget = () => {
-    let target = newTarget.trim().toLowerCase();
+    const target = sanitizeDomainInput(newTarget);
     if (!target) return;
 
     if (healthCheckTargets.length >= 5) {
       return;
     }
 
-    target = target.replace(/^(https?:\/\/)/, '').replace(/\/$/, '');
-
-    if (healthCheckTargets.includes(target)) {
-      setNewTarget('');
+    if (!isValidDomain(target)) {
+      setTargetError(
+        isTr
+          ? `“${target}” geçerli bir alan adı değil (örn. example.com).`
+          : `“${target}” is not a valid domain (e.g. example.com).`,
+      );
       return;
     }
 
+    if (healthCheckTargets.includes(target)) {
+      setTargetError(
+        isTr
+          ? `“${target}” zaten listede.`
+          : `“${target}” is already in the list.`,
+      );
+      return;
+    }
+
+    setTargetError(null);
     setHealthCheckTargets([...healthCheckTargets, target]);
     setNewTarget('');
   };
 
   const handleFetchGeoIp = async () => {
-    if (geoStatus === 'loading') return;
+    if (geoLoadingRef.current) return;
+    geoLoadingRef.current = true;
     setGeoStatus('loading');
+    setGeoError(null);
     try {
       const data = await invoke<{
         ip?: string;
@@ -125,12 +147,12 @@ export function HomeView() {
       }>('get_geoip_data');
       if (!mountedRef.current) return;
       if (!data.success) {
-        setGeoStatus('error');
-        setGeoData({ query: null, isp: null, org: null, city: null, country: null });
+        setGeoStatus((prev) => (prev === 'loading' && geoData.query ? 'loaded' : 'error'));
+        setGeoError(isTr ? 'IP bilgisi yenilenemedi.' : 'Could not refresh IP information.');
       } else {
         setGeoStatus('loaded');
         setGeoData({
-          query: data.ip ?? 'N/A',
+          query: data.ip ?? notAvailableLabel,
           isp: data.connection?.isp || null,
           org: data.connection?.org || null,
           city: data.city || null,
@@ -139,32 +161,29 @@ export function HomeView() {
       }
     } catch {
       if (!mountedRef.current) return;
-      setGeoStatus('error');
-      setGeoData({ query: null, isp: null, org: null, city: null, country: null });
+      setGeoStatus(geoData.query ? 'loaded' : 'error');
+      setGeoError(isTr ? 'IP bilgisi yenilenemedi.' : 'Could not refresh IP information.');
+    } finally {
+      geoLoadingRef.current = false;
     }
   };
 
-  const initFetched = useRef(false);
-
   useEffect(() => {
     mountedRef.current = true;
+    let active = true;
     refreshPresets();
 
-    if (!initFetched.current) {
-      initFetched.current = true;
+    invoke<{ device_model: string; os: string }>('get_system_info')
+      .then((info) => {
+        if (active) setSysInfo(info);
+      })
+      .catch(() => { });
 
-      invoke<{ device_model: string; os: string }>('get_system_info')
-        .then((info) => {
-          if (mountedRef.current) setSysInfo(info);
-        })
-        .catch(() => { });
-
-      invoke<{ version: string; body: string | null } | null>('check_for_updates')
-        .then((info) => {
-          if (mountedRef.current && info) setUpdateInfo(info);
-        })
-        .catch(() => { });
-    }
+    invoke<{ version: string; body: string | null } | null>('check_for_updates')
+      .then((info) => {
+        if (active && info) setUpdateInfo(info);
+      })
+      .catch(() => { });
 
     invoke<boolean>('check_is_elevated')
       .then((val) => {
@@ -197,7 +216,6 @@ export function HomeView() {
       .catch(() => { });
 
     const cleanupFns: UnlistenFn[] = [];
-    let active = true;
 
     const addListener = async <T,>(event: string, handler: (payload: T) => void) => {
       try {
@@ -242,13 +260,15 @@ export function HomeView() {
   const showAdminWarning = shouldShowAutostartAdminWarning(sysInfo.os, isElevated);
 
   const handleAutostartToggle = async () => {
-    if (!canManageAutostart || autostartLoading) return;
+    if (!canManageAutostart || autostartLoadingRef.current) return;
+    autostartLoadingRef.current = true;
     setAutostartLoading(true);
     setAutostartError(null);
     try {
       await invoke('set_autostart', { enabled: !autostartEnabled });
       if (!mountedRef.current) return;
-      setAutostartEnabled(!autostartEnabled);
+      const verified = await invoke<boolean>('get_autostart_status').catch(() => !autostartEnabled);
+      if (mountedRef.current) setAutostartEnabled(verified);
       invoke<boolean>('check_is_elevated')
         .then((val) => {
           if (mountedRef.current) setIsElevated(val);
@@ -257,6 +277,7 @@ export function HomeView() {
     } catch (e) {
       if (mountedRef.current) setAutostartError(String(e));
     } finally {
+      autostartLoadingRef.current = false;
       if (mountedRef.current) setAutostartLoading(false);
     }
   };
@@ -264,13 +285,29 @@ export function HomeView() {
   const handleManualSync = async () => {
     if (remoteStatus === 'syncing') return;
     setRemoteStatus('syncing');
+    setRemoteError(null);
     try {
-      await invoke('refresh_remote_presets');
+      const outcome = await invoke<string>('refresh_remote_presets');
       if (!mountedRef.current) return;
       refreshPresets();
-      setRemoteStatus('idle');
-    } catch {
-      if (mountedRef.current) setRemoteStatus('offline');
+      if (outcome && outcome !== 'unchanged') {
+        setRemoteStatus('updated');
+        if (remoteResetTimerRef.current) clearTimeout(remoteResetTimerRef.current);
+        remoteResetTimerRef.current = setTimeout(() => {
+          if (mountedRef.current) setRemoteStatus('idle');
+        }, 3000);
+      } else {
+        setRemoteStatus('idle');
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const msg = String(err);
+      if (msg.startsWith('Offline:')) {
+        setRemoteStatus('offline');
+      } else {
+        setRemoteStatus('error');
+        setRemoteError(msg);
+      }
     }
   };
 
@@ -297,7 +334,7 @@ export function HomeView() {
         ? t.checking
         : geoStatus === 'error'
           ? t.unavailable
-          : (geoData.query ?? 'N/A');
+          : (geoData.query ?? notAvailableLabel);
 
   return (
     <div className={styles.view}>
@@ -371,13 +408,13 @@ export function HomeView() {
         <div className={styles.infoRow}>
           <span>{t.ispName}</span>
           <span className={styles.truncate} style={{ color: geoData.isp ? undefined : 'var(--color-text-muted)', fontStyle: geoData.isp ? undefined : 'italic' }}>
-            {geoData.isp ?? 'N/A'}
+            {geoData.isp ?? notAvailableLabel}
           </span>
         </div>
         <div className={styles.infoRow}>
           <span>{t.org}</span>
           <span className={styles.truncate} style={{ color: geoData.org ? undefined : 'var(--color-text-muted)', fontStyle: geoData.org ? undefined : 'italic' }}>
-            {geoData.org ?? 'N/A'}
+            {geoData.org ?? notAvailableLabel}
           </span>
         </div>
         <div className={styles.infoRow}>
@@ -385,7 +422,7 @@ export function HomeView() {
           <span style={{ color: (geoData.city || geoData.country) ? undefined : 'var(--color-text-muted)', fontStyle: (geoData.city || geoData.country) ? undefined : 'italic' }}>
             {(geoData.city && geoData.country)
               ? `${geoData.city}, ${geoData.country}`
-              : (geoData.city || geoData.country || 'N/A')}
+              : (geoData.city || geoData.country || notAvailableLabel)}
           </span>
         </div>
         <div className={styles.infoRow}>
@@ -453,6 +490,11 @@ export function HomeView() {
           <span>{t.operatingSystem}</span>
           <span style={{ textTransform: 'capitalize' }}>{sysInfo.os || '...'}</span>
         </div>
+        {geoError && (
+          <p style={{ fontSize: 10, color: 'var(--color-error-light)', margin: '4px 0 0' }}>
+            {geoError}
+          </p>
+        )}
         <div className={styles.divider} />
       </motion.div>
 
@@ -543,9 +585,15 @@ export function HomeView() {
             {remoteStatus === 'offline' ? t.offline
               : remoteStatus === 'updated' ? `${t.updated}!`
               : remoteStatus === 'syncing' ? t.syncing
+              : remoteStatus === 'error' ? (isTr ? 'Hata' : 'Error')
               : t.sync}
           </button>
         </div>
+        {remoteError && (
+          <p style={{ fontSize: 10, color: 'var(--color-error-light)', margin: '4px 0 0' }}>
+            {remoteError}
+          </p>
+        )}
 
         <div className={styles.divider} />
 
@@ -579,9 +627,12 @@ export function HomeView() {
                 <span style={{ color: 'var(--color-text-primary)' }}>{target}</span>
                 <button
                   type="button"
+                  disabled={healthCheckTargets.length === 1 && healthCheckTargets[0] === DEFAULT_HEALTH_CHECK_TARGET}
                   onClick={() => {
                     if (healthCheckTargets.length <= 1) {
-                      setHealthCheckTargets([DEFAULT_HEALTH_CHECK_TARGET]);
+                      if (healthCheckTargets[0] !== DEFAULT_HEALTH_CHECK_TARGET) {
+                        setHealthCheckTargets([DEFAULT_HEALTH_CHECK_TARGET]);
+                      }
                       return;
                     }
                     setHealthCheckTargets(healthCheckTargets.filter((_, i) => i !== idx));
@@ -590,7 +641,8 @@ export function HomeView() {
                     background: 'transparent',
                     border: 'none',
                     color: 'var(--color-error)',
-                    cursor: 'pointer',
+                    cursor: healthCheckTargets.length === 1 && healthCheckTargets[0] === DEFAULT_HEALTH_CHECK_TARGET ? 'not-allowed' : 'pointer',
+                    opacity: healthCheckTargets.length === 1 && healthCheckTargets[0] === DEFAULT_HEALTH_CHECK_TARGET ? 0.35 : 1,
                     display: 'flex',
                     alignItems: 'center',
                     padding: 2
@@ -610,7 +662,10 @@ export function HomeView() {
               placeholder={healthCheckTargets.length >= 5 ? t.limitReached : t.targetPlaceholder}
               value={newTarget}
               disabled={healthCheckTargets.length >= 5}
-              onChange={(e) => setNewTarget(e.target.value)}
+              onChange={(e) => {
+                setNewTarget(e.target.value);
+                if (targetError) setTargetError(null);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') handleAddTarget();
               }}
@@ -647,6 +702,11 @@ export function HomeView() {
               <Plus size={12} />
             </button>
           </div>
+          {targetError && (
+            <p style={{ fontSize: 10, color: 'var(--color-error-light)', margin: 0 }}>
+              {targetError}
+            </p>
+          )}
         </div>
 
         <div className={styles.divider} />

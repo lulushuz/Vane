@@ -1,17 +1,25 @@
+import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { motion } from 'framer-motion';
 import { MessageSquare, Server, Code, ExternalLink } from 'lucide-react';
 import { useEngineStore } from '../store/engineStore';
+import { Toast } from '../components/Toast/Toast';
 import styles from './FeedbackView.module.css';
-
-const openUrl = (url: string) => {
-  invoke('open_url', { url }).catch((err) => {
-    console.error('Failed to open external URL:', err);
-  });
-};
 
 export function FeedbackView() {
   const language = useEngineStore((s) => s.language);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const openUrl = (url: string) => {
+    invoke('open_url', { url }).catch((err) => {
+      console.error('Failed to open external URL:', err);
+      setErrorMessage(
+        language === 'tr'
+          ? `Bağlantı açılamadı: ${err}`
+          : `Could not open link: ${err}`,
+      );
+    });
+  };
 
   return (
     <motion.div
@@ -90,6 +98,12 @@ export function FeedbackView() {
           </button>
         </div>
       </div>
+
+      <Toast
+        message={errorMessage}
+        type="error"
+        onDismiss={() => setErrorMessage(null)}
+      />
     </motion.div>
   );
 }

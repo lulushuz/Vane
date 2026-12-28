@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { ServerCrash } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
 import { Toggle } from '../ui/Toggle';
@@ -38,6 +39,8 @@ const METHOD_LABELS: Record<string, string> = {
   tamper: 'Tamper',
 };
 
+const SPLIT_METHODS = new Set(['split', 'split2', 'multisplit', 'disorder', 'multidisorder', 'fakedsplit']);
+
 export function DpiDesyncCard({ config: c, capabilities, update }: Props) {
   const language = useEngineStore((s) => s.language);
   const isTr = language === 'tr';
@@ -56,10 +59,39 @@ export function DpiDesyncCard({ config: c, capabilities, update }: Props) {
   methodOptions.push({ value: 'custom', label: isTr ? 'Özel Kombinasyon' : 'Custom Combo' });
 
   const joinedMethods = c.methods.join(',');
-  const isCustomCombo = c.methods.length > 1 || (c.methods.length === 1 && !supportedMethods.includes(c.methods[0]));
-  const selectedMethodValue = c.methods.length === 0
-    ? 'none'
-    : (isCustomCombo ? 'custom' : c.methods[0]);
+  const derivedCustomCombo = c.methods.length > 1 || (c.methods.length === 1 && !supportedMethods.includes(c.methods[0]));
+  const [customComboMode, setCustomComboMode] = useState(derivedCustomCombo);
+  const [customDraft, setCustomDraft] = useState(joinedMethods);
+
+  useEffect(() => {
+    if (derivedCustomCombo) {
+      setCustomComboMode(true);
+    }
+    const parsedDraft = customDraft
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .join(',');
+    if (parsedDraft !== joinedMethods) {
+      setCustomDraft(joinedMethods);
+      if (!derivedCustomCombo && c.methods.length <= 1) {
+        setCustomComboMode(false);
+      }
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [joinedMethods, derivedCustomCombo]);
+
+  const showCustomInput = customComboMode || derivedCustomCombo;
+  const selectedMethodValue = showCustomInput
+    ? 'custom'
+    : (c.methods.length === 0 ? 'none' : c.methods[0]);
+
+  const syncMethodsAndSplit = (nextMethods: string[]) => {
+    update('methods', nextMethods);
+    if (c.splitPosition && !nextMethods.some((m) => SPLIT_METHODS.has(m))) {
+      update('splitPosition', undefined);
+    }
+  };
 
   const anyProtocol = hasPassthroughFlag(c.passthrough, '--dpi-desync-any-protocol');
   const desyncCutoff = getPassthroughFlagValue(c.passthrough, '--dpi-desync-cutoff=');
@@ -102,27 +134,36 @@ export function DpiDesyncCard({ config: c, capabilities, update }: Props) {
               ariaLabel={isTr ? 'Genel Yöntem' : 'General Method'}
               onChange={(value) => {
                 if (value === 'none') {
-                  update('methods', []);
+                  setCustomComboMode(false);
+                  setCustomDraft('');
+                  syncMethodsAndSplit([]);
                 } else if (value === 'custom') {
-                  update('methods', c.methods.length > 0 ? c.methods : ['fake', 'multidisorder']);
+                  const initial = c.methods.length > 0 ? c.methods : ['fake', 'multidisorder'];
+                  setCustomComboMode(true);
+                  setCustomDraft(initial.join(','));
+                  syncMethodsAndSplit(initial);
                 } else {
-                  update('methods', [value]);
+                  setCustomComboMode(false);
+                  setCustomDraft(value);
+                  syncMethodsAndSplit([value]);
                 }
               }}
             />
-            {isCustomCombo && (
+            {showCustomInput && (
               <input
                 type="text"
                 className={`${styles.textInput} ${styles.mt2}`}
                 placeholder="fake,multidisorder"
                 aria-label={isTr ? 'Özel desync yöntemleri' : 'Custom desync methods'}
-                value={joinedMethods}
+                value={customDraft}
                 onChange={(e) => {
-                  const next = e.target.value
+                  const raw = e.target.value;
+                  setCustomDraft(raw);
+                  const next = raw
                     .split(',')
                     .map((item) => item.trim())
                     .filter(Boolean);
-                  update('methods', next);
+                  syncMethodsAndSplit(next);
                 }}
               />
             )}

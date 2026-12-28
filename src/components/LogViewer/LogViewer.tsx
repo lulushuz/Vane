@@ -15,12 +15,15 @@ export function LogViewer({ logs, onClear }: LogViewerProps) {
   const t = translations[language];
   const outputRef = useRef<HTMLDivElement>(null);
 
-  // Logs are prepended newest-first at index 0; scroll to top when the head entry changes.
+  // Logs are prepended newest-first at index 0; scroll to top when the head entry changes,
+  // unless the user has scrolled down to inspect older log lines.
   const latestLogId = logs[0]?.id;
   useEffect(() => {
     const el = outputRef.current;
     if (!el) return;
-    el.scrollTop = 0;
+    if (el.scrollTop <= 16) {
+      el.scrollTop = 0;
+    }
   }, [latestLogId]);
 
   return (
@@ -76,6 +79,8 @@ const TAG_STYLES: Record<string, string> = {
   'WARNING':    'tagWarn',
   'INFO':       'tagSystem',
   'BİLGİ':      'tagSystem',
+  'ADVANCED':   'tagEngine',
+  'GELİŞMİŞ':   'tagEngine',
 };
 
 const TAG_TRANSLATIONS: Record<string, Record<'tr' | 'en', string>> = {
@@ -98,6 +103,8 @@ const TAG_TRANSLATIONS: Record<string, Record<'tr' | 'en', string>> = {
   'WARNING':    { tr: 'UYARI', en: 'WARNING' },
   'INFO':       { tr: 'BİLGİ', en: 'INFO' },
   'BİLGİ':      { tr: 'BİLGİ', en: 'INFO' },
+  'ADVANCED':   { tr: 'GELİŞMİŞ', en: 'ADVANCED' },
+  'GELİŞMİŞ':   { tr: 'GELİŞMİŞ', en: 'ADVANCED' },
 };
 
 function getTagStyleKey(tag: string): string {
@@ -111,7 +118,7 @@ function getTranslatedTag(tag: string, lang: 'tr' | 'en'): string {
 
 function LogLineRow({ line }: { line: LogLine }) {
   const language = useEngineStore((s) => s.language);
-  const time = line.timestamp.toLocaleTimeString('en-US', {
+  const time = line.timestamp.toLocaleTimeString(language === 'tr' ? 'tr-TR' : 'en-US', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',

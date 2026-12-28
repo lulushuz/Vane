@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
 import { Toggle } from '../ui/Toggle';
@@ -22,7 +23,29 @@ export function SafetyCard() {
     })),
   );
 
+  const [isKillSwitchLoading, setIsKillSwitchLoading] = useState(false);
+  const [isWatchdogLoading, setIsWatchdogLoading] = useState(false);
   const t = translations[language];
+
+  const handleKillSwitch = async (next: boolean) => {
+    if (isKillSwitchLoading) return;
+    setIsKillSwitchLoading(true);
+    try {
+      await setKillSwitch(next);
+    } finally {
+      setIsKillSwitchLoading(false);
+    }
+  };
+
+  const handleWatchdog = async (next: boolean) => {
+    if (isWatchdogLoading) return;
+    setIsWatchdogLoading(true);
+    try {
+      await setWatchdog(next);
+    } finally {
+      setIsWatchdogLoading(false);
+    }
+  };
 
   return (
     <div className={styles.card}>
@@ -38,7 +61,8 @@ export function SafetyCard() {
           </div>
           <Toggle
             checked={killSwitch}
-            onChange={setKillSwitch}
+            disabled={isKillSwitchLoading}
+            onChange={(next) => void handleKillSwitch(next)}
             ariaLabel={t.dnsLeakProtection}
           />
         </div>
@@ -50,7 +74,8 @@ export function SafetyCard() {
           </div>
           <Toggle
             checked={watchdog}
-            onChange={setWatchdog}
+            disabled={isWatchdogLoading}
+            onChange={(next) => void handleWatchdog(next)}
             ariaLabel={t.watchdog}
           />
         </div>
