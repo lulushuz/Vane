@@ -105,12 +105,117 @@ describe('M6.3 — Tray-only low-RAM mode & platform uninstall hooks', () => {
     }
   });
 
-  it('limits Linux nft cleanup to real Vane-owned prefixes and families', () => {
+  it('limits Linux nft and iptables/ip6tables cleanup to real Vane-owned prefixes and passes sh -n', () => {
     for (const rel of ['packaging/linux/deb-postrm.sh', 'packaging/linux/rpm-postun.sh']) {
-      const src = fs.readFileSync(path.join(TAURI_DIR, rel), 'utf8');
+      const fullPath = path.join(TAURI_DIR, rel);
+      execFileSync('sh', ['-n', fullPath]);
+      const src = fs.readFileSync(fullPath, 'utf8');
       expect(src).toContain('ip|ip6|inet');
       expect(src).toContain('vane_tbl_*|vane_ks_*|vane_dns_nat_*');
       expect(src).not.toContain('flush ruleset');
+      expect(src).toContain('for bin_name in iptables ip6tables');
+      expect(src).toContain('clean_iptables_table_tool "$tool_bin" mangle vane_chn_');
+      expect(src).toContain('clean_iptables_table_tool "$tool_bin" filter vane_ks_');
+      expect(src).toContain('clean_iptables_table_tool "$tool_bin" nat vane_dns_nat_');
+      const flushMatches = [...src.matchAll(/\s-F(?:\s+([^\s>;&|]+))?/g)];
+      expect(flushMatches.length).toBeGreaterThan(0);
+      for (const m of flushMatches) {
+        expect(m[1]).toBe('"$chain"');
+      }
+    }
+  });
+
+  it('cleans only Vane-owned iptables/ip6tables chains on uninstall and skips cleanup on upgrade', () => {
+    if (process.platform === 'win32') return;
+
+    const cases = [
+      { rel: 'packaging/linux/deb-postrm.sh', uninstallArg: 'remove', upgradeArg: 'upgrade' },
+      { rel: 'packaging/linux/rpm-postun.sh', uninstallArg: '0', upgradeArg: '1' },
+    ];
+
+    for (const { rel, uninstallArg, upgradeArg } of cases) {
+      const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'vane-ipt-uninstall-'));
+      tempDirs.push(sandbox);
+      const binDir = path.join(sandbox, 'mockbin');
+      const fakeFs = path.join(sandbox, 'fakefs');
+      const logFile = path.join(sandbox, 'calls.log');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.mkdirSync(fakeFs, { recursive: true });
+      fs.writeFileSync(logFile, '');
+
+      const mockIptables = (toolName: string) => `#!/bin/sh
+printf '${toolName} %s\\n' "$*" >> "$VANE_MOCK_LOG"
+if [ "$3" = "-S" ] || [ "$4" = "-S" ]; then
+  case "$3" in
+    mangle)
+      printf '%s\\n' '-N vane_chn_eng1' '-N DOCKER' '-N vane_chn_bad;id' '-N vane_chn_bad extra'
+      ;;
+    filter)
+      printf '%s\\n' '-N vane_ks_inst1' '-N UFW-USER-OUTPUT' '-N vane_tbl_wrongtable'
+      ;;
+    nat)
+      printf '%s\\n' '-N vane_dns_nat_99' '-N CUSTOM_CHAIN'
+      ;;
+  esac
+  exit 0
+fi
+if [ "$4" = "-D" ]; then
+  count_file="$VANE_MOCK_LOG.${toolName}.$3.$7"
+  if [ -f "$count_file" ]; then
+    exit 1
+  fi
+  : > "$count_file"
+  exit 0
+fi
+exit 0
+`;
+      const writeExec = (name: string, body: string) => {
+        const p = path.join(binDir, name);
+        fs.writeFileSync(p, body, { mode: 0o755 });
+      };
+      writeExec('nft', '#!/bin/sh\nprintf "nft %s\\n" "$*" >> "$VANE_MOCK_LOG"\nexit 0\n');
+      writeExec('iptables', mockIptables('iptables'));
+      writeExec('ip6tables', mockIptables('ip6tables'));
+
+      const patchedScript = path.join(sandbox, path.basename(rel));
+      const original = fs.readFileSync(path.join(TAURI_DIR, rel), 'utf8');
+      const patched = original
+        .replace(/\/(?:usr\/)?sbin\//g, `${binDir}/`)
+        .replaceAll('/usr/local/libexec', `${fakeFs}/usr/local/libexec`)
+        .replaceAll('/usr/share/polkit-1', `${fakeFs}/usr/share/polkit-1`)
+        .replaceAll('/etc/polkit-1', `${fakeFs}/etc/polkit-1`)
+        .replaceAll('/var/lib/vane', `${fakeFs}/var/lib/vane`);
+      fs.writeFileSync(patchedScript, patched, { mode: 0o755 });
+
+      const env = { ...process.env, VANE_UNINSTALL_ROOT: '', VANE_MOCK_LOG: logFile };
+      execFileSync('sh', [patchedScript, upgradeArg], { env });
+      expect(fs.readFileSync(logFile, 'utf8')).toBe('');
+
+      execFileSync('sh', [patchedScript, uninstallArg], { env });
+      const log = fs.readFileSync(logFile, 'utf8');
+      for (const tool of ['iptables', 'ip6tables']) {
+        expect(log).toContain(`${tool} -w -t mangle -D OUTPUT -j vane_chn_eng1`);
+        expect(log).toContain(`${tool} -w -t mangle -F vane_chn_eng1`);
+        expect(log).toContain(`${tool} -w -t mangle -X vane_chn_eng1`);
+        expect(log).toContain(`${tool} -w -t filter -D OUTPUT -j vane_ks_inst1`);
+        expect(log).toContain(`${tool} -w -t filter -F vane_ks_inst1`);
+        expect(log).toContain(`${tool} -w -t filter -X vane_ks_inst1`);
+        expect(log).toContain(`${tool} -w -t nat -D OUTPUT -j vane_dns_nat_99`);
+        expect(log).toContain(`${tool} -w -t nat -F vane_dns_nat_99`);
+        expect(log).toContain(`${tool} -w -t nat -X vane_dns_nat_99`);
+      }
+      for (const forbidden of [
+        'DOCKER',
+        'UFW-USER-OUTPUT',
+        'CUSTOM_CHAIN',
+        'vane_chn_bad;id',
+        'vane_chn_bad',
+        'vane_tbl_wrongtable',
+      ]) {
+        expect(log).not.toContain(`-j ${forbidden}`);
+        expect(log).not.toContain(`-F ${forbidden}`);
+        expect(log).not.toContain(`-X ${forbidden}`);
+      }
     }
   });
 
