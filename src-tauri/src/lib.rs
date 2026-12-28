@@ -46,7 +46,6 @@ pub struct AppState {
     pub bypass_sync: tokio::sync::Mutex<()>,
     pub bypass_config_revision: AtomicU64,
     pub dns_sync: tokio::sync::Mutex<()>,
-    pub dns_config_revision: AtomicU64,
     pub dns_transaction_manager: std::sync::Arc<crate::dns::DnsTransactionManager>,
     pub exclusive_operations: std::sync::Arc<crate::operation::ExclusiveOperationCoordinator>,
 }
@@ -60,7 +59,6 @@ fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppSta
         bypass_sync: tokio::sync::Mutex::new(()),
         bypass_config_revision: AtomicU64::new(0),
         dns_sync: tokio::sync::Mutex::new(()),
-        dns_config_revision: AtomicU64::new(0),
         dns_transaction_manager: std::sync::Arc::new(crate::dns::DnsTransactionManager::new()),
         exclusive_operations: std::sync::Arc::new(
             crate::operation::ExclusiveOperationCoordinator::default(),
@@ -547,13 +545,11 @@ pub fn run() {
 #[cfg(test)]
 mod startup_state_tests {
     use super::*;
-    use std::sync::atomic::Ordering;
 
     #[test]
     fn startup_recovery_runs_only_after_app_state_is_managed() {
         let state = build_app_state(ConfigLoader::new(), reqwest::Client::new());
 
-        assert_eq!(state.dns_config_revision.load(Ordering::SeqCst), 0);
         assert_eq!(
             std::sync::Arc::strong_count(&state.dns_transaction_manager),
             1

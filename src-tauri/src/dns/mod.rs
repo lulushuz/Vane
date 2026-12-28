@@ -31,6 +31,5 @@ pub use runtime_config::{
 };
 pub use transaction::{
     AppliedDnsConfig, DnsApplyStage, DnsRuntimeState, DnsTransactionManager, DnsTransactionOutcome,
-    PreparedDnsConfig,
 };
 pub use watchdog::spawn_dns_watchdog;

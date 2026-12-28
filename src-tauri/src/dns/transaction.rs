@@ -252,12 +252,6 @@ pub struct AppliedDnsConfig {
     pub verification: DnsAppliedVerification,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PreparedDnsConfig {
-    pub verified: VerifiedDnsConfig,
-    pub firewall_plan: crate::dns::firewall_plan::KillSwitchPlan,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DnsApplyStage {
@@ -286,10 +280,8 @@ pub struct DnsTransactionOutcome {
     pub superseded: bool,
 }
 
-#[allow(dead_code)]
 pub struct DnsRuntimeState {
     desired: Option<VerifiedDnsConfig>,
-    prepared: Option<PreparedDnsConfig>,
     applied: Option<AppliedDnsConfig>,
     latest_requested_revision: DnsConfigRevision,
     latest_completed_revision: DnsConfigRevision,
@@ -306,7 +298,6 @@ impl DnsRuntimeState {
     pub fn new() -> Self {
         Self {
             desired: None,
-            prepared: None,
             applied: None,
             latest_requested_revision: DnsConfigRevision::new(0),
             latest_completed_revision: DnsConfigRevision::new(0),
@@ -419,32 +410,6 @@ impl DnsTransactionManager {
         tokio::task::spawn_blocking(move || crate::dns::apply_dns(&primary, &secondary))
             .await
             .map_err(|error| format!("Plain DNS apply task failed: {error}"))
-    }
-
-    pub async fn reset_plain_system_dns(
-        &self,
-        _app: &AppHandle,
-        app_state: &crate::AppState,
-    ) -> Result<crate::dns::ApplyDnsResult, String> {
-        let _guard = self.lock.lock().await;
-        if app_state
-            .forwarder
-            .lock()
-            .map(|guard| guard.is_some())
-            .unwrap_or(true)
-        {
-            return Ok(crate::dns::ApplyDnsResult {
-                success: false,
-                applied_adapters: Vec::new(),
-                error: Some(
-                    "Stop the local DNS forwarder before resetting the system DNS configuration."
-                        .into(),
-                ),
-            });
-        }
-        tokio::task::spawn_blocking(crate::dns::reset_dns_to_dhcp)
-            .await
-            .map_err(|error| format!("Plain DNS reset task failed: {error}"))
     }
 
     pub async fn apply_candidate(

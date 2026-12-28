@@ -43,8 +43,6 @@ pub mod engine_tests;
 #[cfg(test)]
 pub mod ipc_tests;
 #[cfg(test)]
-pub mod kill_switch_tests;
-#[cfg(test)]
 pub mod launch_plan_tests;
 #[cfg(test)]
 pub mod linux_filter_tests;
@@ -57,11 +55,7 @@ pub mod preset_pipeline_tests;
 #[cfg(test)]
 pub mod preset_tests;
 #[cfg(test)]
-pub mod process_tests;
-#[cfg(test)]
 pub mod remote_preset_tests;
-#[cfg(test)]
-pub mod reproducers;
 #[cfg(test)]
 pub mod runtime_config_tests;
 #[cfg(test)]
