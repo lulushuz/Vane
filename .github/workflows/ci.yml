@@ -55,7 +55,8 @@ jobs:
       - run: node scripts/release/check-version.cjs
       - run: node scripts/audit/update-artifact-manifest.js
       - run: bash -n scripts/acceptance/linux/run-all.sh
-      - run: sh -n src-tauri/src/platform/linux/assets/vane-net-helper.sh
+      - run: sh -n src-tauri/src/platform/linux/assets/vane-net-helper.sh src-tauri/packaging/linux/deb-postrm.sh src-tauri/packaging/linux/rpm-postun.sh
+      - run: npx tsc --noEmit
       - run: npm test
       - run: npm run build
 

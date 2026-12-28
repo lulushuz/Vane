@@ -35,10 +35,13 @@ export interface EventCall {
 
 export type CommandHandler = (payload?: Record<string, any>) => any | Promise<any>;
 
+export type EventCallback = (event: { event: string; payload: any }) => void;
+
 class MockIpcController {
   public calls: InvocationCall[] = [];
   public events: EventCall[] = [];
   private handlers: Map<string, CommandHandler> = new Map();
+  private listeners: Map<string, Set<EventCallback>> = new Map();
   private defaultHandler: CommandHandler | null = null;
 
   constructor() {
@@ -50,6 +53,7 @@ class MockIpcController {
     this.calls = [];
     this.events = [];
     this.handlers.clear();
+    this.listeners.clear();
     this.setupDefaults();
   }
 
@@ -113,6 +117,57 @@ class MockIpcController {
     this.handlers.set('settings_remove', () => ({}));
     this.handlers.set('export_preset', () => ({}));
     this.handlers.set('delete_custom_preset', () => ({}));
+    this.handlers.set('get_artifact_integrity_status', () => ({
+      status: 'verified',
+      target: 'LinuxX64',
+      verifiedArtifacts: 1,
+      failedArtifactId: null,
+      errorCode: null,
+      lastVerifiedAt: '1700000000',
+    }));
+    this.handlers.set('get_advanced_capabilities', () => ({
+      platform: 'linux',
+      methods: {
+        fake: { state: 'supported' },
+        split: { state: 'supported' },
+        split2: { state: 'supported' },
+        multisplit: { state: 'supported' },
+        disorder: { state: 'supported' },
+        multidisorder: { state: 'supported' },
+        syndata: { state: 'supported' },
+        rst: { state: 'supported' },
+        rstack: { state: 'supported' },
+        fakeknown: { state: 'supported' },
+        hostfake: { state: 'supported' },
+        fakedsplit: { state: 'supported' },
+        destopt: { state: 'supported' },
+        ipfrag1: { state: 'supported' },
+        ipfrag2: { state: 'supported' },
+        udplen: { state: 'supported' },
+        tamper: { state: 'supported' },
+        none: { state: 'supported' },
+      },
+      traffic: {
+        tcpFiltering: { state: 'supported' },
+        udpFiltering: { state: 'supported' },
+        customTcpPorts: { state: 'supported' },
+        customUdpPorts: { state: 'supported' },
+      },
+      options: {
+        autoTtl: { state: 'supported' },
+        fixedTtl: { state: 'supported' },
+        repeats: { state: 'supported' },
+        fooling: { state: 'supported' },
+        splitPosition: { state: 'supported' },
+        windowSize: { state: 'supported' },
+        mss: { state: 'unsupported', reason: 'Unsupported on this platform' },
+        fakePayload: { state: 'supported' },
+        fakeTlsSni: { state: 'supported' },
+        bindAddress: { state: 'supported' },
+        ipset: { state: 'supported' },
+        tpws: { state: 'supported' },
+      },
+    }));
     this.handlers.set('get_runtime_snapshot', () => ({
       stateRevision: 1,
       engineStatus: { variant: 'stopped' },
@@ -185,6 +240,42 @@ class MockIpcController {
     this.events.push({ event, payload, timestamp: Date.now() });
   }
 
+  public handleListen(event: string, callback: EventCallback): () => void {
+    let set = this.listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(event, set);
+    }
+    set.add(callback);
+    return () => {
+      const current = this.listeners.get(event);
+      if (!current) return;
+      current.delete(callback);
+      if (current.size === 0) {
+        this.listeners.delete(event);
+      }
+    };
+  }
+
+  public dispatchEvent(event: string, payload?: any): void {
+    const current = this.listeners.get(event);
+    if (!current) return;
+    for (const callback of [...current]) {
+      callback({ event, payload });
+    }
+  }
+
+  public getListenerCount(event?: string): number {
+    if (event !== undefined) {
+      return this.listeners.get(event)?.size ?? 0;
+    }
+    let total = 0;
+    for (const set of this.listeners.values()) {
+      total += set.size;
+    }
+    return total;
+  }
+
   public getCallsForCommand(command: string): InvocationCall[] {
     return this.calls.filter((c) => c.command === command);
   }
@@ -248,5 +339,6 @@ vi.mock('@tauri-apps/api/core', () => ({
 vi.mock('@tauri-apps/api/event', () => ({
   emit: (event: string, payload?: any) =>
     Promise.resolve((globalThis as any).__mockIpc?.handleEmit(event, payload)),
-  listen: () => Promise.resolve(() => {}),
+  listen: (event: string, callback: EventCallback) =>
+    Promise.resolve((globalThis as any).__mockIpc?.handleListen(event, callback) ?? (() => {})),
 }));
