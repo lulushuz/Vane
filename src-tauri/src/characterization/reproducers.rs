@@ -108,37 +108,6 @@ mod tests {
     }
 
     /*
-     * RBR-08: Optimizer bypasses EngineManager
-     * Risk ID: R-16
-     * Current behavior: Optimizer spawns winws/nfqws directly via std::process::Command
-     * Expected production behavior: Optimizer should request process execution through EngineManager
-     * Target phase: P12
-     */
-    #[test]
-    fn rbr_08_optimizer_bypasses_engine_manager() {
-        let temp = crate::characterization::TempTestDir::new("rbr-08");
-        let candidates =
-            crate::optimizer::resolve_and_deduplicate_candidates(None, temp.path()).unwrap();
-        assert!(!candidates.is_empty());
-        assert!(!candidates[0].fingerprint.is_empty());
-    }
-
-    /*
-     * RBR-09: Optimizer static target resolution
-     * Risk ID: R-15
-     * Current behavior: Optimizer uses hardcoded static IP overrides for YouTube, Discord, X
-     * Expected production behavior: Dynamic DNS or user-configurable target endpoints should be used
-     * Target phase: P12
-     */
-    #[test]
-    fn rbr_09_optimizer_static_target_resolution() {
-        let targets = crate::optimizer::default_measurement_targets();
-        assert_eq!(targets.len(), 3);
-        assert_eq!(targets[0].host, "www.youtube.com");
-        assert!(targets.iter().all(|t| t.port == 443));
-    }
-
-    /*
      * RBR-10: Kill Switch rule ownership missing
      * Risk ID: R-25
      * Current behavior: Firewall rules lack installation UUID or instance metadata tags

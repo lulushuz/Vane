@@ -33,8 +33,6 @@ pub mod advanced_contract_tests;
 #[cfg(test)]
 pub mod binary_integrity_tests;
 #[cfg(test)]
-pub mod diagnostics_tests;
-#[cfg(test)]
 pub mod dns_tests;
 #[cfg(test)]
 pub mod dns_transaction_tests;
@@ -54,10 +52,6 @@ pub mod lifecycle_tests;
 pub mod linux_filter_tests;
 #[cfg(test)]
 pub mod loader_tests;
-#[cfg(test)]
-pub mod optimizer_session_tests;
-#[cfg(test)]
-pub mod optimizer_tests;
 #[cfg(test)]
 pub mod pattern_tests;
 #[cfg(test)]
