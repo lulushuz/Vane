@@ -20,7 +20,9 @@ pub use dns_nat::{
     recover_orphan_dns_nat_rules, LinuxDnsNatGuard, PersistedLinuxDnsNatMetadata,
     LINUX_DNS_NAT_METADATA_FILE, LINUX_DNS_NAT_PREFERRED_PORT,
 };
-pub use executor::{FakeLinuxFirewallExecutor, LinuxFirewallExecutor, SystemLinuxFirewallExecutor};
+#[cfg(test)]
+pub use executor::FakeLinuxFirewallExecutor;
+pub use executor::{LinuxFirewallExecutor, SystemLinuxFirewallExecutor};
 pub use filter_intent::{LinuxFilterIntent, LinuxHostlistMode, PortRange};
 pub use filter_plan::{
     build_linux_filter_plan, LinuxFilterPlan, LinuxFirewallBackend, LinuxFirewallRule,
