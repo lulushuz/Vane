@@ -1,7 +1,7 @@
 use crate::dns::firewall_plan::{
     apply_plan_with_metadata, disable_plan_verified, execute_firewall_plan,
-    rebuild_owned_kill_switch_plan, remove_kill_switch_plan, FirewallExecutor, KillSwitchOwnership,
-    KillSwitchPlan, SystemFirewallExecutor,
+    rebuild_owned_kill_switch_plan, FirewallExecutor, KillSwitchOwnership, KillSwitchPlan,
+    SystemFirewallExecutor,
 };
 use crate::dns::forwarder_lifecycle::{
     verify_forwarder_udp_and_tcp_readiness, DnsForwarderIdentity, DnsForwarderState,
@@ -141,7 +141,7 @@ where
                 || prev_ownership.revision != new_plan.ownership.revision
             {
                 let prev_plan = rebuild_owned_kill_switch_plan(prev_ownership);
-                remove_kill_switch_plan(executor, &prev_plan).map_err(|error| {
+                executor.remove_plan(&prev_plan).map_err(|error| {
                     format!(
                         "New Kill Switch revision was applied, but removing previous revision rules failed: {error}"
                     )
@@ -151,7 +151,9 @@ where
         }
         (false, Some(prev_ownership)) => {
             let prev_plan = rebuild_owned_kill_switch_plan(prev_ownership);
-            remove_kill_switch_plan(executor, &prev_plan).map_err(|error| error.to_string())?;
+            executor
+                .remove_plan(&prev_plan)
+                .map_err(|error| error.to_string())?;
             clear_metadata()
         }
         (false, None) => {
@@ -535,7 +537,8 @@ impl DnsTransactionManager {
             crate::dns::firewall_plan::FirewallPlatform::Linux
         };
 
-        let firewall_plan = crate::dns::firewall_plan::build_kill_switch_plan(
+        #[allow(unused_mut)]
+        let mut firewall_plan = crate::dns::firewall_plan::build_kill_switch_plan(
             &inst_id,
             &instance_id,
             verified.revision,
@@ -543,6 +546,22 @@ impl DnsTransactionManager {
             platform,
             verified.kill_switch,
         );
+        #[cfg(target_os = "linux")]
+        if verified.kill_switch {
+            firewall_plan.ownership.linux_backend = tokio::task::spawn_blocking(|| {
+                let caps = crate::platform::linux::probe_linux_capabilities().ok()?;
+                if caps.nftables_available {
+                    Some("nftables".to_string())
+                } else if caps.iptables_available {
+                    Some("iptables".to_string())
+                } else {
+                    None
+                }
+            })
+            .await
+            .ok()
+            .flatten();
+        }
 
         let health_targets = crate::dns::forwarder::current_health_check_targets();
         let dns_settings = dns_settings_from_verified(&verified, health_targets);
@@ -1658,12 +1677,20 @@ mod readiness_gate_tests {
             current_primary_dns: Some("192.168.1.1".into()),
             current_secondary_dns: None,
             is_dhcp: true,
+            current_primary_dns_v6: None,
+            current_secondary_dns_v6: None,
+            is_dhcp_v6: true,
+            device: Some("eth0".into()),
         }];
         let loopback = vec![NetworkAdapter {
             name: "eth0".into(),
             current_primary_dns: Some("127.0.0.1".into()),
             current_secondary_dns: None,
             is_dhcp: false,
+            current_primary_dns_v6: Some("::1".into()),
+            current_secondary_dns_v6: None,
+            is_dhcp_v6: false,
+            device: Some("eth0".into()),
         }];
         let chosen = select_restore_snapshot(Some(&isp), &loopback);
         assert_eq!(

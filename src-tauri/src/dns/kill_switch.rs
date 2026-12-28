@@ -1,5 +1,5 @@
 use crate::dns::firewall_plan::{
-    rebuild_owned_kill_switch_plan, remove_kill_switch_plan, FirewallPlatform, KillSwitchOwnership,
+    rebuild_owned_kill_switch_plan, FirewallExecutor, FirewallPlatform, KillSwitchOwnership,
     SystemFirewallExecutor,
 };
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,8 @@ pub struct PersistedKillSwitchMetadata {
     pub dns_fingerprint: String,
     pub rule_names: Vec<String>,
     pub created_at: String,
+    #[serde(default)]
+    pub backend: Option<String>,
 }
 
 fn metadata_file_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -47,6 +49,7 @@ pub fn save_kill_switch_metadata(
         dns_fingerprint: ownership.fingerprint.as_str().to_string(),
         rule_names: ownership.rule_ids.clone(),
         created_at: format!("{now}"),
+        backend: ownership.linux_backend.clone(),
     };
 
     let bytes = serde_json::to_vec_pretty(&payload)
@@ -120,11 +123,49 @@ pub fn recover_orphan_kill_switch_rules(
         fingerprint: crate::dns::runtime_config::DnsConfigFingerprint(metadata.dns_fingerprint),
         platform: metadata.platform,
         rule_ids: metadata.rule_names,
+        linux_backend: metadata.backend,
     };
     let plan = rebuild_owned_kill_switch_plan(&ownership);
     let executor = SystemFirewallExecutor::new(ownership.platform);
-    remove_kill_switch_plan(&executor, &plan)
+    executor
+        .remove_plan(&plan)
         .map_err(|error| format!("Orphan KillSwitch cleanup failed: {error}"))?;
     clear_kill_switch_metadata(app)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_roundtrip_preserves_linux_backend_and_accepts_legacy_json() {
+        let meta = PersistedKillSwitchMetadata {
+            schema_version: 2,
+            platform: FirewallPlatform::Linux,
+            installation_id: "vn0123456789abcdef".into(),
+            instance_id: "dns-inst-1".into(),
+            dns_revision: 3,
+            dns_fingerprint: "fp".into(),
+            rule_names: vec!["r1".into()],
+            created_at: "100".into(),
+            backend: Some("iptables".into()),
+        };
+        let json = serde_json::to_string(&meta).unwrap();
+        let decoded: PersistedKillSwitchMetadata = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.backend.as_deref(), Some("iptables"));
+
+        let legacy_json = r#"{
+            "schemaVersion": 2,
+            "platform": "linux",
+            "installationId": "vn0123456789abcdef",
+            "instanceId": "dns-inst-1",
+            "dnsRevision": 3,
+            "dnsFingerprint": "fp",
+            "ruleNames": ["r1"],
+            "createdAt": "100"
+        }"#;
+        let legacy: PersistedKillSwitchMetadata = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.backend, None);
+    }
 }

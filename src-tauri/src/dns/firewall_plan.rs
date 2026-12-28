@@ -20,6 +20,28 @@ pub struct KillSwitchOwnership {
     pub fingerprint: DnsConfigFingerprint,
     pub platform: FirewallPlatform,
     pub rule_ids: Vec<String>,
+    #[serde(default)]
+    pub linux_backend: Option<String>,
+}
+
+pub fn kill_switch_linux_table_name(ownership: &KillSwitchOwnership) -> String {
+    let inst: String = ownership
+        .installation_id
+        .bytes()
+        .filter(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-')
+        .take(6)
+        .map(char::from)
+        .collect();
+    let base = if inst.is_empty() { "v".into() } else { inst };
+    let rev_part = format!("_r{}", ownership.revision.get());
+    let max_base = 20usize.saturating_sub(rev_part.len()).max(1);
+    let trimmed_base: String = base.chars().take(max_base).collect();
+    let candidate = format!("vane_ks_{trimmed_base}{rev_part}");
+    if candidate.len() <= 28 && candidate.len() >= "vane_ks_".len() + 3 {
+        candidate
+    } else {
+        format!("vane_ks_r{:02}", ownership.revision.get() % 100000)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +94,7 @@ pub fn build_kill_switch_plan(
         fingerprint: fingerprint.clone(),
         platform,
         rule_ids: names.to_vec(),
+        linux_backend: None,
     };
     if !enabled {
         return KillSwitchPlan {
@@ -139,14 +162,16 @@ pub fn build_kill_switch_plan(
 }
 
 pub fn rebuild_owned_kill_switch_plan(ownership: &KillSwitchOwnership) -> KillSwitchPlan {
-    build_kill_switch_plan(
+    let mut plan = build_kill_switch_plan(
         &ownership.installation_id,
         &ownership.instance_id,
         ownership.revision,
         &ownership.fingerprint,
         ownership.platform,
         true,
-    )
+    );
+    plan.ownership.linux_backend = ownership.linux_backend.clone();
+    plan
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,21 +210,31 @@ impl FirewallCommandRunner for SystemFirewallCommandRunner {
         #[cfg(target_os = "linux")]
         {
             let is_root = unsafe { libc::geteuid() == 0 };
-            let resolved_program = [
-                format!("/usr/sbin/{}", command.program),
-                format!("/sbin/{}", command.program),
-                format!("/usr/bin/{}", command.program),
-            ]
-            .into_iter()
-            .find(|candidate| std::path::Path::new(candidate).exists())
-            .unwrap_or_else(|| command.program.clone());
+            let is_helper = command.program == crate::platform::linux::helper::VANE_NET_HELPER_PATH;
+            let resolved_program = if is_helper {
+                command.program.clone()
+            } else {
+                [
+                    format!("/usr/sbin/{}", command.program),
+                    format!("/sbin/{}", command.program),
+                    format!("/usr/bin/{}", command.program),
+                ]
+                .into_iter()
+                .find(|candidate| std::path::Path::new(candidate).exists())
+                .unwrap_or_else(|| command.program.clone())
+            };
 
             let mut process = if !is_root
-                && matches!(
-                    command.program.as_str(),
-                    "iptables" | "ip6tables" | "nft" | "netsh"
-                ) {
-                let mut cmd = Command::new("pkexec");
+                && (is_helper
+                    || matches!(
+                        command.program.as_str(),
+                        "iptables" | "ip6tables" | "nft" | "netsh"
+                    )) {
+                let pkexec_bin = ["/usr/bin/pkexec", "/bin/pkexec"]
+                    .into_iter()
+                    .find(|candidate| std::path::Path::new(candidate).exists())
+                    .unwrap_or("pkexec");
+                let mut cmd = Command::new(pkexec_bin);
                 cmd.arg(&resolved_program).args(&command.args);
                 cmd
             } else {
@@ -257,24 +292,63 @@ pub enum FirewallExecutionError {
 
 pub trait FirewallExecutor {
     fn execute(&self, step: &FirewallStep) -> Result<(), FirewallExecutionError>;
+
+    fn apply_plan(&self, plan: &KillSwitchPlan) -> Result<Vec<FirewallStep>, FirewallExecutionError>
+    where
+        Self: Sized,
+    {
+        execute_firewall_plan(self, plan)
+    }
+
+    fn remove_plan(&self, plan: &KillSwitchPlan) -> Result<(), FirewallExecutionError>
+    where
+        Self: Sized,
+    {
+        remove_kill_switch_plan(self, plan)
+    }
 }
 
 pub struct SystemFirewallExecutor {
     platform: FirewallPlatform,
     runner: Arc<dyn FirewallCommandRunner>,
+    batched_linux: bool,
 }
 
 impl SystemFirewallExecutor {
     pub fn new(platform: FirewallPlatform) -> Self {
+        #[cfg(target_os = "linux")]
+        let batched_linux = platform == FirewallPlatform::Linux
+            && crate::platform::linux::helper::is_any_verified_net_helper_installed();
+        #[cfg(not(target_os = "linux"))]
+        let batched_linux = false;
+
         Self {
             platform,
             runner: Arc::new(SystemFirewallCommandRunner),
+            batched_linux,
         }
     }
 
     #[cfg(test)]
     fn with_runner(platform: FirewallPlatform, runner: Arc<dyn FirewallCommandRunner>) -> Self {
-        Self { platform, runner }
+        Self {
+            platform,
+            runner,
+            batched_linux: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_runner_batched(
+        platform: FirewallPlatform,
+        runner: Arc<dyn FirewallCommandRunner>,
+        batched_linux: bool,
+    ) -> Self {
+        Self {
+            platform,
+            runner,
+            batched_linux,
+        }
     }
 }
 
@@ -319,7 +393,7 @@ fn command_for(
             } else if spec.action == "block" {
                 // In Windows Firewall, 'block' overrides 'allow'. Restrict block to non-loopback
                 // IPv4 and IPv6 ranges so outbound queries to the local 127.0.0.1:53 and [::1]:53 forwarders remain permitted.
-                args.push("remoteip=1.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255,::-::0,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff".into());
+                args.push("remoteip=1.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255,::/128,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff".into());
             }
             Ok(FirewallCommandSpec {
                 program: "netsh".into(),
@@ -409,6 +483,88 @@ impl FirewallExecutor for SystemFirewallExecutor {
             ))),
         }
     }
+
+    fn apply_plan(
+        &self,
+        plan: &KillSwitchPlan,
+    ) -> Result<Vec<FirewallStep>, FirewallExecutionError> {
+        if self.platform != FirewallPlatform::Linux || !self.batched_linux {
+            return execute_firewall_plan(self, plan);
+        }
+        if plan.apply_steps.is_empty() {
+            return Ok(Vec::new());
+        }
+        let backend = resolve_linux_killswitch_backend(&plan.ownership);
+        let table = kill_switch_linux_table_name(&plan.ownership);
+        let spec = crate::platform::linux::helper::build_killswitch_apply_command(
+            backend,
+            &table,
+            plan.ownership.revision.get(),
+        )
+        .map_err(|error| FirewallExecutionError::CommandFailed(error.to_string()))?;
+        let output = self
+            .runner
+            .run(&FirewallCommandSpec {
+                program: spec.program,
+                args: spec.args,
+            })
+            .map_err(|error| FirewallExecutionError::CommandFailed(error.to_string()))?;
+        if output.exit_code == Some(0) {
+            Ok(plan.apply_steps.clone())
+        } else {
+            Err(FirewallExecutionError::CommandFailed(format!(
+                "vane-net-helper killswitch-apply failed (exit={:?}): {:?}",
+                output.exit_code,
+                stderr_summary(&output.stderr)
+            )))
+        }
+    }
+
+    fn remove_plan(&self, plan: &KillSwitchPlan) -> Result<(), FirewallExecutionError> {
+        if self.platform != FirewallPlatform::Linux || !self.batched_linux {
+            return remove_kill_switch_plan(self, plan);
+        }
+        let backend = resolve_linux_killswitch_backend(&plan.ownership);
+        let table = kill_switch_linux_table_name(&plan.ownership);
+        let spec = crate::platform::linux::helper::build_killswitch_cleanup_command(
+            backend,
+            &table,
+            plan.ownership.revision.get(),
+        )
+        .map_err(|error| FirewallExecutionError::CommandFailed(error.to_string()))?;
+        let output = self
+            .runner
+            .run(&FirewallCommandSpec {
+                program: spec.program,
+                args: spec.args,
+            })
+            .map_err(|error| FirewallExecutionError::CommandFailed(error.to_string()))?;
+        if output.exit_code == Some(0) {
+            Ok(())
+        } else {
+            Err(FirewallExecutionError::RemovalFailed {
+                failures: vec![format!(
+                    "vane-net-helper killswitch-cleanup failed (exit={:?}): {:?}",
+                    output.exit_code,
+                    stderr_summary(&output.stderr)
+                )],
+            })
+        }
+    }
+}
+
+fn resolve_linux_killswitch_backend(
+    ownership: &KillSwitchOwnership,
+) -> crate::platform::linux::LinuxFirewallBackend {
+    match ownership.linux_backend.as_deref() {
+        Some("iptables") => crate::platform::linux::LinuxFirewallBackend::Iptables,
+        Some("nftables") => crate::platform::linux::LinuxFirewallBackend::Nftables,
+        _ => crate::platform::linux::probe_linux_capabilities()
+            .ok()
+            .filter(|caps| !caps.nftables_available && caps.iptables_available)
+            .map(|_| crate::platform::linux::LinuxFirewallBackend::Iptables)
+            .unwrap_or(crate::platform::linux::LinuxFirewallBackend::Nftables),
+    }
 }
 
 fn inverse(step: &FirewallStep) -> FirewallStep {
@@ -475,9 +631,9 @@ where
     E: FirewallExecutor,
     S: FnOnce(&KillSwitchOwnership) -> Result<(), String>,
 {
-    let applied = execute_firewall_plan(executor, plan)?;
+    let applied = executor.apply_plan(plan)?;
     if let Err(metadata_error) = save_metadata(&plan.ownership) {
-        return match remove_kill_switch_plan(executor, plan) {
+        return match executor.remove_plan(plan) {
             Ok(()) => Err(FirewallExecutionError::MetadataTransactionFailed(
                 metadata_error,
             )),
@@ -500,7 +656,7 @@ where
     C: FnOnce() -> Result<(), String>,
     A: FnOnce(),
 {
-    remove_kill_switch_plan(executor, plan)?;
+    executor.remove_plan(plan)?;
     clear_metadata().map_err(FirewallExecutionError::MetadataTransactionFailed)?;
     clear_applied();
     Ok(())
@@ -917,5 +1073,47 @@ mod tests {
         let firewall_and_metadata =
             apply_plan_with_metadata(&executor, &plan(FirewallPlatform::Linux), |_| Ok(()));
         assert!(forwarder_ready && firewall_and_metadata.is_ok());
+    }
+
+    #[test]
+    fn windows_block_rule_uses_valid_ipv6_non_loopback_range() {
+        let command = command_for(
+            FirewallPlatform::Windows,
+            &plan(FirewallPlatform::Windows).apply_steps[2],
+        )
+        .unwrap();
+        let remoteip = command
+            .args
+            .iter()
+            .find(|arg| arg.starts_with("remoteip="))
+            .unwrap();
+        assert!(!remoteip.contains("::-::0"));
+        assert!(remoteip.contains("::/128,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"));
+    }
+
+    #[test]
+    fn linux_batched_kill_switch_uses_single_typed_helper_call() {
+        let mut p = plan(FirewallPlatform::Linux);
+        p.ownership.linux_backend = Some("iptables".into());
+        let table = kill_switch_linux_table_name(&p.ownership);
+        assert!(crate::platform::linux::helper::is_valid_killswitch_table_name(&table));
+
+        let runner = Arc::new(FakeRunner::new(vec![
+            output(Some(0), ""),
+            output(Some(0), ""),
+        ]));
+        let executor = SystemFirewallExecutor::with_runner_batched(
+            FirewallPlatform::Linux,
+            runner.clone(),
+            true,
+        );
+        executor.apply_plan(&p).unwrap();
+        executor.remove_plan(&p).unwrap();
+        let cmds = runner.commands();
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds[0].args[0], "killswitch-apply");
+        assert_eq!(cmds[0].args[1], "iptables");
+        assert_eq!(cmds[1].args[0], "killswitch-cleanup");
+        assert_eq!(cmds[1].args[1], "iptables");
     }
 }
