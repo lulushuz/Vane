@@ -94,6 +94,24 @@ export function validateImportedPreset(raw: unknown, language: 'tr' | 'en' = 'tr
   const description =
     typeof obj.description === 'string' ? obj.description.slice(0, 256) : '';
 
+  let priority = 10;
+  if (typeof obj.priority !== 'undefined') {
+    if (
+      typeof obj.priority !== 'number'
+      || !Number.isFinite(obj.priority)
+      || !Number.isInteger(obj.priority)
+      || obj.priority < 0
+    ) {
+      return {
+        ok: false,
+        error: isTr
+          ? 'Preset önceliği negatif olmayan bir tam sayı olmalıdır.'
+          : 'Preset priority must be a non-negative integer.',
+      };
+    }
+    priority = Math.min(obj.priority, 100);
+  }
+
   const preset: Preset = {
     id: '', // caller must set ID via slugify()
     label,
@@ -101,7 +119,7 @@ export function validateImportedPreset(raw: unknown, language: 'tr' | 'en' = 'tr
     icon: typeof obj.icon === 'string' ? obj.icon.slice(0, 8) : 'custom',
     args: obj.args as string[],
     isCustom: true,
-    priority: typeof obj.priority === 'number' ? Math.min(obj.priority, 100) : 10,
+    priority,
     category: 'custom',
   };
 

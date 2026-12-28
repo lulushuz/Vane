@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
 import { X, Plus, AlertTriangle, Info } from 'lucide-react';
@@ -6,6 +6,7 @@ import { translations } from '../utils/translations';
 import { motion, AnimatePresence } from 'framer-motion';
 import styles from './PatternView.module.css';
 import { CustomSelect } from '../components/CustomSelect/CustomSelect';
+import { Toast } from '../components/Toast/Toast';
 import { isValidDomain, sanitizeDomainInput } from '../utils/domainValidation';
 
 export function PatternView() {
@@ -17,6 +18,7 @@ export function PatternView() {
     setWhitelistDomains,
     setBlacklistDomains,
     appendLog,
+    logs,
     language,
   } = useEngineStore(
     useShallow((s) => ({
@@ -27,6 +29,7 @@ export function PatternView() {
       setWhitelistDomains: s.setWhitelistDomains,
       setBlacklistDomains: s.setBlacklistDomains,
       appendLog: s.appendLog,
+      logs: s.logs,
       language: s.language,
     })),
   );
@@ -36,12 +39,32 @@ export function PatternView() {
 
   const [newDomain, setNewDomain] = useState('');
   const [inputError, setInputError] = useState<string | null>(null);
+  const [syncErrorToast, setSyncErrorToast] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'all' | 'whitelist' | 'blacklist'>(bypassMode);
+  const lastSeenLogIdRef = useRef<string | null>(logs[0]?.id ?? null);
+
+  useEffect(() => {
+    const latest = logs[0];
+    if (!latest || latest.id === lastSeenLogIdRef.current) return;
+    lastSeenLogIdRef.current = latest.id;
+    if (
+      latest.level === 'error'
+      && (
+        latest.content.startsWith('[ERROR] Desen ayarı')
+        || latest.content.startsWith('[ERROR] Pattern setting')
+        || latest.content.startsWith('[ERROR] Yapılandırma #')
+        || latest.content.startsWith('[ERROR] Configuration #')
+      )
+    ) {
+      setSyncErrorToast(latest.content.replace(/^\[ERROR\]\s*/, ''));
+    }
+  }, [logs]);
 
   useEffect(() => {
     setViewMode((prev) => {
-      // Keep the empty whitelist draft open so users can add their first domain cleanly.
-      if (prev === 'whitelist' && bypassMode === 'all' && whitelistDomains.length === 0) {
+      // Keep the empty whitelist draft open so users can add their first domain cleanly,
+      // whether switching from 'all' or from 'blacklist'.
+      if (prev === 'whitelist' && whitelistDomains.length === 0 && bypassMode !== 'whitelist') {
         return prev;
       }
       return bypassMode;
@@ -158,9 +181,13 @@ export function PatternView() {
               <div className={styles.infoBanner}>
                 <Info size={14} aria-hidden="true" />
                 <span>
-                  {isTr
-                    ? 'Beyaz liste modunu etkinleştirmek için en az bir alan adı ekleyin. Şu an tüm siteler aktif.'
-                    : 'Add at least one domain to activate Whitelist mode. All sites are currently active.'}
+                  {bypassMode === 'blacklist'
+                    ? (isTr
+                        ? 'Beyaz liste modunu etkinleştirmek için en az bir alan adı ekleyin. Şu an kara liste modu aktif.'
+                        : 'Add at least one domain to activate Whitelist mode. Blacklist mode is currently active.')
+                    : (isTr
+                        ? 'Beyaz liste modunu etkinleştirmek için en az bir alan adı ekleyin. Şu an tüm siteler aktif.'
+                        : 'Add at least one domain to activate Whitelist mode. All sites are currently active.')}
                 </span>
               </div>
             )}
@@ -234,6 +261,11 @@ export function PatternView() {
           </motion.section>
         )}
       </AnimatePresence>
+      <Toast
+        message={syncErrorToast}
+        type="error"
+        onDismiss={() => setSyncErrorToast(null)}
+      />
     </motion.div>
   );
 }

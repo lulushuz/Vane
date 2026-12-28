@@ -18,7 +18,8 @@ import {
 function isValidPlainDnsIpv4(raw: string): boolean {
   const parts = raw.trim().split('.');
   if (parts.length !== 4) return false;
-  const nums = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : -1));
+  // Reject leading zeros (e.g. "01") to match Rust Ipv4Addr::from_str.
+  const nums = parts.map((part) => (/^(?:0|[1-9]\d{0,2})$/.test(part) ? Number(part) : -1));
   if (nums.some((n) => n < 0 || n > 255)) return false;
   const [a, b, c, d] = nums;
   if (a === 0 && b === 0 && c === 0 && d === 0) return false;
@@ -227,6 +228,8 @@ export function DnsView() {
 
   const stopActiveForwarderIfNeeded = async (): Promise<boolean> => {
     if (!isForwarderActive) return true;
+    if (!transactionGate.current.tryEnter()) return false;
+    setIsForwarderLoading(true);
     try {
       setDnsForwarderEnabled(false);
       setForwarder((prev) => (prev ? { ...prev, active: false } : null));
@@ -239,12 +242,20 @@ export function DnsView() {
         : '[DNS] The local forwarder was stopped and the previous DNS restored before changing the system DNS provider.', 'info');
       return true;
     } catch (error) {
+      const actual = await invoke<ForwarderStatus>('get_doh_forwarder_status').catch(() => null);
+      if (actual) {
+        setForwarder(actual);
+        setDnsForwarderEnabled(actual.active);
+      }
       const msg = language === 'tr'
         ? `DNS sağlayıcısı değiştirilmedi; yönlendirici güvenli biçimde durdurulamadı: ${error}`
         : `DNS provider was not changed because the forwarder could not be stopped safely: ${error}`;
       appendLog(`[ERROR] ${msg}`, 'error');
       setToast({ message: msg, type: 'error' });
       return false;
+    } finally {
+      setIsForwarderLoading(false);
+      transactionGate.current.leave();
     }
   };
 
@@ -307,7 +318,7 @@ export function DnsView() {
       setCustomEditorOpen(true);
       return;
     }
-    if (id === selectedId) return;
+    if (id === selectedId && !isForwarderActive && dnsSynced) return;
     if (!(await stopActiveForwarderIfNeeded())) return;
     if (await saveToBackend(id)) setCustomEditorOpen(false);
   };

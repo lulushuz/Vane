@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { LayoutDashboard, Scroll, DatabaseZap, FlaskConical, LifeBuoy, Layers } from 'lucide-react';
 import { HomeView } from './HomeView';
@@ -11,6 +11,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog/ConfirmDialog';
 import { Toast } from '../components/Toast/Toast';
 import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
+import { ipcSyncCoordinator } from '../services/ipcSyncCoordinator';
 import { translations } from '../utils/translations';
 import styles from './SettingsWindow.module.css';
 
@@ -28,7 +29,7 @@ export function SettingsWindow() {
     })),
   );
 
-  const appWindow = getCurrentWebviewWindow();
+  const appWindow = useMemo(() => getCurrentWebviewWindow(), []);
   const advancedDirtyRef = useRef(advancedDirty);
   const forceCloseRef = useRef(false);
   advancedDirtyRef.current = advancedDirty;
@@ -41,7 +42,9 @@ export function SettingsWindow() {
         if (advancedDirtyRef.current && !forceCloseRef.current) {
           event.preventDefault();
           setShowCloseConfirm(true);
+          return;
         }
+        ipcSyncCoordinator.flushPendingSyncs();
       })
       .then((unlisten) => {
         if (!active) {
@@ -63,6 +66,7 @@ export function SettingsWindow() {
       return;
     }
     try {
+      ipcSyncCoordinator.flushPendingSyncs();
       forceCloseRef.current = true;
       await appWindow.close();
     } catch (err) {
@@ -73,6 +77,7 @@ export function SettingsWindow() {
   const confirmCloseWindow = async () => {
     setShowCloseConfirm(false);
     try {
+      ipcSyncCoordinator.flushPendingSyncs();
       forceCloseRef.current = true;
       await appWindow.close();
     } catch (err) {

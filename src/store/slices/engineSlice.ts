@@ -59,7 +59,13 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
 
   deletePreset: async (presetId: string) => {
     try {
-      if (get().activePresetId === presetId && get().status.variant === 'ready') {
+      const activeVariant = get().status.variant;
+      const isEngineActive =
+        activeVariant === 'ready'
+        || activeVariant === 'starting'
+        || activeVariant === 'waitingForReadiness'
+        || activeVariant === 'running';
+      if (get().activePresetId === presetId && isEngineActive) {
         await get().stopEngine();
       }
       await invoke('delete_custom_preset', { presetId });
@@ -68,9 +74,10 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
         await get().setActivePreset('default');
       }
     } catch (err) {
-      console.error('Preset silinemedi:', err);
-      get().appendLog(`[ERROR] Preset deletion failed: ${err}`, 'error');
-      throw err;
+      const normalized = normalizeIpcError(err);
+      console.error('Preset silinemedi:', normalized.message);
+      get().appendLog(`[ERROR] Preset deletion failed: ${normalized.message}`, 'error');
+      throw new Error(normalized.message);
     }
   },
 

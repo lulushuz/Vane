@@ -18,6 +18,7 @@ import type { AdvancedCapabilities, VerifiedAdvancedConfig } from '../types/adva
 import { prepareImportedPreset, resolveSafeCustomPresetId } from '../utils/presetHelpers';
 import type { Preset } from '../types/engine';
 import { translations } from '../utils/translations';
+import { normalizeIpcError } from '../types/ipc';
 import { ConfirmDialog } from '../components/ConfirmDialog/ConfirmDialog';
 import { Toast } from '../components/Toast/Toast';
 
@@ -101,15 +102,30 @@ export function AdvancedView() {
   }, [appendLog]);
 
   const applyPresetSwitch = async (newId: string) => {
-    await setActivePreset(newId);
-    if (isRunning) {
-      await stopEngine();
-      await startEngine(newId);
+    if (isApplying) return;
+    setIsApplying(true);
+    try {
+      await setActivePreset(newId);
+      if (isRunning) {
+        await stopEngine();
+        if (useEngineStore.getState().status.variant === 'error') {
+          setToast({
+            message: language === 'tr'
+              ? 'Motor durdurulamadığı için yeni profil başlatılmadı.'
+              : 'Could not stop the engine; the new preset was not started.',
+            type: 'error',
+          });
+          return;
+        }
+        await startEngine(newId);
+      }
+    } finally {
+      setIsApplying(false);
     }
   };
 
   const handlePresetSelect = async (newId: string) => {
-    if (newId === activePresetId) return;
+    if (newId === activePresetId || isApplying) return;
     if (isDirty) {
       setPendingDiscardAction({ kind: 'switch', presetId: newId });
       return;
@@ -121,6 +137,7 @@ export function AdvancedView() {
     const action = pendingDiscardAction;
     setPendingDiscardAction(null);
     if (!action) return;
+    setAdvancedConfig(snapshot);
     setIsDirty(false);
     isDirtyRef.current = false;
     setIsReset(false);
@@ -202,16 +219,22 @@ export function AdvancedView() {
     return result.config;
   };
 
-  const buildPreset = (name: string): Preset => ({
-    id: resolveSafeCustomPresetId(name, presets),
-    label: name,
-    description: 'Custom configuration created from the Advanced tab.',
-    icon: 'settings',
-    args: serializeVerifiedAdvancedConfig(validateCurrentConfig()),
-    isCustom: true,
-    priority: 10,
-    category: 'custom',
-  });
+  const buildPreset = (name: string): Preset => {
+    const trimmed = name.trim();
+    const id = activePreset?.isCustom && trimmed === activePreset.label
+      ? activePreset.id
+      : resolveSafeCustomPresetId(trimmed, presets);
+    return {
+      id,
+      label: trimmed,
+      description: 'Custom configuration created from the Advanced tab.',
+      icon: 'settings',
+      args: serializeVerifiedAdvancedConfig(validateCurrentConfig()),
+      isCustom: true,
+      priority: 10,
+      category: 'custom',
+    };
+  };
 
   const handleSave = async () => {
     if (!profileName.trim()) return;
@@ -219,11 +242,17 @@ export function AdvancedView() {
     try {
       if (isReset && !activePreset?.isCustom) {
         loadedPresetKeyRef.current = null;
-        await setActivePreset('default');
-        setSnapshot(DEFAULT_ADVANCED_CANDIDATE);
         setIsDirty(false);
+        isDirtyRef.current = false;
         setIsReset(false);
-        if (isRunning) { await stopEngine(); await startEngine('default'); }
+        setSnapshot(DEFAULT_ADVANCED_CANDIDATE);
+        await setActivePreset('default');
+        if (isRunning) {
+          await stopEngine();
+          if (useEngineStore.getState().status.variant !== 'error') {
+            await startEngine('default');
+          }
+        }
         appendLog(language === 'tr'
           ? '[ADVANCED] Varsayılan profil geri yüklendi.'
           : '[ADVANCED] Default profile restored.', 'info');
@@ -247,7 +276,12 @@ export function AdvancedView() {
       setSnapshot(advancedConfig);
       setIsDirty(false);
       setIsReset(false);
-      if (isRunning) { await stopEngine(); await startEngine(newPreset.id); }
+      if (isRunning) {
+        await stopEngine();
+        if (useEngineStore.getState().status.variant !== 'error') {
+          await startEngine(newPreset.id);
+        }
+      }
       appendLog(language === 'tr'
         ? `[ADVANCED] “${newPreset.label}” profili doğrulandı, atomik olarak kaydedildi ve seçildi.`
         : `[ADVANCED] Profile “${newPreset.label}” was validated, saved atomically, and selected.`, 'info');
@@ -259,7 +293,7 @@ export function AdvancedView() {
       });
     } catch (e) {
       console.error('Save error:', e);
-      const errMsg = e instanceof Error ? e.message : String(e);
+      const errMsg = normalizeIpcError(e).message;
       appendLog(language === 'tr'
         ? `[ERROR] Gelişmiş ayarlar doğrulanamadı ve motora gönderilmedi: ${errMsg}`
         : `[ERROR] Advanced settings failed validation and were not sent to the engine: ${errMsg}`, 'error');
@@ -290,7 +324,7 @@ export function AdvancedView() {
       setIsReset(false);
     } catch (err) {
       console.error('Delete error:', err);
-      const errMsg = err instanceof Error ? err.message : String(err);
+      const errMsg = normalizeIpcError(err).message;
       setToast({
         message: language === 'tr' ? `Profil silinemedi: ${errMsg}` : `Failed to delete preset: ${errMsg}`,
         type: 'error',
@@ -301,9 +335,12 @@ export function AdvancedView() {
   };
 
   const handleExport = async () => {
-    if (!profileName.trim()) return;
+    const exportLabel = activePreset?.isCustom
+      ? profileName.trim()
+      : (activePreset?.label || profileName.trim());
+    if (!exportLabel) return;
     try {
-      const preset = buildPreset(profileName.trim());
+      const preset = buildPreset(exportLabel);
       const jsonStr = JSON.stringify(preset, null, 2);
       const filePath = await save({
         filters: [{
@@ -327,7 +364,7 @@ export function AdvancedView() {
         });
       }
     } catch (e) {
-      const errMsg = e instanceof Error ? e.message : String(e);
+      const errMsg = normalizeIpcError(e).message;
       appendLog(`Export error: ${errMsg}`, 'error');
       setToast({
         message: language === 'tr'
@@ -341,7 +378,8 @@ export function AdvancedView() {
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    e.target.value = '';
+    if (!file || isApplying) return;
 
     const reader = new FileReader();
     reader.onerror = () => {
@@ -352,10 +390,11 @@ export function AdvancedView() {
       setToast({ message: failReadMsg, type: 'error' });
     };
     reader.onload = async (event) => {
+      setIsApplying(true);
       try {
         if (!capabilities) throw new Error('Advanced capabilities are not available');
         const rawJson = JSON.parse(event.target?.result as string);
-        const prepared = prepareImportedPreset(rawJson, capabilities, presets);
+        const prepared = prepareImportedPreset(rawJson, capabilities, presets, language);
         if (!prepared.ok) {
           const invalidMsg = language === 'tr'
             ? `Geçersiz veya güvenli olmayan profil: ${prepared.error}`
@@ -391,7 +430,12 @@ export function AdvancedView() {
           type: 'success',
         });
 
-        if (isRunning) { await stopEngine(); await startEngine(prepared.preset.id); }
+        if (isRunning) {
+          await stopEngine();
+          if (useEngineStore.getState().status.variant !== 'error') {
+            await startEngine(prepared.preset.id);
+          }
+        }
       } catch (err) {
         console.error('Import error:', err);
         const failReadMsg = language === 'tr'
@@ -399,6 +443,8 @@ export function AdvancedView() {
           : 'Failed to read the file. Please select a valid .vane or JSON preset.';
         appendLog(`[ERROR] ${failReadMsg}`, 'error');
         setToast({ message: failReadMsg, type: 'error' });
+      } finally {
+        setIsApplying(false);
       }
     };
     reader.readAsText(file);

@@ -58,7 +58,6 @@ export function EngineHealthBadge() {
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasRetriedRef = useRef(false);
   const isCheckingRef = useRef(false);
-  const lastCheckTime = useRef<number>(0);
   const mountedRef = useRef(true);
   const requestIdRef = useRef(0);
   const runCheckRef = useRef<(isManual?: boolean) => Promise<void>>(async () => {});
@@ -74,11 +73,13 @@ export function EngineHealthBadge() {
     };
   }, []);
 
+  const lastManualCheckTime = useRef<number>(0);
+
   const runCheck = async (isManual = false) => {
     if (isCheckingRef.current) return;
 
     const now = Date.now();
-    if (isManual && now - lastCheckTime.current < MANUAL_CHECK_COOLDOWN_MS) {
+    if (isManual && now - lastManualCheckTime.current < MANUAL_CHECK_COOLDOWN_MS) {
       return;
     }
 
@@ -90,7 +91,9 @@ export function EngineHealthBadge() {
     const currentId = ++requestIdRef.current;
     isCheckingRef.current = true;
     setIsChecking(true);
-    lastCheckTime.current = now;
+    if (isManual) {
+      lastManualCheckTime.current = now;
+    }
 
     let targetsToCheck = healthCheckTargets;
     const isDefaultTarget =
@@ -106,7 +109,9 @@ export function EngineHealthBadge() {
       });
       if (!mountedRef.current || requestIdRef.current !== currentId) return;
       setHealth(result);
-      if (!result.healthy && !hasRetriedRef.current && !isManual) {
+      if (result.healthy) {
+        hasRetriedRef.current = false;
+      } else if (!hasRetriedRef.current && !isManual) {
         hasRetriedRef.current = true;
         retryTimerRef.current = setTimeout(() => {
           retryTimerRef.current = null;
@@ -176,10 +181,24 @@ export function EngineHealthBadge() {
     };
   }, [isRunning, healthCheckTargets, bypassMode, whitelistKey]);
 
-  if (!isRunning || !health) {
+  if (!isRunning) {
     return (
       <div className={`${styles.badge} ${styles.disconnected}`}>
         {presetLabel}
+      </div>
+    );
+  }
+
+  if (!health) {
+    return (
+      <div className={`${styles.badge} ${styles.disconnected}`}>
+        {isChecking ? (
+          <>
+            {presetLabel} | <span className={styles.spinner} />
+          </>
+        ) : (
+          presetLabel
+        )}
       </div>
     );
   }

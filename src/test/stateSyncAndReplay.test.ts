@@ -117,6 +117,6 @@ describe('Wave B1 — State Sync, Replay & Cross-Window Correctness', () => {
     expect(commands.indexOf('stop_engine')).toBeLessThan(commands.indexOf('delete_custom_preset'));
 
     mockIpc.registerError('delete_custom_preset', 'Permission denied');
-    await expect(useEngineStore.getState().deletePreset('custom-2')).rejects.toBe('Permission denied');
+    await expect(useEngineStore.getState().deletePreset('custom-2')).rejects.toThrow('Permission denied');
   });
 });

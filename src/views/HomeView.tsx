@@ -61,7 +61,7 @@ export function HomeView() {
   const notAvailableLabel = isTr ? 'Yok' : 'N/A';
 
   const [geoStatus, setGeoStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
-  const [geoError, setGeoError] = useState<string | null>(null);
+  const [geoErrorKey, setGeoErrorKey] = useState<'refreshFailed' | null>(null);
   const [geoData, setGeoData] = useState<{
     query: string | null;
     isp: string | null;
@@ -79,6 +79,7 @@ export function HomeView() {
   // Update notification state
   const [updateInfo, setUpdateInfo] = useState<{ version: string; body: string | null } | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [sysInfo, setSysInfo] = useState({ device_model: '', os: '' });
   const [showIp, setShowIp] = useState(false);
 
@@ -100,7 +101,7 @@ export function HomeView() {
 
   // Health check targets state
   const [newTarget, setNewTarget] = useState('');
-  const [targetError, setTargetError] = useState<string | null>(null);
+  const [targetError, setTargetError] = useState<{ kind: 'invalid' | 'duplicate'; value: string } | null>(null);
 
   const handleAddTarget = () => {
     const target = sanitizeDomainInput(newTarget);
@@ -111,20 +112,12 @@ export function HomeView() {
     }
 
     if (!isValidDomain(target)) {
-      setTargetError(
-        isTr
-          ? `“${target}” geçerli bir alan adı değil (örn. example.com).`
-          : `“${target}” is not a valid domain (e.g. example.com).`,
-      );
+      setTargetError({ kind: 'invalid', value: target });
       return;
     }
 
     if (healthCheckTargets.includes(target)) {
-      setTargetError(
-        isTr
-          ? `“${target}” zaten listede.`
-          : `“${target}” is already in the list.`,
-      );
+      setTargetError({ kind: 'duplicate', value: target });
       return;
     }
 
@@ -137,7 +130,7 @@ export function HomeView() {
     if (geoLoadingRef.current) return;
     geoLoadingRef.current = true;
     setGeoStatus('loading');
-    setGeoError(null);
+    setGeoErrorKey(null);
     try {
       const data = await invoke<{
         ip?: string;
@@ -149,11 +142,11 @@ export function HomeView() {
       if (!mountedRef.current) return;
       if (!data.success) {
         setGeoStatus((prev) => (prev === 'loading' && geoData.query ? 'loaded' : 'error'));
-        setGeoError(isTr ? 'IP bilgisi yenilenemedi.' : 'Could not refresh IP information.');
+        setGeoErrorKey('refreshFailed');
       } else {
         setGeoStatus('loaded');
         setGeoData({
-          query: data.ip ?? notAvailableLabel,
+          query: data.ip ?? null,
           isp: data.connection?.isp || null,
           org: data.connection?.org || null,
           city: data.city || null,
@@ -163,7 +156,7 @@ export function HomeView() {
     } catch {
       if (!mountedRef.current) return;
       setGeoStatus(geoData.query ? 'loaded' : 'error');
-      setGeoError(isTr ? 'IP bilgisi yenilenemedi.' : 'Could not refresh IP information.');
+      setGeoErrorKey('refreshFailed');
     } finally {
       geoLoadingRef.current = false;
     }
@@ -234,7 +227,6 @@ export function HomeView() {
     void addListener('remote_presets_updated', () => {
       if (!mountedRef.current) return;
       setRemoteStatus('updated');
-      refreshPresets();
       if (remoteResetTimerRef.current) clearTimeout(remoteResetTimerRef.current);
       remoteResetTimerRef.current = setTimeout(() => {
         if (mountedRef.current) setRemoteStatus('idle');
@@ -318,11 +310,15 @@ export function HomeView() {
     if (installingUpdateRef.current) return;
     installingUpdateRef.current = true;
     setInstallingUpdate(true);
+    setUpdateError(null);
     try {
       await invoke('install_update');
     } catch (e) {
       console.error('Failed to install update:', e);
-      if (mountedRef.current) setInstallingUpdate(false);
+      if (mountedRef.current) {
+        setInstallingUpdate(false);
+        setUpdateError(String(e));
+      }
     } finally {
       installingUpdateRef.current = false;
     }
@@ -337,13 +333,27 @@ export function HomeView() {
           ? t.unavailable
           : (geoData.query ?? notAvailableLabel);
 
+  const geoErrorMessage = geoErrorKey === 'refreshFailed'
+    ? (isTr ? 'IP bilgisi yenilenemedi.' : 'Could not refresh IP information.')
+    : null;
+
+  const targetErrorMessage = targetError
+    ? targetError.kind === 'invalid'
+      ? (isTr
+          ? `“${targetError.value}” geçerli bir alan adı değil (örn. example.com).`
+          : `“${targetError.value}” is not a valid domain (e.g. example.com).`)
+      : (isTr
+          ? `“${targetError.value}” zaten listede.`
+          : `“${targetError.value}” is already in the list.`)
+    : null;
+
   return (
     <div className={styles.view}>
       {/* ─── Güncelleme Bildirim Banner'ı ─────────────────────────── */}
       {updateInfo && (
         <div className={styles.updateBanner}>
           <span className={styles.updateText}>
-            <Download size={12} aria-hidden="true" />
+            {installingUpdate ? <RefreshCw size={12} className={styles.spinIcon} aria-hidden="true" /> : <Download size={12} aria-hidden="true" />}
             {t.newVersionAvailable} <strong className={styles.updateVersion}>v{updateInfo.version}</strong>
           </span>
           <div className={styles.updateActions}>
@@ -353,11 +363,14 @@ export function HomeView() {
               disabled={installingUpdate}
               className={styles.updateBtn}
             >
-              {t.update}
+              {installingUpdate ? (isTr ? 'Yükleniyor...' : 'Installing...') : t.update}
             </button>
             <button
               type="button"
-              onClick={() => setUpdateInfo(null)}
+              onClick={() => {
+                setUpdateError(null);
+                setUpdateInfo(null);
+              }}
               disabled={installingUpdate}
               className={styles.updateCloseBtn}
               title={t.close}
@@ -367,6 +380,11 @@ export function HomeView() {
             </button>
           </div>
         </div>
+      )}
+      {updateError && (
+        <p className={styles.errorNote} role="alert">
+          {isTr ? `Güncelleme yüklenemedi: ${updateError}` : `Update installation failed: ${updateError}`}
+        </p>
       )}
 
       <motion.div
@@ -465,9 +483,9 @@ export function HomeView() {
           <span>{t.operatingSystem}</span>
           <span className={styles.capitalize}>{sysInfo.os || '...'}</span>
         </div>
-        {geoError && (
+        {geoErrorMessage && (
           <p className={styles.errorNote}>
-            {geoError}
+            {geoErrorMessage}
           </p>
         )}
       </motion.div>
@@ -560,7 +578,7 @@ export function HomeView() {
 
           <div className={styles.targetsList}>
             {healthCheckTargets.map((target, idx) => (
-              <div key={idx} className={styles.targetItem}>
+              <div key={target} className={styles.targetItem}>
                 <span className={styles.targetText}>{target}</span>
                 <button
                   type="button"
@@ -609,9 +627,9 @@ export function HomeView() {
               <Plus size={12} />
             </button>
           </div>
-          {targetError && (
+          {targetErrorMessage && (
             <p className={styles.errorNote}>
-              {targetError}
+              {targetErrorMessage}
             </p>
           )}
         </div>

@@ -63,7 +63,16 @@ export function NumberInput({
         max={max}
         disabled={disabled}
         aria-label={ariaLabel}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          if (/^-?\d+$/.test(raw.trim())) {
+            const parsed = Number(raw.trim());
+            if (Number.isInteger(parsed) && parsed >= min && parsed <= max && parsed !== value) {
+              onChange(parsed);
+            }
+          }
+        }}
         onBlur={() => commit(draft)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {

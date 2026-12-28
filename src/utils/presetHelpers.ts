@@ -68,8 +68,9 @@ export function prepareImportedPreset(
   rawJson: unknown,
   capabilities: AdvancedCapabilities,
   existingPresets: ReadonlyArray<Pick<Preset, 'id' | 'isCustom'>>,
+  language: 'tr' | 'en' = 'tr',
 ): PreparedImportResult {
-  const structural = validateImportedPreset(rawJson);
+  const structural = validateImportedPreset(rawJson, language);
   if (!structural.ok) {
     return { ok: false, error: structural.error };
   }

@@ -35,6 +35,7 @@ export function WidgetView() {
   const isStarting = status.variant === 'starting' || status.variant === 'waitingForReadiness';
   const isError = status.variant === 'error';
 
+  const [isStopping, setIsStopping] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [integrityState, setIntegrityState] = useState<'loading' | 'verified' | 'failed'>('loading');
   const [version, setVersion] = useState<string>('');
@@ -42,8 +43,8 @@ export function WidgetView() {
   const integrityError = integrityState === 'failed' ? t.integrityFailedError : null;
 
   useEffect(() => {
-    suppressBlurRef.current = isActionLoading || isStarting;
-  }, [isActionLoading, isStarting]);
+    suppressBlurRef.current = isActionLoading || isStarting || authError !== null;
+  }, [isActionLoading, isStarting, authError]);
 
   useEffect(() => {
     let active = true;
@@ -73,18 +74,30 @@ export function WidgetView() {
   }, [status, t.authFailedError]);
 
   const handleToggle = useCallback(async () => {
-    if (isActionLoading || integrityState !== 'verified') return;
+    if (isStopping || integrityState !== 'verified') return;
+    if (isStarting) {
+      setIsStopping(true);
+      try {
+        await stopEngine();
+      } finally {
+        setIsStopping(false);
+      }
+      return;
+    }
+    if (isActionLoading) return;
     setIsActionLoading(true);
     try {
-      if (isRunning || isStarting) {
+      if (isRunning) {
+        setIsStopping(true);
         await stopEngine();
       } else {
         await startEngine();
       }
     } finally {
+      setIsStopping(false);
       setIsActionLoading(false);
     }
-  }, [isRunning, isStarting, isActionLoading, integrityState, startEngine, stopEngine]);
+  }, [isRunning, isStarting, isStopping, isActionLoading, integrityState, startEngine, stopEngine]);
 
   const openSettings = async () => {
     try {
@@ -230,7 +243,7 @@ export function WidgetView() {
           type="button"
           className={`${styles.mainToggleBtn} ${isRunning ? styles.on : isStarting ? styles.starting : styles.off}`}
           onClick={() => void handleToggle()}
-          disabled={isActionLoading || integrityState !== 'verified'}
+          disabled={isStopping || (isActionLoading && !isStarting) || integrityState !== 'verified'}
           aria-label={t.toggleEngineAriaLabel}
           aria-pressed={isRunning}
           data-tauri-drag-region="false"

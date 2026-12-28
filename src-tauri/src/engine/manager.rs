@@ -760,7 +760,7 @@ async fn spawn_and_run_prepared(
     prepared: &crate::engine::runtime_config::PreparedRuntimeConfig,
     _generation: u64,
     app: &AppHandle,
-    _cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<
     (
         ProcessHandle,
@@ -770,11 +770,18 @@ async fn spawn_and_run_prepared(
     EngineError,
 > {
     #[cfg(target_os = "windows")]
-    let (winws_path, _locked_binary_handle) = EngineManager::resolve_verified_binary(app)?;
+    let (winws_path, _locked_binary_handle) = {
+        let app_for_win = app.clone();
+        tokio::task::spawn_blocking(move || EngineManager::resolve_verified_binary(&app_for_win))
+            .await
+            .map_err(|error| {
+                EngineError::IoError(format!("Windows binary resolution task failed: {error}"))
+            })??
+    };
     #[cfg(target_os = "windows")]
     let working_dir = winws_path.parent().ok_or_else(|| {
         EngineError::BinaryNotFound(format!(
-            "Binary path'in parent klasörü alınamadı: {:?}",
+            "Binary path parent directory could not be resolved: {:?}",
             winws_path
         ))
     })?;
@@ -798,9 +805,6 @@ async fn spawn_and_run_prepared(
             ));
         }
     }
-
-    #[cfg(target_os = "linux")]
-    let mut cancel_rx = _cancel_rx;
 
     #[cfg(target_os = "linux")]
     {
@@ -994,12 +998,18 @@ async fn spawn_and_run_prepared(
             })?;
         drop(_locked_binary_handle);
 
-        let pid = child.id().unwrap_or(0);
+        let Some(pid) = child.id() else {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(EngineError::SpawnFailed(
+                "Windows engine process PID unavailable".into(),
+            ));
+        };
         tracing::info!("Engine process spawned successfully, PID: {}", pid);
 
         let job_guard = match JobObjectGuard::new().and_then(|j| j.assign(pid).map(|_| j)) {
             Ok(j) => {
-                tracing::info!("winws PID {} Job Object'a atandı.", pid);
+                tracing::info!("winws PID {} assigned to Job Object.", pid);
                 Some(j)
             }
             Err(e) => {
@@ -1013,6 +1023,25 @@ async fn spawn_and_run_prepared(
             }
         };
 
+        if cancel_rx.try_recv().is_ok() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(EngineError::NotRunning);
+        }
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return Err(EngineError::SpawnFailed(
+                    "Windows engine exited before readiness".into(),
+                ));
+            }
+            Err(error) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(EngineError::IoError(error.to_string()));
+            }
+        }
+
         let Some(stdout) = child.stdout.take() else {
             let _ = child.start_kill();
             let _ = child.wait().await;
@@ -1025,14 +1054,14 @@ async fn spawn_and_run_prepared(
         };
 
         crate::engine::logger::spawn_log_reader(stdout, app.clone(), None);
-        crate::engine::logger::spawn_log_reader(stderr, app.clone(), Some("HATA: "));
+        crate::engine::logger::spawn_log_reader(stderr, app.clone(), Some("ERROR: "));
 
         let handle = ProcessHandle::new(child, pid, job_guard);
         let applied = crate::engine::runtime_config::AppliedRuntimeConfig::process_started(
             prepared.verified.clone(),
             pid,
         );
-        Ok((handle, applied, _cancel_rx))
+        Ok((handle, applied, cancel_rx))
     }
 }
 

@@ -3,7 +3,9 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /T /IM vane-dpi.exe`
+  nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /T /IM winws-x86_64-pc-windows-msvc.exe`
   nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /T /IM winws.exe`
+  nsExec::ExecToLog `"$SYSDIR\sc.exe" stop WinDivert`
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
