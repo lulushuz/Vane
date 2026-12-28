@@ -27,18 +27,16 @@ export function ProtocolPortsCard({ config: c, capabilities, update }: Props) {
     (!udpCap || udpCap.state !== 'unsupported') &&
     (!customUdpCap || customUdpCap.state !== 'unsupported');
 
+  const hasUdpText = c.udpPorts.trim().length > 0;
+  const [udpEnabled, setUdpEnabled] = useState(hasUdpText);
+
+  useEffect(() => {
+    setUdpEnabled(hasUdpText);
+  }, [hasUdpText]);
+
   if (!showTcp && !showUdp) {
     return null;
   }
-
-  const [udpEnabled, setUdpEnabled] = useState(c.udpPorts.trim().length > 0);
-  const hasUdpText = c.udpPorts.trim().length > 0;
-
-  useEffect(() => {
-    if (hasUdpText) {
-      setUdpEnabled(true);
-    }
-  }, [hasUdpText]);
 
   const tcpExperimental = tcpCap?.state === 'experimental' || customTcpCap?.state === 'experimental';
   const udpExperimental = udpCap?.state === 'experimental' || customUdpCap?.state === 'experimental';

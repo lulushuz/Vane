@@ -54,6 +54,7 @@ pub(crate) enum ArtifactIntegrityError {
     #[error("Required dependency missing: {0}")]
     RequiredDependencyMissing(String),
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     #[error("Invalid executable permissions for {0:?}: {1}")]
     InvalidExecutablePermissions(PathBuf, String),
 

@@ -18,7 +18,7 @@ use tokio::net::{TcpListener, UdpSocket};
 use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::{DnsError, NetError};
-use hickory_resolver::proto::op::{Message, MessageType, ResponseCode};
+use hickory_resolver::proto::op::{Edns, Message, MessageType, ResponseCode};
 use hickory_resolver::proto::rr::{rdata::A, Name, RData, Record, RecordType};
 use hickory_resolver::proto::serialize::binary::{BinDecodable, BinEncodable};
 use hickory_resolver::TokioResolver;
@@ -1374,6 +1374,15 @@ fn build_servfail_response(query: &Message) -> Result<bytes::Bytes, String> {
         .map_err(|error| error.to_string())
 }
 
+fn attach_dot_edns_if_requested(request: &Message, response: &mut Message) {
+    if let Some(req_edns) = request.edns.as_ref() {
+        let mut resp_edns = Edns::new();
+        resp_edns.set_max_payload(req_edns.max_payload().clamp(512, 1232));
+        resp_edns.set_version(0);
+        response.edns = Some(resp_edns);
+    }
+}
+
 async fn proxy_dns_query(
     app: AppHandle,
     client: &DohUpstreamClient,
@@ -1461,6 +1470,7 @@ async fn proxy_dns_query(
                     _ => return Err(DnsForwardError::DotResolution(error.to_string())),
                 },
             }
+            attach_dot_edns_if_requested(&parsed, &mut response);
             response
                 .to_bytes()
                 .map_err(|error| DnsForwardError::Internal(error.to_string()))?
@@ -2097,5 +2107,31 @@ mod bootstrap_and_error_response_tests {
                 panic!("unexpected IPv6 loopback bind error: {err}");
             }
         }
+    }
+
+    #[test]
+    fn dot_response_preserves_edns_opt_record_when_requested() {
+        let mut query = Message::query();
+        query.metadata.id = 0x1234;
+        let mut req_edns = Edns::new();
+        req_edns.set_max_payload(4096);
+        req_edns.set_version(0);
+        query.edns = Some(req_edns);
+
+        let mut response = Message::response(query.metadata.id, query.metadata.op_code);
+        attach_dot_edns_if_requested(&query, &mut response);
+        let wire = response.to_bytes().expect("serialize DoT response");
+        let parsed = Message::from_bytes(&wire).expect("parse DoT response");
+        let resp_edns = parsed.edns.expect("OPT/EDNS record should be preserved");
+        assert_eq!(resp_edns.version(), 0);
+        assert_eq!(resp_edns.max_payload(), 1232);
+
+        let plain_query = Message::query();
+        let mut plain_response =
+            Message::response(plain_query.metadata.id, plain_query.metadata.op_code);
+        attach_dot_edns_if_requested(&plain_query, &mut plain_response);
+        let plain_wire = plain_response.to_bytes().expect("serialize plain response");
+        let plain_parsed = Message::from_bytes(&plain_wire).expect("parse plain response");
+        assert!(plain_parsed.edns.is_none());
     }
 }

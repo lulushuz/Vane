@@ -220,7 +220,8 @@ pub fn builtin_providers() -> Vec<DnsProvider> {
     ]
 }
 
-/// Maps well-known IPv4 DNS pairs (including local loopback) to their IPv6 equivalents.
+/// Maps well-known IPv4 DNS pairs (including local loopback and single-primary custom entries)
+/// to their IPv6 equivalents.
 pub(crate) fn ipv6_pair_for_ipv4(
     primary: &str,
     secondary: &str,
@@ -228,14 +229,44 @@ pub(crate) fn ipv6_pair_for_ipv4(
     match (primary, secondary) {
         ("127.0.0.1", "127.0.0.1") | ("127.0.0.1", "") => Some(("::1", "::1")),
         ("1.1.1.1", "1.0.0.1") => Some(("2606:4700:4700::1111", "2606:4700:4700::1001")),
+        ("1.1.1.1", "") => Some(("2606:4700:4700::1111", "2606:4700:4700::1111")),
         ("8.8.8.8", "8.8.4.4") => Some(("2001:4860:4860::8888", "2001:4860:4860::8844")),
+        ("8.8.8.8", "") => Some(("2001:4860:4860::8888", "2001:4860:4860::8888")),
         ("9.9.9.9", "149.112.112.112") => Some(("2620:fe::fe", "2620:fe::9")),
+        ("9.9.9.9", "") => Some(("2620:fe::fe", "2620:fe::fe")),
         ("208.67.222.222", "208.67.220.220") => Some(("2620:119:35::35", "2620:119:53::53")),
+        ("208.67.222.222", "") => Some(("2620:119:35::35", "2620:119:35::35")),
         ("94.140.14.14", "94.140.15.15") => Some(("2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff")),
+        ("94.140.14.14", "") => Some(("2a10:50c0::ad1:ff", "2a10:50c0::ad1:ff")),
         ("77.88.8.8", "77.88.8.1") => Some(("2a02:6b8::feed:0ff", "2a02:6b8:0:1::feed:0ff")),
+        ("77.88.8.8", "") => Some(("2a02:6b8::feed:0ff", "2a02:6b8::feed:0ff")),
         ("45.90.28.167", "45.90.30.167") => Some(("2a07:a8c0::", "2a07:a8c1::")),
+        ("45.90.28.167", "") => Some(("2a07:a8c0::", "2a07:a8c0::")),
         ("194.242.2.4", "194.242.2.5") => Some(("2a07:e340::4", "2a07:e340::5")),
+        ("194.242.2.4", "") => Some(("2a07:e340::4", "2a07:e340::4")),
         _ => None,
+    }
+}
+
+pub(crate) fn validate_apply_dns_pair(primary: &str, secondary: &str) -> Result<(), &'static str> {
+    let primary = primary.trim();
+    let secondary = secondary.trim();
+    if primary.parse::<std::net::Ipv4Addr>().is_err()
+        || (!secondary.is_empty() && secondary.parse::<std::net::Ipv4Addr>().is_err())
+    {
+        return Err("DNS addresses must be valid IPv4 addresses.");
+    }
+    Ok(())
+}
+
+#[cfg(any(test, not(target_os = "windows")))]
+pub(crate) fn format_linux_dns_list(primary: &str, secondary: &str) -> String {
+    let primary = primary.trim();
+    let secondary = secondary.trim();
+    if secondary.is_empty() || secondary == primary {
+        primary.to_string()
+    } else {
+        format!("{primary} {secondary}")
     }
 }
 
@@ -628,13 +659,14 @@ fn apply_nmcli_connection_changes(conn_name: &str, device: Option<&str>) {
 /// Applies the given DNS (IPv4 + matching IPv6 when known) to all active adapters.
 #[cfg(target_os = "windows")]
 pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
-    if primary.parse::<std::net::Ipv4Addr>().is_err()
-        || secondary.parse::<std::net::Ipv4Addr>().is_err()
-    {
+    let primary = primary.trim();
+    let secondary = secondary.trim();
+    let has_secondary = !secondary.is_empty();
+    if let Err(err) = validate_apply_dns_pair(primary, secondary) {
         return ApplyDnsResult {
             success: false,
             applied_adapters: vec![],
-            error: Some("DNS addresses must be valid IPv4 addresses.".into()),
+            error: Some(err.into()),
         };
     }
     let adapters = get_active_adapters();
@@ -664,7 +696,7 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
             .unwrap_or(false);
 
         if primary_ok {
-            let secondary_ok = if secondary == primary {
+            let secondary_ok = if !has_secondary || secondary == primary {
                 true
             } else {
                 let secondary_args = build_windows_netsh_ipv4_add_args(&adapter.name, secondary);
@@ -738,7 +770,8 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
                 .find(|item| item.name == adapter.name)
                 .is_some_and(|item| {
                     item.current_primary_dns.as_deref() == Some(primary)
-                        && (secondary == primary
+                        && (!has_secondary
+                            || secondary == primary
                             || item.current_secondary_dns.as_deref() == Some(secondary))
                 });
             if !matches {
@@ -764,13 +797,13 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
 
 #[cfg(not(target_os = "windows"))]
 pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
-    if primary.parse::<std::net::Ipv4Addr>().is_err()
-        || secondary.parse::<std::net::Ipv4Addr>().is_err()
-    {
+    let primary = primary.trim();
+    let secondary = secondary.trim();
+    if let Err(err) = validate_apply_dns_pair(primary, secondary) {
         return ApplyDnsResult {
             success: false,
             applied_adapters: vec![],
-            error: Some("DNS addresses must be valid IPv4 addresses.".into()),
+            error: Some(err.into()),
         };
     }
 
@@ -805,11 +838,7 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
     let mut applied = vec![];
     let mut errors = Vec::new();
 
-    let dns_string = if secondary == primary {
-        primary.to_string()
-    } else {
-        format!("{primary} {secondary}")
-    };
+    let dns_string = format_linux_dns_list(primary, secondary);
     let ipv6_pair = ipv6_pair_for_ipv4(primary, secondary);
 
     for adapter in &adapters {
@@ -888,7 +917,7 @@ pub fn apply_dns(primary: &str, secondary: &str) -> ApplyDnsResult {
     }
 
     ApplyDnsResult {
-        success: !applied.is_empty(),
+        success: !applied.is_empty() && errors.is_empty(),
         applied_adapters: applied,
         error: (!errors.is_empty()).then(|| errors.join(" ")),
     }
@@ -1427,6 +1456,30 @@ mod tests {
             Some(("2001:4860:4860::8888", "2001:4860:4860::8844"))
         );
         assert_eq!(ipv6_pair_for_ipv4("192.0.2.1", "192.0.2.2"), None);
+        assert_eq!(
+            ipv6_pair_for_ipv4("1.1.1.1", ""),
+            Some(("2606:4700:4700::1111", "2606:4700:4700::1111"))
+        );
+        assert_eq!(
+            ipv6_pair_for_ipv4("8.8.8.8", ""),
+            Some(("2001:4860:4860::8888", "2001:4860:4860::8888"))
+        );
+        assert_eq!(ipv6_pair_for_ipv4("192.0.2.1", ""), None);
+    }
+
+    #[test]
+    fn apply_dns_pair_accepts_empty_secondary_and_formats_linux_list() {
+        assert!(validate_apply_dns_pair("1.1.1.1", "").is_ok());
+        assert!(validate_apply_dns_pair("1.1.1.1", "   ").is_ok());
+        assert!(validate_apply_dns_pair("1.1.1.1", "1.0.0.1").is_ok());
+        assert!(validate_apply_dns_pair("", "1.0.0.1").is_err());
+        assert!(validate_apply_dns_pair("1.1.1.1", "not-an-ip").is_err());
+        assert_eq!(format_linux_dns_list("1.1.1.1", ""), "1.1.1.1");
+        assert_eq!(format_linux_dns_list("1.1.1.1", "1.1.1.1"), "1.1.1.1");
+        assert_eq!(
+            format_linux_dns_list("1.1.1.1", "1.0.0.1"),
+            "1.1.1.1 1.0.0.1"
+        );
     }
 
     #[test]
