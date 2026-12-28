@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::collections::HashSet;
 use std::fmt;
 
@@ -11,16 +9,7 @@ pub const MAX_DESYNC_METHODS: usize = 3;
 pub(crate) enum PresetSource {
     BuiltIn,
     Custom,
-    ImportedVane,
-    ImportedLegacyJson,
     RemoteSigned,
-    OptimizerCandidate,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum PresetPlatform {
-    Windows,
-    Linux,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

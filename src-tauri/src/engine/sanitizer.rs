@@ -34,11 +34,6 @@ const FORBIDDEN_CHARS: &[char] = &[
     '&', ';', '|', '`', '$', '<', '>', '\'', '"', '\\', '/', '\n', '\r', '\0',
 ];
 
-const MAX_HOSTLIST_ARG_LEN: usize = 512;
-const FORBIDDEN_HOSTLIST_CHARS: &[char] = &[
-    '&', ';', '|', '`', '$', '<', '>', '\'', '"', '\n', '\r', '\0',
-];
-
 pub fn validate_preset_args(args: &[String]) -> Result<(), EngineError> {
     if args.len() > MAX_ARG_COUNT {
         return Err(EngineError::InvalidPreset(format!(
@@ -52,60 +47,6 @@ pub fn validate_preset_args(args: &[String]) -> Result<(), EngineError> {
         validate_single_arg(arg)?;
     }
 
-    Ok(())
-}
-
-fn is_allowed_hostlist_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase().replace('\\', "/");
-    // Whitelist check: Must end with .txt
-    if !lower.ends_with(".txt") {
-        return false;
-    }
-    // Must not contain path traversal
-    if lower.contains("..") {
-        return false;
-    }
-    // Whitelist check: Must be a bare .txt filename or reside within a recognized Vane application data directory
-    let is_bare_file = !lower.contains('/');
-    let is_vane_app_path = lower.contains("/vane/") || lower.starts_with("vane/");
-    is_bare_file || is_vane_app_path
-}
-
-#[allow(dead_code)]
-pub(crate) fn validate_internal_hostlist_path(path: &str) -> Result<(), EngineError> {
-    if path.len() > MAX_HOSTLIST_ARG_LEN {
-        return Err(EngineError::InvalidPreset(format!(
-            "Hostlist path too long ({} > {} limit)",
-            path.len(),
-            MAX_HOSTLIST_ARG_LEN
-        )));
-    }
-    if path.is_empty() {
-        return Err(EngineError::InvalidPreset(
-            "Hostlist file path cannot be empty.".into(),
-        ));
-    }
-    for &ch in FORBIDDEN_HOSTLIST_CHARS {
-        if path.contains(ch) {
-            return Err(EngineError::InvalidPreset(format!(
-                "Unsafe character '{:?}' detected in hostlist path: \"{}\"",
-                ch,
-                sanitize_for_log(path)
-            )));
-        }
-    }
-    if path.contains("..") {
-        return Err(EngineError::InvalidPreset(format!(
-            "Path traversal detected in hostlist path: \"{}\"",
-            sanitize_for_log(path)
-        )));
-    }
-    if !is_allowed_hostlist_path(path) {
-        return Err(EngineError::InvalidPreset(format!(
-            "Hostlist path must be a .txt file under the Vane application data directory: \"{}\"",
-            sanitize_for_log(path)
-        )));
-    }
     Ok(())
 }
 
@@ -527,11 +468,6 @@ mod tests {
         let preset_hostlist =
             vec!["--hostlist=/home/user/.local/share/vane/whitelist.txt".to_string()];
         assert!(validate_preset_args(&preset_hostlist).is_err());
-        assert!(
-            validate_internal_hostlist_path("/home/user/.local/share/vane/whitelist.txt").is_ok()
-        );
-        assert!(validate_internal_hostlist_path("../etc/passwd").is_err());
-        assert!(validate_internal_hostlist_path("C:/Windows/win.ini").is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 static EMBEDDED_NATIVE_MANIFEST: &str = include_str!("../../security/native-artifacts.json");
-#[allow(dead_code)]
+#[cfg(test)]
 static EMBEDDED_CONTENT_MANIFEST: &str = include_str!("../../security/content-artifacts.json");
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -174,7 +174,7 @@ impl NativeArtifactManifest {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ContentArtifactEntry {
@@ -185,7 +185,7 @@ pub(crate) struct ContentArtifactEntry {
     pub required: bool,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ContentArtifactManifest {
@@ -194,7 +194,7 @@ pub(crate) struct ContentArtifactManifest {
     pub artifacts: Vec<ContentArtifactEntry>,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 impl ContentArtifactManifest {
     pub fn load_embedded() -> Result<Self, String> {
         let manifest: Self = serde_json::from_str(EMBEDDED_CONTENT_MANIFEST)

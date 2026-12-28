@@ -18,7 +18,6 @@ pub struct DnsProvider {
     pub name: String,
     pub primary: String,
     pub secondary: String,
-    pub emoji: String,
     pub description: String,
 }
 
@@ -167,7 +166,6 @@ pub fn builtin_providers() -> Vec<DnsProvider> {
             name: "Cloudflare".into(),
             primary: "1.1.1.1".into(),
             secondary: "1.0.0.1".into(),
-            emoji: "🌩️".into(),
             description: "Speed & Privacy - Fastest DNS".into(),
         },
         DnsProvider {
@@ -175,7 +173,6 @@ pub fn builtin_providers() -> Vec<DnsProvider> {
             name: "Google".into(),
             primary: "8.8.8.8".into(),
             secondary: "8.8.4.4".into(),
-            emoji: "🔵".into(),
             description: "Reliable & Stable".into(),
         },
         DnsProvider {
@@ -183,7 +180,6 @@ pub fn builtin_providers() -> Vec<DnsProvider> {
             name: "Quad9".into(),
             primary: "9.9.9.9".into(),
             secondary: "149.112.112.112".into(),
-            emoji: "9️⃣".into(),
             description: "Security Focused - Blocks Malware".into(),
         },
         DnsProvider {
@@ -191,7 +187,6 @@ pub fn builtin_providers() -> Vec<DnsProvider> {
             name: "OpenDNS".into(),
             primary: "208.67.222.222".into(),
             secondary: "208.67.220.220".into(),
-            emoji: "☁️".into(),
             description: "Filtering & Security".into(),
         },
         DnsProvider {
@@ -199,7 +194,6 @@ pub fn builtin_providers() -> Vec<DnsProvider> {
             name: "AdGuard".into(),
             primary: "94.140.14.14".into(),
             secondary: "94.140.15.15".into(),
-            emoji: "🛡️".into(),
             description: "Blocks Ads & Trackers".into(),
         },
         DnsProvider {
@@ -207,7 +201,6 @@ pub fn builtin_providers() -> Vec<DnsProvider> {
             name: "NextDNS".into(),
             primary: "45.90.28.167".into(),
             secondary: "45.90.30.167".into(),
-            emoji: "⏩".into(),
             description: "Block Ads & Trackers".into(),
         },
         DnsProvider {
@@ -215,7 +208,6 @@ pub fn builtin_providers() -> Vec<DnsProvider> {
             name: "Yandex".into(),
             primary: "77.88.8.8".into(),
             secondary: "77.88.8.1".into(),
-            emoji: "🔴".into(),
             description: "Fast & Reliable".into(),
         },
         DnsProvider {
@@ -223,7 +215,6 @@ pub fn builtin_providers() -> Vec<DnsProvider> {
             name: "Mullvad".into(),
             primary: "194.242.2.4".into(),
             secondary: "194.242.2.5".into(),
-            emoji: "🔐".into(),
             description: "Privacy First (No Logging)".into(),
         },
     ]

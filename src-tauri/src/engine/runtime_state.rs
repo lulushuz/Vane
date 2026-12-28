@@ -36,7 +36,7 @@ impl RuntimeConfigState {
         self.desired.as_ref()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn prepared(&self) -> Option<&PreparedRuntimeConfig> {
         self.prepared.as_ref()
     }
@@ -49,7 +49,7 @@ impl RuntimeConfigState {
         self.latest_requested_revision
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn latest_completed_revision(&self) -> ConfigRevision {
         self.latest_completed_revision
     }

@@ -64,10 +64,6 @@ impl std::fmt::Display for FunctionalReadinessError {
 
 static NEXT_READINESS_ID: AtomicU16 = AtomicU16::new(0x5100);
 
-pub async fn verify_local_socket_readiness(endpoint: SocketAddr) -> bool {
-    tokio::net::TcpStream::connect(endpoint).await.is_ok()
-}
-
 fn readiness_query(target: &str) -> Result<(Message, Vec<u8>), String> {
     let name = Name::from_ascii(target.trim_end_matches('.')).map_err(|error| error.to_string())?;
     let mut message = Message::new(

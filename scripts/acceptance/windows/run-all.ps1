@@ -5,7 +5,7 @@ function Test-Administrator {
   $principal = [Security.Principal.WindowsPrincipal]::new($identity)
   $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
-$names = @('install','verify-installation','verify-artifacts','test-engine-lifecycle','test-dns-kill-switch','test-optimizer','test-diagnostics','test-tamper-protection','test-uninstall')
+$names = @('install','verify-installation','verify-artifacts','test-engine-lifecycle','test-dns-kill-switch','test-tamper-protection','test-uninstall')
 $result = [ordered]@{ schemaVersion=1; timestamp=(Get-Date).ToUniversalTime().ToString('o'); platform='windows-x64'; executedOnVm=[bool]$ExecuteOnVM; overall='NOT EXECUTED'; assertionCount=0; tests=@() }
 if (-not $ExecuteOnVM) {
   $result.tests = @($names | ForEach-Object { [ordered]@{name=$_;status='NOT EXECUTED';assertionCount=0} })

@@ -2012,7 +2012,14 @@ pub async fn get_artifact_integrity_status(
         }),
         Err(err) => {
             let (status_str, failed_id) = match &err {
-                ArtifactIntegrityError::ArtifactMissing(id) => ("missing", Some(id.clone())),
+                ArtifactIntegrityError::Io(path, io_err)
+                    if io_err.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    (
+                        "missing",
+                        path.file_name().map(|n| n.to_string_lossy().to_string()),
+                    )
+                }
                 ArtifactIntegrityError::ArtifactHashMismatch { id, .. } => {
                     ("modified", Some(id.clone()))
                 }

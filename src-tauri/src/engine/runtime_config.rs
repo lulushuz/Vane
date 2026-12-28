@@ -63,16 +63,16 @@ impl ConfigRevision {
         self.0
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn checked_next(self) -> Result<Self, RuntimeConfigError> {
+        self.next()
+    }
+
+    pub(crate) fn next(self) -> Result<Self, RuntimeConfigError> {
         self.0
             .checked_add(1)
             .map(Self)
             .ok_or(RuntimeConfigError::RevisionOverflow)
-    }
-
-    pub(crate) fn next(self) -> Result<Self, RuntimeConfigError> {
-        self.checked_next()
     }
 }
 
@@ -80,7 +80,7 @@ impl ConfigRevision {
 pub(crate) struct ConfigFingerprint(String);
 
 impl ConfigFingerprint {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -182,8 +182,7 @@ impl VerifiedRuntimeConfig {
             kill_switch: self.bypass.kill_switch,
         }
     }
-
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn summary(&self) -> RuntimeConfigSummary {
         RuntimeConfigSummary {
             revision: self.revision.get(),
@@ -224,14 +223,11 @@ pub(crate) struct PreparedRuntimeConfig {
     pub hostlist: PreparedHostlist,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AppliedVerification {
     ProcessStarted,
-    ProcessAlive,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AppliedRuntimeConfig {
     pub verified: VerifiedRuntimeConfig,
@@ -241,7 +237,6 @@ pub(crate) struct AppliedRuntimeConfig {
 }
 
 impl AppliedRuntimeConfig {
-    #[allow(dead_code)]
     pub(crate) fn process_started(verified: VerifiedRuntimeConfig, pid: u32) -> Self {
         Self {
             verified,
@@ -252,7 +247,7 @@ impl AppliedRuntimeConfig {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RuntimeConfigSummary {
     pub revision: u64,
@@ -264,7 +259,6 @@ pub(crate) struct RuntimeConfigSummary {
     pub kill_switch: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(crate) enum RuntimeConfigError {
     #[error("unsupported bypass mode: {0}")]
@@ -284,9 +278,6 @@ pub(crate) enum RuntimeConfigError {
 
     #[error("configuration revision overflow")]
     RevisionOverflow,
-
-    #[error("configuration fingerprint failed: {0}")]
-    FingerprintFailure(String),
 }
 
 impl From<RuntimeConfigError> for EngineError {

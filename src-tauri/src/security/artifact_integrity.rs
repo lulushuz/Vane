@@ -1,13 +1,11 @@
 use crate::security::artifact_manifest::{
-    ArtifactId, ArtifactPlatform, ArtifactRole, NativeArtifactEntry, NativeArtifactManifest,
-    Sha256Digest,
+    ArtifactPlatform, ArtifactRole, NativeArtifactEntry, NativeArtifactManifest, Sha256Digest,
 };
 use crate::security::artifact_path::{validate_and_resolve_resource_path, PathSecurityError};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -22,29 +20,10 @@ pub struct ArtifactIntegrityStatusDto {
     pub last_verified_at: Option<String>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ArtifactIntegrityError {
     #[error("Manifest parse failed: {0}")]
     ManifestParseFailed(String),
-
-    #[error("Unsupported manifest version: {0}")]
-    UnsupportedManifestVersion(u32),
-
-    #[error("Manifest version mismatch: {0}")]
-    ManifestVersionMismatch(String),
-
-    #[error("Duplicate artifact ID: {0}")]
-    DuplicateArtifactId(String),
-
-    #[error("Duplicate artifact path: {0}")]
-    DuplicateArtifactPath(String),
-
-    #[error("Unsafe artifact path: {0}")]
-    UnsafeArtifactPath(String),
-
-    #[error("Artifact missing: {0}")]
-    ArtifactMissing(String),
 
     #[error("Artifact is not a regular file: {0:?}")]
     ArtifactNotRegularFile(PathBuf),
@@ -54,9 +33,6 @@ pub(crate) enum ArtifactIntegrityError {
 
     #[error("Symbolic link rejected for artifact: {0:?}")]
     SymbolicLinkRejected(PathBuf),
-
-    #[error("Reparse point rejected for artifact: {0:?}")]
-    ReparsePointRejected(PathBuf),
 
     #[error("Artifact size mismatch for {id}: expected {expected}, got {actual}")]
     ArtifactSizeMismatch {
@@ -75,20 +51,11 @@ pub(crate) enum ArtifactIntegrityError {
     #[error("Artifact changed during verification (TOCTOU failure) for {0:?}")]
     ArtifactChangedDuringVerification(PathBuf),
 
-    #[error("Artifact target platform mismatch: expected {expected:?}, got {actual:?}")]
-    ArtifactTargetMismatch {
-        expected: ArtifactPlatform,
-        actual: ArtifactPlatform,
-    },
-
     #[error("Required dependency missing: {0}")]
     RequiredDependencyMissing(String),
 
     #[error("Invalid executable permissions for {0:?}: {1}")]
     InvalidExecutablePermissions(PathBuf, String),
-
-    #[error("Signature invalid for {0:?}: {1}")]
-    SignatureInvalid(PathBuf, String),
 
     #[error("IO error during verification of {0:?}: {1}")]
     Io(PathBuf, std::io::Error),
@@ -115,42 +82,25 @@ impl From<PathSecurityError> for ArtifactIntegrityError {
     }
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ArtifactFileIdentity {
-    pub size: u64,
-    pub modified: Option<SystemTime>,
-}
-
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct VerifiedBinaryArtifact {
-    pub id: ArtifactId,
-    pub role: ArtifactRole,
     pub canonical_path: PathBuf,
-    pub size: u64,
     pub sha256: Sha256Digest,
-    pub file_identity: ArtifactFileIdentity,
-    pub verified_at: SystemTime,
     pub _locked_handle: Option<std::sync::Arc<File>>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct VerifiedArtifactGroup {
-    pub platform: ArtifactPlatform,
     pub executable: VerifiedBinaryArtifact,
     pub dependencies: Vec<VerifiedBinaryArtifact>,
 }
 
 impl VerifiedArtifactGroup {
     pub(crate) fn new(
-        platform: ArtifactPlatform,
         executable: VerifiedBinaryArtifact,
         dependencies: Vec<VerifiedBinaryArtifact>,
     ) -> Self {
         Self {
-            platform,
             executable,
             dependencies,
         }
@@ -222,11 +172,7 @@ impl ArtifactIntegrityVerifier for Sha256ArtifactIntegrityVerifier {
             ))
         })?;
 
-        Ok(VerifiedArtifactGroup::new(
-            current_platform,
-            executable,
-            dependencies,
-        ))
+        Ok(VerifiedArtifactGroup::new(executable, dependencies))
     }
 
     fn verify_single_entry(
@@ -390,16 +336,8 @@ impl ArtifactIntegrityVerifier for Sha256ArtifactIntegrityVerifier {
         let locked_handle = None;
 
         Ok(VerifiedBinaryArtifact {
-            id: entry.id.clone(),
-            role: entry.role,
             canonical_path,
-            size: read_bytes,
             sha256: Sha256Digest(computed_hash_hex),
-            file_identity: ArtifactFileIdentity {
-                size: read_bytes,
-                modified: initial_mtime,
-            },
-            verified_at: SystemTime::now(),
             _locked_handle: locked_handle,
         })
     }
