@@ -250,6 +250,8 @@ pub async fn start_engine_with_dns_guard(
 #[tauri::command]
 pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.unminimize();
+        let _ = window.show();
         let _ = window.set_focus();
     } else {
         let _ = tauri::WebviewWindowBuilder::new(
@@ -723,10 +725,14 @@ pub async fn get_engine_health(
         let host = target.clone();
         tasks.push(async move {
             // SSRF / internal IP guard: verify that resolved addresses are public internet IPs
-            let lookup = tokio::net::lookup_host(format!("{host}:443")).await;
+            let lookup = tokio::time::timeout(
+                Duration::from_millis(2000),
+                tokio::net::lookup_host(format!("{host}:443")),
+            )
+            .await;
             let public_addr = match lookup {
-                Ok(mut addrs) => addrs.find(|addr| crate::http::is_public_ip(addr.ip())),
-                Err(_) => None,
+                Ok(Ok(mut addrs)) => addrs.find(|addr| crate::http::is_public_ip(addr.ip())),
+                _ => None,
             };
             let Some(safe_addr) = public_addr else {
                 return (false, 0);
@@ -788,13 +794,13 @@ pub async fn get_engine_health(
     })
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct IpWhoIsConnection {
     pub isp: Option<String>,
     pub org: Option<String>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct IpWhoIsResponse {
     pub ip: Option<String>,
     pub success: bool,
@@ -804,13 +810,33 @@ pub struct IpWhoIsResponse {
 }
 
 #[tauri::command]
-pub async fn get_geoip_data() -> Result<IpWhoIsResponse, String> {
+pub async fn get_geoip_data(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<IpWhoIsResponse, String> {
     const MAX_GEOIP_BYTES: usize = 64 * 1024;
-    let client = reqwest::Client::builder()
+    let saved_proxy = {
+        let dns_settings = crate::dns::forwarder::read_dns_settings(&app);
+        if !dns_settings.socks5_proxy.trim().is_empty() {
+            dns_settings.socks5_proxy
+        } else {
+            crate::settings::read_runtime_settings(&app)
+                .ok()
+                .flatten()
+                .map(|s| s.proxy_socks5)
+                .unwrap_or_default()
+        }
+    };
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?;
+        .timeout(Duration::from_secs(5));
+    if !saved_proxy.trim().is_empty() {
+        let normalized = crate::dns::forwarder::normalize_socks5_proxy(&saved_proxy)?;
+        let proxy = reqwest::Proxy::all(format!("socks5h://{normalized}"))
+            .map_err(|e| format!("SOCKS5 proxy configuration is invalid: {e}"))?;
+        builder = builder.proxy(proxy);
+    }
+    let client = builder.build().map_err(|e| e.to_string())?;
     let response = client
         .get("https://ipwho.is/")
         .send()
@@ -831,6 +857,11 @@ pub async fn get_geoip_data() -> Result<IpWhoIsResponse, String> {
             crate::dns::forwarder::BoundedResponseError::Body(msg) => msg,
         })?;
     let data = serde_json::from_slice::<IpWhoIsResponse>(&body).map_err(|e| e.to_string())?;
+    if data.success {
+        if let Ok(mut guard) = state.cached_geoip.lock() {
+            *guard = Some(data.clone());
+        }
+    }
 
     Ok(data)
 }
@@ -1066,11 +1097,9 @@ pub async fn sync_dns_settings(
     };
 
     if !is_enabled && !forwarder_currently_active {
-        let verified =
-            crate::dns::verify_dns_config(candidate, crate::dns::DnsConfigRevision::new(1))
-                .map_err(|e| {
-                    IpcError::validation(OPERATION, "DNS_CONFIG_INVALID", e.to_string())
-                })?;
+        let rev = state.dns_transaction_manager.next_revision();
+        let verified = crate::dns::verify_dns_config(candidate, rev)
+            .map_err(|e| IpcError::validation(OPERATION, "DNS_CONFIG_INVALID", e.to_string()))?;
         let settings = crate::dns::forwarder::DnsSettings {
             protocol: verified.protocol.as_str().to_string(),
             adblock: verified.adblock,
@@ -1090,7 +1119,7 @@ pub async fn sync_dns_settings(
             cache: settings.cache,
             socks5_proxy: settings.socks5_proxy,
             forwarder_active: false,
-            config_revision: 0,
+            config_revision: rev.get(),
             config_fingerprint: verified.fingerprint.as_str().to_string(),
             stage: crate::dns::DnsApplyStage::Prepared,
             applied_revision: None,

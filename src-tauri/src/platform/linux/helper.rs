@@ -808,6 +808,9 @@ mod tests {
             let log = harness.log();
             assert!(log.contains("oifname \"lo\" return"));
             assert!(log.contains("meta mark & 0x40000000 != 0 accept"));
+            assert!(log
+                .contains("ip daddr { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4 } tcp dport 443 return"));
+            assert!(log.contains("ip6 daddr { 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844 } tcp dport 443 return"));
             assert!(log.contains("add table ip6 vane_tbl_inst-123"));
             assert!(log.contains("tcp dport { 80, 443, 8080-8090 } queue num 4242 bypass"));
             assert!(log.contains("udp dport { 443 } queue num 4242 bypass"));
@@ -840,6 +843,8 @@ mod tests {
             );
             let log = harness.log();
             assert!(log.contains("-o lo -j RETURN"));
+            assert!(log.contains("-d 1.1.1.1 -p tcp --dport 443 -j RETURN"));
+            assert!(log.contains("-d 8.8.8.8 -p tcp --dport 443 -j RETURN"));
             let multiport_lines: Vec<&str> = log
                 .lines()
                 .filter(|line| line.contains("--dports"))
@@ -847,6 +852,31 @@ mod tests {
             assert_eq!(multiport_lines.len(), 2);
             assert!(multiport_lines[0].contains("--dports 1,2,3,4,5,6,7,8,9,10,11,12,13,14 "));
             assert!(multiport_lines[1].contains("--dports 8000:8010 "));
+        }
+
+        #[test]
+        fn killswitch_apply_allows_full_ipv4_loopback_subnet_for_systemd_resolved() {
+            let harness = TempHarness::new(DUMMY_SHA256, "1\n");
+            harness.write_shim(
+                "nft",
+                "#!/bin/sh\n{ printf 'NFT_CALL %s\\n' \"$*\"; cat; } >> \"$VANE_TEST_LOG\"\n",
+            );
+            let nft_out = harness.run(&["killswitch-apply", "nft", "vane_ks_123", "7"], None);
+            assert!(nft_out.status.success());
+            let nft_log = harness.log();
+            assert!(nft_log.contains("ip daddr 127.0.0.0/8 udp dport 53 accept"));
+            assert!(nft_log.contains("ip daddr 127.0.0.0/8 tcp dport 53 accept"));
+
+            harness.clear_log();
+            harness.write_shim(
+                "iptables",
+                "#!/bin/sh\nprintf 'IPT %s\\n' \"$*\" >> \"$VANE_TEST_LOG\"\n",
+            );
+            let ipt_out = harness.run(&["killswitch-apply", "iptables", "vane_ks_123", "7"], None);
+            assert!(ipt_out.status.success());
+            let ipt_log = harness.log();
+            assert!(ipt_log.contains("-d 127.0.0.0/8 -p udp --dport 53 -j ACCEPT"));
+            assert!(ipt_log.contains("-d 127.0.0.0/8 -p tcp --dport 53 -j ACCEPT"));
         }
 
         #[test]

@@ -46,6 +46,9 @@ pub struct AppState {
     pub dns_sync: tokio::sync::Mutex<()>,
     pub dns_transaction_manager: std::sync::Arc<crate::dns::DnsTransactionManager>,
     pub exclusive_operations: std::sync::Arc<crate::operation::ExclusiveOperationCoordinator>,
+    #[allow(dead_code)]
+    pub cached_geoip: Mutex<Option<crate::commands::IpWhoIsResponse>>,
+    pub last_main_destroyed: Mutex<Option<std::time::Instant>>,
 }
 
 fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppState {
@@ -60,6 +63,8 @@ fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppSta
         exclusive_operations: std::sync::Arc::new(
             crate::operation::ExclusiveOperationCoordinator::default(),
         ),
+        cached_geoip: Mutex::new(None),
+        last_main_destroyed: Mutex::new(None),
     }
 }
 
@@ -385,7 +390,29 @@ pub fn run() {
                     match fetch_remote_presets(&fetch_client, cached_ver.as_deref()).await {
                         RemoteFetchOutcome::Updated(manifest, sig_text, raw_json) => {
                             let version = manifest.version.clone();
-                            let _ = crate::presets::save_cached_presets_with_sig(&manifest, &raw_json, &sig_text, &app_data).await;
+                            if let Err(error) =
+                                crate::config::loader::validate_remote_presets(&manifest.presets)
+                            {
+                                tracing::error!(
+                                    "Remote presets update rejected due to incompatible engine arguments: {error}"
+                                );
+                                return;
+                            }
+                            if let Err(error) = crate::presets::save_cached_presets_with_sig(
+                                &manifest, &raw_json, &sig_text, &app_data,
+                            )
+                            .await
+                            {
+                                tracing::error!(
+                                    "Verified remote presets could not be persisted: {error}"
+                                );
+                                return;
+                            }
+                            if let Some(app_state) = fetch_app.try_state::<AppState>() {
+                                if let Ok(mut loader) = app_state.config_loader.lock() {
+                                    loader.load_remote_presets(manifest.presets);
+                                }
+                            }
                             // Notify frontend — it will re-invoke list_presets
                             let _ = fetch_app.emit("remote_presets_updated", version);
                         }
@@ -444,6 +471,11 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 if window.label() == "main" {
+                    if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        if let Ok(mut guard) = state.last_main_destroyed.lock() {
+                            *guard = Some(std::time::Instant::now());
+                        }
+                    }
                     // RunEvent::Exit is the single shutdown owner. Closing the main widget
                     // destroys only its WebView while the tray keeps the app alive.
                     tracing::debug!(
