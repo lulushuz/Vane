@@ -1,5 +1,7 @@
 #[cfg(any(test, target_os = "linux"))]
-use crate::platform::linux::command::{LinuxCommandRunner, SystemLinuxCommandRunner};
+use crate::platform::linux::command::LinuxCommandRunner;
+#[cfg(target_os = "linux")]
+use crate::platform::linux::command::SystemLinuxCommandRunner;
 #[cfg(any(test, target_os = "linux"))]
 use crate::platform::linux::filter_plan::LinuxFirewallBackend;
 #[cfg(any(test, target_os = "linux"))]

@@ -235,6 +235,7 @@ impl ArtifactIntegrityVerifier for Sha256ArtifactIntegrityVerifier {
         entry: &NativeArtifactEntry,
     ) -> Result<VerifiedBinaryArtifact, ArtifactIntegrityError> {
         let rel_path = entry.relative_path.to_path_buf();
+        #[cfg(unix)]
         let canonical_root = resource_root
             .canonicalize()
             .map_err(|e| ArtifactIntegrityError::Io(resource_root.to_path_buf(), e))?;

@@ -824,12 +824,12 @@ pub struct ForwarderHandle {
 }
 
 impl ForwarderHandle {
-    pub async fn stop(mut self) {
+    pub async fn stop(self) {
         self.shutdown.store(true, Ordering::SeqCst);
         self.task.abort();
         let _ = self.task.await;
         #[cfg(target_os = "linux")]
-        if let Some(guard) = self.nat_guard.take() {
+        if let Some(guard) = self.nat_guard {
             if let Err(error) =
                 tokio::task::spawn_blocking(move || guard.remove_for_shutdown()).await
             {

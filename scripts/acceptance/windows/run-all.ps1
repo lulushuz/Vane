@@ -20,7 +20,7 @@ if (-not $ExecuteOnVM) {
     try {
       $raw = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script 2>&1
       $exitCode = $LASTEXITCODE
-      if ($exitCode -ne 0) { throw "Subscript exit code $exitCode: $raw" }
+      if ($exitCode -ne 0) { throw "Subscript exit code ${exitCode}: $raw" }
       $parsed = $raw | Select-Object -Last 1 | ConvertFrom-Json
       if ($parsed.status -ne 'PASSED' -or [int]$parsed.assertionCount -le 0) { throw 'Subscript returned no verified assertions.' }
       $result.assertionCount += [int]$parsed.assertionCount
