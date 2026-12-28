@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ADVANCED_CONFIG } from '../types/advanced';
+import { DEFAULT_ADVANCED_CONFIG, type AdvancedCapabilities } from '../types/advanced';
+import { validateAdvancedConfig } from '../utils/advancedValidator';
 import { parseArgsToConfig, serializeConfigToArgs } from '../utils/argsParser';
 import builtinPresets from '../../presets/builtin.json';
 
@@ -262,5 +263,101 @@ describe('Test Group C — Built-in Presets Round-Trip Characterization', () => 
     const preset = presets.find((p) => p.id === 'https-sni-ghost')!;
     const parsed = parseArgsToConfig(preset.args);
     expect(parsed.invalidArgs.length).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('M4.4 — Strict advancedValidator.ts checks', () => {
+  const caps: AdvancedCapabilities = {
+    platform: 'windows',
+    methods: {
+      fake: { state: 'supported' },
+      multisplit: { state: 'supported' },
+    },
+    traffic: {
+      tcpFiltering: { state: 'supported' },
+      udpFiltering: { state: 'supported' },
+      customTcpPorts: { state: 'supported' },
+      customUdpPorts: { state: 'supported' },
+    },
+    options: {
+      autoTtl: { state: 'supported' },
+      fixedTtl: { state: 'supported' },
+      repeats: { state: 'supported' },
+      fooling: { state: 'supported' },
+      splitPosition: { state: 'supported' },
+      windowSize: { state: 'supported' },
+      mss: { state: 'unsupported' },
+      fakePayload: { state: 'unsupported' },
+      fakeTlsSni: { state: 'unsupported' },
+      bindAddress: { state: 'unsupported' },
+      ipset: { state: 'unsupported' },
+      tpws: { state: 'unsupported' },
+    },
+  };
+
+  it('rejects malformed port tokens instead of silently dropping them', () => {
+    for (const badPorts of ['80abc', 'foo', '99999', '80-10', '80-90-100', '0']) {
+      const tcpRes = validateAdvancedConfig({
+        methods: ['fake'],
+        tcpPorts: badPorts,
+        udpPorts: '',
+        ttlMode: 'default',
+        fooling: [],
+        passthrough: [],
+      }, caps);
+      expect(tcpRes.valid, `expected tcpPorts='${badPorts}' to be rejected`).toBe(false);
+
+      const udpRes = validateAdvancedConfig({
+        methods: ['fake'],
+        tcpPorts: '80,443',
+        udpPorts: badPorts,
+        ttlMode: 'default',
+        fooling: [],
+        passthrough: [],
+      }, caps);
+      expect(udpRes.valid, `expected udpPorts='${badPorts}' to be rejected`).toBe(false);
+    }
+  });
+
+  it('rejects malformed splitPosition and windowSize values', () => {
+    for (const badSplit of ['sniextgarbage', 'sniext+', 'sniext+abc', 'sniext+1+2', '0', '99999']) {
+      const res = validateAdvancedConfig({
+        methods: ['multisplit'],
+        tcpPorts: '80,443',
+        udpPorts: '',
+        ttlMode: 'default',
+        fooling: [],
+        splitPosition: badSplit,
+        passthrough: [],
+      }, caps);
+      expect(res.valid, `expected splitPosition='${badSplit}' to be rejected`).toBe(false);
+    }
+
+    const badWindow = validateAdvancedConfig({
+      methods: ['fake'],
+      tcpPorts: '80,443',
+      udpPorts: '',
+      ttlMode: 'default',
+      fooling: [],
+      windowSize: '1300abc',
+      passthrough: [],
+    }, caps);
+    expect(badWindow.valid).toBe(false);
+  });
+
+  it('accepts valid port ranges, split selectors, and numeric windowSize', () => {
+    for (const goodSplit of ['sniext+1', 'host-2', '1']) {
+      const res = validateAdvancedConfig({
+        methods: ['multisplit'],
+        tcpPorts: '80,443,50000-65535',
+        udpPorts: '443',
+        ttlMode: 'default',
+        fooling: [],
+        splitPosition: goodSplit,
+        windowSize: '1300',
+        passthrough: [],
+      }, caps);
+      expect(res.valid, `expected splitPosition='${goodSplit}' to be accepted`).toBe(true);
+    }
   });
 });

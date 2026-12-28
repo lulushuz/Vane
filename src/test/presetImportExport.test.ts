@@ -1,8 +1,13 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { describe, expect, it, beforeEach } from 'vitest';
 import { mockIpc, resetStoreToDefaults } from './mockIpc';
 import { useEngineStore } from '../store/engineStore';
 import { validateImportedPreset } from '../utils/presetValidator';
+import { prepareImportedPreset, resolveSafeCustomPresetId } from '../utils/presetHelpers';
 import { normalizeIpcError } from '../types/ipc';
+import type { AdvancedCapabilities } from '../types/advanced';
+import builtinPresets from '../../presets/builtin.json';
 
 describe('Test Group I — Preset Import/Export Characterization', () => {
   beforeEach(() => {
@@ -159,5 +164,90 @@ describe('Test Group J — IPC Error Normalization Characterization', () => {
     const normalized = normalizeIpcError(obj);
     expect(normalized.code).toBe('UNKNOWN');
     expect(typeof normalized.message).toBe('string');
+  });
+});
+
+describe('M4.4 — Import sanitization, built-in ID collision guard, and non-blocking dialogs', () => {
+  const caps: AdvancedCapabilities = {
+    platform: 'windows',
+    methods: {
+      fake: { state: 'supported' },
+      multisplit: { state: 'supported' },
+    },
+    traffic: {
+      tcpFiltering: { state: 'supported' },
+      udpFiltering: { state: 'supported' },
+      customTcpPorts: { state: 'supported' },
+      customUdpPorts: { state: 'supported' },
+    },
+    options: {
+      autoTtl: { state: 'supported' },
+      fixedTtl: { state: 'supported' },
+      repeats: { state: 'supported' },
+      fooling: { state: 'supported' },
+      splitPosition: { state: 'supported' },
+      windowSize: { state: 'supported' },
+      mss: { state: 'unsupported' },
+      fakePayload: { state: 'unsupported' },
+      fakeTlsSni: { state: 'unsupported' },
+      bindAddress: { state: 'unsupported' },
+      ipset: { state: 'unsupported' },
+      tpws: { state: 'unsupported' },
+    },
+  };
+
+  it('strips unsupported flags before returning preset args for save_custom_preset', () => {
+    const prepared = prepareImportedPreset(
+      {
+        label: 'Default',
+        description: 'Imported test',
+        args: ['--wf-tcp=80,443', '--dpi-desync=fake', '--mss=1400', '--ipset=blocklist'],
+      },
+      caps,
+      builtinPresets as Array<{ id: string; isCustom: boolean }>,
+    );
+
+    expect(prepared.ok).toBe(true);
+    if (prepared.ok) {
+      expect(prepared.invalidArgs).toEqual(['--mss=1400', '--ipset=blocklist']);
+      expect(prepared.preset.args).toEqual(['--wf-tcp=80,443', '--dpi-desync=fake']);
+      expect(prepared.preset.id).toBe('default-custom');
+    }
+  });
+
+  it('disambiguates built-in preset ID collisions cleanly', () => {
+    expect(
+      resolveSafeCustomPresetId('Default', builtinPresets as Array<{ id: string; isCustom: boolean }>),
+    ).toBe('default-custom');
+  });
+
+  it('contains zero blocking window.confirm or alert calls in live src/ and enforces accept=".vane,.json"', () => {
+    const srcRoot = path.resolve(__dirname, '..');
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (
+          (full.endsWith('.ts') || full.endsWith('.tsx'))
+          && !full.includes('.test.')
+          && !full.includes(`${path.sep}test${path.sep}`)
+        ) {
+          const withoutComments = fs
+            .readFileSync(full, 'utf8')
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/\/\/.*/g, '');
+          if (/\bwindow\.confirm\s*\(|\balert\s*\(/.test(withoutComments)) {
+            offenders.push(path.relative(srcRoot, full));
+          }
+        }
+      }
+    };
+    walk(srcRoot);
+    expect(offenders).toEqual([]);
+
+    const advancedView = fs.readFileSync(path.join(srcRoot, 'views/AdvancedView.tsx'), 'utf8');
+    expect(advancedView).toContain('accept=".vane,.json"');
   });
 });

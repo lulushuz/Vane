@@ -16,9 +16,11 @@ import { serializeVerifiedAdvancedConfig } from '../utils/advancedSerializer';
 import { validateAdvancedCandidate } from '../utils/advancedValidator';
 import { uiConfigToAdvancedCandidate, verifiedAdvancedConfigToUi } from '../utils/advancedUiContract';
 import type { AdvancedCapabilities, VerifiedAdvancedConfig } from '../types/advanced';
-import { validateImportedPreset } from '../utils/presetValidator';
+import { prepareImportedPreset, resolveSafeCustomPresetId } from '../utils/presetHelpers';
 import type { Preset } from '../types/engine';
 import { translations } from '../utils/translations';
+import { ConfirmDialog } from '../components/ConfirmDialog/ConfirmDialog';
+import { Toast } from '../components/Toast/Toast';
 
 import { PresetDropdown } from '../components/advanced/bars/PresetDropdown';
 import { UnsavedBanner } from '../components/advanced/bars/UnsavedBanner';
@@ -30,15 +32,6 @@ import { ProxyCard } from '../components/advanced/cards/ProxyCard';
 import { EvasionFoolingCard } from '../components/advanced/cards/EvasionFoolingCard';
 import { PayloadsCard } from '../components/advanced/cards/PayloadsCard';
 import { TProxyCard } from '../components/advanced/cards/TProxyCard';
-
-function slugify(text: string) {
-  return text.toString().toLowerCase()
-    .replace(/\s+/g, '-')
-    .replace(/[^\w-]+/g, '')
-    .replace(/--+/g, '-')
-    .replace(/^-+/, '')
-    .replace(/-+$/, '');
-}
 
 export function AdvancedView() {
   const {
@@ -86,6 +79,11 @@ export function AdvancedView() {
 
   const [snapshot, setSnapshot] = useState<AdvancedConfig>(advancedConfig);
   const [capabilities, setCapabilities] = useState<AdvancedCapabilities | null>(null);
+  const [pendingDeletePreset, setPendingDeletePreset] = useState<Preset | null>(null);
+  const [toast, setToast] = useState<{ message: string | null; type: 'error' | 'success' | 'warning' }>({
+    message: null,
+    type: 'error',
+  });
 
   const activePreset = presets.find(p => p.id === activePresetId);
 
@@ -171,7 +169,7 @@ export function AdvancedView() {
   };
 
   const buildPreset = (name: string): Preset => ({
-    id: slugify(name),
+    id: resolveSafeCustomPresetId(name, presets),
     label: name,
     description: 'Custom configuration created from the Advanced tab.',
     icon: '⚙️',
@@ -205,24 +203,29 @@ export function AdvancedView() {
     }
   };
 
-  const handleDelete = async () => {
+  const handleDelete = () => {
     if (!activePresetId || !activePreset?.isCustom) return;
+    setPendingDeletePreset(activePreset);
+  };
 
-    const confirmMsg = language === 'tr'
-      ? `'${activePreset.label}' profilini silmek istediğinize emin misiniz?`
-      : `Are you sure you want to delete the profile '${activePreset.label}'?`;
-
-    if (window.confirm(confirmMsg)) {
-      setIsApplying(true);
-      try {
-        await deletePreset(activePresetId);
-        setIsDirty(false);
-        setIsReset(false);
-      } catch (err) {
-        console.error('Delete error:', err);
-      } finally {
-        setIsApplying(false);
-      }
+  const confirmDelete = async () => {
+    const target = pendingDeletePreset;
+    setPendingDeletePreset(null);
+    if (!target) return;
+    setIsApplying(true);
+    try {
+      await deletePreset(target.id);
+      setIsDirty(false);
+      setIsReset(false);
+    } catch (err) {
+      console.error('Delete error:', err);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setToast({
+        message: language === 'tr' ? `Profil silinemedi: ${errMsg}` : `Failed to delete preset: ${errMsg}`,
+        type: 'error',
+      });
+    } finally {
+      setIsApplying(false);
     }
   };
 
@@ -262,53 +265,50 @@ export function AdvancedView() {
     const reader = new FileReader();
     reader.onload = async (event) => {
       try {
+        if (!capabilities) throw new Error('Advanced capabilities are not available');
         const rawJson = JSON.parse(event.target?.result as string);
-        const validation = validateImportedPreset(rawJson);
-        if (!validation.ok) {
+        const prepared = prepareImportedPreset(rawJson, capabilities, presets);
+        if (!prepared.ok) {
           const invalidMsg = language === 'tr'
-            ? `Geçersiz veya güvenli olmayan profil:\n\n${validation.error}`
-            : `Invalid or unsafe preset:\n\n${validation.error}`;
-          alert(invalidMsg);
+            ? `Geçersiz veya güvenli olmayan profil: ${prepared.error}`
+            : `Invalid or unsafe preset: ${prepared.error}`;
+          appendLog(`[ERROR] ${invalidMsg}`, 'error');
+          setToast({ message: invalidMsg, type: 'error' });
           return;
         }
 
-        const preset = validation.preset;
-        preset.id = slugify(preset.label || `imported-${Date.now()}`);
-
-        if (!capabilities) throw new Error('Advanced capabilities are not available');
-        const parseResult = parseAdvancedArguments(preset.args, capabilities);
-        const validationResult = validateAdvancedCandidate(parseResult.candidate, capabilities);
-        if (!validationResult.valid) {
-          throw new Error(validationResult.errors.map((issue) => issue.message).join('; '));
-        }
-        const parsed = {
-          ...verifiedAdvancedConfigToUi(validationResult.config),
-          invalidArgs: parseResult.diagnostics.map((diagnostic) => diagnostic.argument),
-        };
-        if (parsed.invalidArgs.length > 0) {
+        if (prepared.invalidArgs.length > 0) {
           appendLog(
             language === 'tr'
-              ? `[ADVANCED] İçe aktarılan profildeki ${parsed.invalidArgs.length} geçersiz veya desteklenmeyen argüman uygulanmadı: ${parsed.invalidArgs.join(', ')}`
-              : `[ADVANCED] ${parsed.invalidArgs.length} invalid or unsupported argument(s) in the imported preset were not applied: ${parsed.invalidArgs.join(', ')}`,
+              ? `[ADVANCED] İçe aktarılan profildeki ${prepared.invalidArgs.length} geçersiz veya desteklenmeyen argüman uygulanmadı: ${prepared.invalidArgs.join(', ')}`
+              : `[ADVANCED] ${prepared.invalidArgs.length} invalid or unsupported argument(s) in the imported preset were not applied: ${prepared.invalidArgs.join(', ')}`,
             'warn',
           );
         }
-        setAdvancedConfig(parsed);
-        setProfileName(preset.label);
 
-        await invoke('save_custom_preset', { preset });
-        upsertPreset(preset);
-        setActivePreset(preset.id);
-        setSnapshot(parsed);
+        // Persist sanitized canonical args FIRST; mutate UI state only after backend succeeds.
+        await invoke('save_custom_preset', { preset: prepared.preset });
+        setAdvancedConfig(prepared.uiConfig);
+        setProfileName(prepared.preset.label);
+        upsertPreset(prepared.preset);
+        setActivePreset(prepared.preset.id);
+        setSnapshot(prepared.uiConfig);
         setIsDirty(false);
+        setToast({
+          message: language === 'tr'
+            ? `“${prepared.preset.label}” profili doğrulandı ve içe aktarıldı.`
+            : `Preset “${prepared.preset.label}” validated and imported.`,
+          type: 'success',
+        });
 
-        if (isRunning) { await stopEngine(); await startEngine(preset.id); }
+        if (isRunning) { await stopEngine(); await startEngine(prepared.preset.id); }
       } catch (err) {
         console.error('Import error:', err);
         const failReadMsg = language === 'tr'
-          ? 'Dosya okunamadı. Lütfen geçerli bir JSON profili seçin.'
-          : 'Failed to read the file. Please select a valid JSON preset.';
-        alert(failReadMsg);
+          ? 'Dosya okunamadı. Lütfen geçerli bir .vane veya JSON profili seçin.'
+          : 'Failed to read the file. Please select a valid .vane or JSON preset.';
+        appendLog(`[ERROR] ${failReadMsg}`, 'error');
+        setToast({ message: failReadMsg, type: 'error' });
       }
     };
     reader.readAsText(file);
@@ -395,6 +395,29 @@ export function AdvancedView() {
         setProfileName={setProfileName} 
         onCancel={handleCancel} 
         onSave={handleSave} 
+      />
+
+      <ConfirmDialog
+        open={pendingDeletePreset !== null}
+        title={language === 'tr' ? 'Profili Sil' : 'Delete Preset'}
+        message={
+          pendingDeletePreset
+            ? (language === 'tr'
+              ? `'${pendingDeletePreset.label}' profilini silmek istediğinize emin misiniz?`
+              : `Are you sure you want to delete the profile '${pendingDeletePreset.label}'?`)
+            : ''
+        }
+        confirmLabel={language === 'tr' ? 'Sil' : 'Delete'}
+        cancelLabel={language === 'tr' ? 'İptal' : 'Cancel'}
+        variant="danger"
+        onConfirm={confirmDelete}
+        onCancel={() => setPendingDeletePreset(null)}
+      />
+
+      <Toast
+        message={toast.message}
+        type={toast.type}
+        onDismiss={() => setToast((prev) => ({ ...prev, message: null }))}
       />
     </motion.div>
   );
