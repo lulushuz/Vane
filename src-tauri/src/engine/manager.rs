@@ -16,7 +16,7 @@ use crate::engine::job::JobObjectGuard;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[cfg(target_os = "windows")]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-const AUTOMATIC_RESTART_ENABLED: bool = false;
+const ENGINE_STARTUP_GRACE_PERIOD: std::time::Duration = std::time::Duration::from_millis(2500);
 
 // Enum representing engine status.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -300,7 +300,6 @@ impl EngineManager {
         };
 
         let app_handle = dispatcher.clone_app_handle();
-        let preset_clone = prepared.verified.preset.to_preset();
         let state_clone = self.state.clone();
         let status_clone = self.status.clone();
         let dispatcher_clone = dispatcher.clone();
@@ -312,7 +311,7 @@ impl EngineManager {
                 let pid = handle.pid();
                 self.set_status(EngineStatus::WaitingForReadiness { pid }, &dispatcher_clone);
                 tokio::select! {
-                    _ = tokio::time::sleep(crate::engine::lifecycle::ENGINE_STARTUP_GRACE_PERIOD) => {}
+                    _ = tokio::time::sleep(ENGINE_STARTUP_GRACE_PERIOD) => {}
                     _ = &mut cancel_rx => {
                         let _ = handle.terminate().await;
                         tracing::info!(generation, pid, "Engine start cancelled during startup grace period.");
@@ -374,17 +373,8 @@ impl EngineManager {
                     log_params,
                 ));
 
-                let generation_counter = self.generation.clone();
                 tokio::spawn(async move {
-                    watch_process(
-                        pid,
-                        app_handle,
-                        state_clone,
-                        status_clone,
-                        preset_clone,
-                        generation_counter,
-                    )
-                    .await;
+                    watch_process(pid, app_handle, state_clone, status_clone).await;
                 });
 
                 Ok(applied)
@@ -547,8 +537,6 @@ impl EngineManager {
     }
 }
 
-use std::sync::RwLock;
-
 #[derive(Clone, Debug)]
 struct BypassConfig {
     mode: String,
@@ -578,26 +566,7 @@ impl BypassConfig {
     }
 }
 
-static BYPASS_CONFIG_CACHE: RwLock<Option<BypassConfig>> = RwLock::new(None);
 static KILL_SWITCH_ENABLED: AtomicBool = AtomicBool::new(false);
-
-pub fn update_bypass_config_cache(mode: String, list: String, proxy: String, kill_switch: bool) {
-    KILL_SWITCH_ENABLED.store(kill_switch, Ordering::SeqCst);
-    if let Ok(mut guard) = BYPASS_CONFIG_CACHE.write() {
-        *guard = Some(BypassConfig {
-            mode,
-            domain_list: list,
-            _proxy: proxy,
-            kill_switch,
-        });
-    }
-}
-
-pub fn invalidate_bypass_config_cache() {
-    if let Ok(mut guard) = BYPASS_CONFIG_CACHE.write() {
-        *guard = None;
-    }
-}
 
 pub(crate) fn kill_switch_enabled() -> bool {
     KILL_SWITCH_ENABLED.load(Ordering::SeqCst)
@@ -926,7 +895,7 @@ async fn spawn_and_run_prepared(
             ));
         };
         tokio::select! {
-            _ = tokio::time::sleep(crate::engine::lifecycle::ENGINE_STARTUP_GRACE_PERIOD) => {}
+            _ = tokio::time::sleep(ENGINE_STARTUP_GRACE_PERIOD) => {}
             _ = &mut cancel_rx => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
@@ -963,7 +932,7 @@ async fn spawn_and_run_prepared(
         };
         crate::engine::logger::spawn_log_reader(stdout, app.clone(), None);
         crate::engine::logger::spawn_log_reader(stderr, app.clone(), Some("ERROR: "));
-        let handle = ProcessHandle::new(child, pid, None, Some(filter_guard));
+        let handle = ProcessHandle::new(child, pid, Some(filter_guard));
         let applied = crate::engine::runtime_config::AppliedRuntimeConfig::process_started(
             prepared.verified.clone(),
             pid,
@@ -1033,154 +1002,41 @@ async fn spawn_and_run_prepared(
     }
 }
 
-fn watch_process(
-    mut pid: u32,
+async fn watch_process(
+    pid: u32,
     app: AppHandle,
     state: Arc<Mutex<EngineState>>,
     status: Arc<Mutex<EngineStatus>>,
-    preset: Preset,
-    generation_counter: Arc<AtomicU64>,
-) -> futures::future::BoxFuture<'static, ()> {
-    use futures::FutureExt;
-    async move {
-        'monitor: loop {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 
-            let active = is_state_running_with_pid(&state, pid);
+        let active = is_state_running_with_pid(&state, pid);
 
-            if !active {
-                break;
+        if !active {
+            break;
+        }
+
+        if !is_process_alive(pid) {
+            tracing::warn!("Engine process (PID {}) died unexpectedly.", pid);
+
+            let error = EngineError::IoError(
+                "Owned engine process exited unexpectedly; explicit restart required".into(),
+            );
+            if let Ok(mut guard) = state.lock() {
+                if matches!(&*guard, EngineState::Running { handle } if handle.pid() == pid) {
+                    *guard = EngineState::Failed(error);
+                }
             }
-
-            if !is_process_alive(pid) {
-                tracing::warn!("Engine process (PID {}) died unexpectedly.", pid);
-
-                if !AUTOMATIC_RESTART_ENABLED {
-                    let error = EngineError::IoError(
-                        "Owned engine process exited unexpectedly; explicit restart required".into(),
-                    );
-                    if let Ok(mut guard) = state.lock() {
-                        if matches!(&*guard, EngineState::Running { handle } if handle.pid() == pid) {
-                            *guard = EngineState::Failed(error);
-                        }
-                    }
-                    set_status_error(
-                        &status,
-                        &app,
-                        "Engine process exited unexpectedly. Automatic restart is disabled.".into(),
-                        Some("ENGINE_CRASH_OBSERVED".into()),
-                    );
-                    break;
-                }
-
-                let generation = generation_counter.fetch_add(1, Ordering::SeqCst) + 1;
-                let (initial_cancel, initial_rx) = tokio::sync::oneshot::channel::<()>();
-                if !set_state_starting_if_running_pid(&state, pid, generation, initial_cancel) {
-                    break;
-                }
-                set_status_starting(&status, &app);
-
-                let mut initial_rx = Some(initial_rx);
-                let mut last_error = None;
-
-                for (index, backoff_secs) in [1_u64, 2, 4, 8, 16].into_iter().enumerate() {
-                    let attempt = index + 1;
-                    tracing::info!(
-                        "Attempting engine restart in {}s (attempt {}/5)...",
-                        backoff_secs,
-                        attempt
-                    );
-                    tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
-
-                    let rx = if let Some(rx) = initial_rx.take() {
-                        if !is_state_starting_generation(&state, generation) {
-                            break 'monitor;
-                        }
-                        rx
-                    } else {
-                        let (cancel, rx) = tokio::sync::oneshot::channel::<()>();
-                        if !replace_start_cancel_if_starting(&state, generation, cancel) {
-                            break 'monitor;
-                        }
-                        rx
-                    };
-
-                    let app_data_dir = app
-                        .path()
-                        .app_data_dir()
-                        .unwrap_or_else(|_| std::path::PathBuf::from("."));
-
-                    let prepared_res = (|| -> Result<crate::engine::runtime_config::PreparedRuntimeConfig, EngineError> {
-                        let bypass_config = read_bypass_config(&app)?;
-                        bypass_config.validate_for_start()?;
-                        let candidate = crate::engine::runtime_config::candidate_from_preset_and_sources(
-                            &preset,
-                            &bypass_config.mode,
-                            &bypass_config.domain_list,
-                            bypass_config.kill_switch,
-                        );
-                        let revision = crate::engine::runtime_config::ConfigRevision::new(1);
-                        let verified = crate::engine::runtime_config::verify_runtime_config(candidate, revision)?;
-                        let (prep, _) = crate::engine::pattern_transaction::prepare_runtime_config_for_transaction(verified, &app_data_dir)
-                            .map_err(|e| EngineError::ConfigParseError(e.to_string()))?;
-                        Ok(prep)
-                    })();
-
-                    let spawn_res = match prepared_res {
-                        Ok(prep) => spawn_and_run_prepared(&prep, generation, &app, rx).await,
-                        Err(e) => Err(e),
-                    };
-
-                    match spawn_res {
-                        Ok((new_handle, _applied, _cancel_rx)) => {
-                            let new_pid = new_handle.pid();
-                            if let Err(mut stale_handle) =
-                                set_state_running_if_starting(&state, generation, new_handle)
-                            {
-                                let _ = stale_handle.terminate().await;
-                                tracing::info!(
-                                    generation,
-                                    new_pid,
-                                    "Stale automatic restart result was terminated and discarded."
-                                );
-                                break 'monitor;
-                            }
-                            set_status_running(&status, &app, new_pid);
-                            tracing::info!("Engine successfully restarted, new PID: {}", new_pid);
-                            pid = new_pid;
-                            continue 'monitor;
-                        }
-                        Err(error) => {
-                            tracing::error!(
-                                "Engine restart attempt {}/5 failed: {}",
-                                attempt,
-                                error
-                            );
-                            last_error = Some(error);
-                        }
-                    }
-                }
-
-                let detail = last_error
-                    .map(|error| error.to_string())
-                    .unwrap_or_else(|| "unknown restart error".into());
-                let error = EngineError::IoError(format!(
-                    "Engine crashed and automatic recovery failed after 5 attempts: {detail}"
-                ));
-                if set_state_failed_if_starting(&state, generation, error) {
-                    tracing::error!("Engine restart limit reached. Transitioning to Failed.");
-                    set_status_error(
-                        &status,
-                        &app,
-                        "Süreç çöktü ve yeniden başlatılamadı.".into(),
-                        Some("CRASH_RESTART_FAILED".into()),
-                    );
-                }
-                break;
-            }
+            set_status_error(
+                &status,
+                &app,
+                "Engine process exited unexpectedly. Automatic restart is disabled.".into(),
+                Some("ENGINE_CRASH_OBSERVED".into()),
+            );
+            break;
         }
     }
-    .boxed()
 }
 
 // Non-async helper functions to perform Mutex operations and drop guards immediately
@@ -1191,22 +1047,6 @@ fn is_state_running_with_pid(state: &Mutex<EngineState>, pid: u32) -> bool {
         }
     }
     false
-}
-
-fn set_state_starting_if_running_pid(
-    state: &Mutex<EngineState>,
-    pid: u32,
-    generation: u64,
-    cancel: tokio::sync::oneshot::Sender<()>,
-) -> bool {
-    let Ok(mut state) = state.lock() else {
-        return false;
-    };
-    if !matches!(&*state, EngineState::Running { handle } if handle.pid() == pid) {
-        return false;
-    }
-    *state = EngineState::Starting { generation, cancel };
-    true
 }
 
 fn set_state_running_if_starting(
@@ -1225,37 +1065,6 @@ fn set_state_running_if_starting(
         handle: Box::new(handle),
     };
     Ok(())
-}
-
-fn is_state_starting_generation(state: &Mutex<EngineState>, generation: u64) -> bool {
-    state
-        .lock()
-        .map(|state| {
-            matches!(
-                &*state,
-                EngineState::Starting {
-                    generation: active,
-                    ..
-                } if *active == generation
-            )
-        })
-        .unwrap_or(false)
-}
-
-fn replace_start_cancel_if_starting(
-    state: &Mutex<EngineState>,
-    generation: u64,
-    cancel: tokio::sync::oneshot::Sender<()>,
-) -> bool {
-    let Ok(mut state) = state.lock() else {
-        return false;
-    };
-    if !matches!(&*state, EngineState::Starting { generation: active, .. } if *active == generation)
-    {
-        return false;
-    }
-    *state = EngineState::Starting { generation, cancel };
-    true
 }
 
 fn set_state_failed_if_starting(
@@ -1282,20 +1091,6 @@ fn set_status_error(
 ) {
     if let Ok(mut st) = status.lock() {
         *st = EngineStatus::Error { message: msg, code };
-        let _ = app.emit("engine_status", &*st);
-    }
-}
-
-fn set_status_starting(status: &Mutex<EngineStatus>, app: &AppHandle) {
-    if let Ok(mut st) = status.lock() {
-        *st = EngineStatus::Starting;
-        let _ = app.emit("engine_status", &*st);
-    }
-}
-
-fn set_status_running(status: &Mutex<EngineStatus>, app: &AppHandle, pid: u32) {
-    if let Ok(mut st) = status.lock() {
-        *st = EngineStatus::Running { pid };
         let _ = app.emit("engine_status", &*st);
     }
 }
@@ -1385,36 +1180,6 @@ mod lifecycle_tests {
             &*state.lock().expect("state lock"),
             EngineState::Failed(EngineError::SpawnFailed(message)) if message == "current"
         ));
-    }
-
-    #[test]
-    fn recovery_attempt_refreshes_cancel_channel_for_current_generation() {
-        let (initial_cancel, mut initial_receiver) = tokio::sync::oneshot::channel();
-        let state = Mutex::new(EngineState::Starting {
-            generation: 4,
-            cancel: initial_cancel,
-        });
-        let (next_cancel, _next_receiver) = tokio::sync::oneshot::channel();
-
-        assert!(replace_start_cancel_if_starting(&state, 4, next_cancel));
-        assert_eq!(
-            initial_receiver.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
-        );
-        assert!(is_state_starting_generation(&state, 4));
-    }
-
-    #[test]
-    fn stale_recovery_attempt_cannot_replace_cancel_channel() {
-        let (initial_cancel, _initial_receiver) = tokio::sync::oneshot::channel();
-        let state = Mutex::new(EngineState::Starting {
-            generation: 5,
-            cancel: initial_cancel,
-        });
-        let (stale_cancel, _stale_receiver) = tokio::sync::oneshot::channel();
-
-        assert!(!replace_start_cancel_if_starting(&state, 4, stale_cancel));
-        assert!(is_state_starting_generation(&state, 5));
     }
 
     #[test]

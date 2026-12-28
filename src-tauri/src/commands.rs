@@ -1102,7 +1102,7 @@ pub async fn sync_bypass_config(
         ));
     }
 
-    let proxy = crate::dns::forwarder::normalize_socks5_proxy(&proxy)
+    let _proxy = crate::dns::forwarder::normalize_socks5_proxy(&proxy)
         .map_err(|error| IpcError::validation(OPERATION, "INVALID_PROXY", error))?;
 
     let canonical_whitelist = crate::config::domain::canonicalize_domain_rules(&whitelist_domains)
@@ -1238,39 +1238,14 @@ pub async fn sync_bypass_config(
         .unwrap_or_else(|p| p.into_inner())
         .set_desired(verified_config.clone());
 
-    crate::engine::manager::update_bypass_config_cache(
-        mode.clone(),
-        canonical_list.clone(),
-        proxy.clone(),
-        kill_switch,
-    );
+    crate::engine::manager::set_kill_switch_enabled(kill_switch);
 
     let restore_pre_restart_state = || {
         if let Some(prev) = previous_applied.as_ref() {
-            let prev_proxy = previous_runtime_settings
-                .as_ref()
-                .map(|s| s.proxy_socks5.clone())
-                .unwrap_or_default();
-            crate::engine::manager::update_bypass_config_cache(
-                prev.verified.bypass.mode.to_string(),
-                prev.verified.bypass.domains.join("\n"),
-                prev_proxy,
-                prev.verified.bypass.kill_switch,
-            );
+            crate::engine::manager::set_kill_switch_enabled(prev.verified.bypass.kill_switch);
         } else if let Some(prev) = previous_runtime_settings.as_ref() {
-            let prev_list = match prev.bypass_mode.as_str() {
-                "whitelist" => prev.whitelist_domains.join("\n"),
-                "blacklist" => prev.blacklist_domains.join("\n"),
-                _ => String::new(),
-            };
-            crate::engine::manager::update_bypass_config_cache(
-                prev.bypass_mode.clone(),
-                prev_list,
-                prev.proxy_socks5.clone(),
-                prev.kill_switch,
-            );
+            crate::engine::manager::set_kill_switch_enabled(prev.kill_switch);
         } else {
-            crate::engine::manager::invalidate_bypass_config_cache();
             crate::engine::manager::set_kill_switch_enabled(false);
         }
         if let Err(restore_error) =

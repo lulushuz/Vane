@@ -47,13 +47,9 @@ pub mod kill_switch_tests;
 #[cfg(test)]
 pub mod launch_plan_tests;
 #[cfg(test)]
-pub mod lifecycle_tests;
-#[cfg(test)]
 pub mod linux_filter_tests;
 #[cfg(test)]
 pub mod loader_tests;
-#[cfg(test)]
-pub mod pattern_tests;
 #[cfg(test)]
 pub mod pattern_transaction_tests;
 #[cfg(test)]

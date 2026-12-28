@@ -16,8 +16,6 @@ pub struct ProcessHandle {
     #[cfg(target_os = "windows")]
     _job_guard: Option<JobObjectGuard>,
     #[cfg(target_os = "linux")]
-    _route_guard: Option<crate::network::router::NetworkRouteGuard>,
-    #[cfg(target_os = "linux")]
     filter_guard: Option<crate::platform::linux::LinuxFilterGuard>,
 }
 
@@ -34,7 +32,6 @@ impl ProcessHandle {
         child: AsyncChild,
         pid: u32,
         #[cfg(target_os = "windows")] job_guard: Option<JobObjectGuard>,
-        #[cfg(target_os = "linux")] route_guard: Option<crate::network::router::NetworkRouteGuard>,
         #[cfg(target_os = "linux")] filter_guard: Option<crate::platform::linux::LinuxFilterGuard>,
     ) -> Self {
         Self {
@@ -42,8 +39,6 @@ impl ProcessHandle {
             pid,
             #[cfg(target_os = "windows")]
             _job_guard: job_guard,
-            #[cfg(target_os = "linux")]
-            _route_guard: route_guard,
             #[cfg(target_os = "linux")]
             filter_guard,
         }

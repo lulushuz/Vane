@@ -177,12 +177,7 @@ async fn autostart_engine_with_last_preset(app: AppHandle) {
         );
         return;
     }
-    crate::engine::manager::update_bypass_config_cache(
-        settings.bypass_mode.clone(),
-        active_domains,
-        settings.proxy_socks5.clone(),
-        settings.kill_switch,
-    );
+    crate::engine::manager::set_kill_switch_enabled(settings.kill_switch);
     if let Err(error) =
         crate::dns::forwarder::update_dns_settings_cache(crate::dns::forwarder::DnsSettings {
             protocol: if settings.dns_protocol == "dot" {
