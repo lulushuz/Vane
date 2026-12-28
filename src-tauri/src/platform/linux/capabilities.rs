@@ -232,19 +232,36 @@ pub fn has_nfqws_file_capabilities(nfqws_path: &std::path::Path) -> bool {
     false
 }
 
+pub(crate) fn is_restricted_root_staged_mode(mode: u32) -> bool {
+    (mode & 0o027) == 0
+}
+
 #[cfg(target_os = "linux")]
 pub fn is_staged_nfqws_verified_and_capable_for(expected_sha256: &str) -> bool {
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
     let staged_path = Path::new(LINUX_STAGED_NFQWS_PATH);
+    let Some(parent) = staged_path.parent() else {
+        return false;
+    };
+    let Ok(parent_meta) = std::fs::symlink_metadata(parent) else {
+        return false;
+    };
+    if !parent_meta.is_dir()
+        || parent_meta.file_type().is_symlink()
+        || parent_meta.uid() != 0
+        || !is_restricted_root_staged_mode(parent_meta.mode())
+    {
+        return false;
+    }
     let Ok(meta) = std::fs::symlink_metadata(staged_path) else {
         return false;
     };
     if !meta.file_type().is_file() || meta.file_type().is_symlink() {
         return false;
     }
-    if meta.uid() != 0 || (meta.mode() & 0o022) != 0 {
+    if meta.uid() != 0 || !is_restricted_root_staged_mode(meta.mode()) {
         return false;
     }
     crate::engine::EngineManager::verify_binary_hash(staged_path, expected_sha256).is_ok()
@@ -366,7 +383,22 @@ pub fn ensure_linux_capabilities(_app: &tauri::AppHandle) -> Result<(), LinuxPla
 
 #[cfg(test)]
 mod tests {
-    use super::{derive_ipv6_available, parse_getcap_has_ep_without_inheritable};
+    use super::{
+        derive_ipv6_available, is_restricted_root_staged_mode,
+        parse_getcap_has_ep_without_inheritable,
+    };
+
+    #[test]
+    fn restricted_staged_mode_rejects_group_write_and_world_bits() {
+        assert!(is_restricted_root_staged_mode(0o750));
+        assert!(is_restricted_root_staged_mode(0o550));
+        assert!(is_restricted_root_staged_mode(0o500));
+        assert!(!is_restricted_root_staged_mode(0o755));
+        assert!(!is_restricted_root_staged_mode(0o555));
+        assert!(!is_restricted_root_staged_mode(0o770));
+        assert!(!is_restricted_root_staged_mode(0o751));
+        assert!(!is_restricted_root_staged_mode(0o554));
+    }
 
     #[test]
     fn getcap_parser_accepts_ep_and_rejects_inheritable() {

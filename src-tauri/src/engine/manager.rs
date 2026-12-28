@@ -227,13 +227,17 @@ impl EngineManager {
                         pm.is_dir()
                             && !pm.file_type().is_symlink()
                             && pm.uid() == 0
-                            && (pm.permissions().mode() & 0o022) == 0
+                            && crate::platform::linux::capabilities::is_restricted_root_staged_mode(
+                                pm.permissions().mode(),
+                            )
                     });
                     if parent_safe
                         && meta.file_type().is_file()
                         && !meta.file_type().is_symlink()
                         && meta.uid() == 0
-                        && (meta.permissions().mode() & 0o022) == 0
+                        && crate::platform::linux::capabilities::is_restricted_root_staged_mode(
+                            meta.permissions().mode(),
+                        )
                         && Self::verify_binary_hash(staged_path, &_expected_sha256).is_ok()
                         && std::fs::symlink_metadata(staged_path).is_ok_and(|after| {
                             crate::security::artifact_integrity::file_identity_matches(
