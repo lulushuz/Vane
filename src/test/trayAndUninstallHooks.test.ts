@@ -176,11 +176,40 @@ exit 0
       writeExec('nft', '#!/bin/sh\nprintf "nft %s\\n" "$*" >> "$VANE_MOCK_LOG"\nexit 0\n');
       writeExec('iptables', mockIptables('iptables'));
       writeExec('ip6tables', mockIptables('ip6tables'));
+      writeExec('nmcli', `#!/bin/sh
+printf 'nmcli %s\\n' "$*" >> "$VANE_MOCK_LOG"
+if [ "$1" = "-t" ] && [ "$2" = "-f" ] && [ "$3" = "NAME" ]; then
+  printf '%s\\n' 'LoopbackWiFi' 'CustomDNS'
+  exit 0
+fi
+if [ "$1" = "-g" ] && [ "$2" = "ipv4.dns" ] && [ "$5" = "LoopbackWiFi" ]; then
+  printf '%s\\n' '127.0.0.1'
+  exit 0
+fi
+if [ "$1" = "-g" ] && [ "$2" = "ipv6.dns" ] && [ "$5" = "LoopbackWiFi" ]; then
+  printf '%s\\n' '::1'
+  exit 0
+fi
+if [ "$1" = "-g" ] && [ "$2" = "ipv4.dns" ] && [ "$5" = "CustomDNS" ]; then
+  printf '%s\\n' '1.1.1.1,1.0.0.1'
+  exit 0
+fi
+exit 0
+`);
+      writeExec('resolvectl', `#!/bin/sh
+printf 'resolvectl %s\\n' "$*" >> "$VANE_MOCK_LOG"
+if [ "$1" = "status" ]; then
+  printf '%s\\n' 'Link 2 (eth0)' '  DNS Servers: 127.0.0.1' '               ::1' 'Link 3 (wlan0)' '  DNS Servers: 1.1.1.1'
+fi
+exit 0
+`);
 
       const patchedScript = path.join(sandbox, path.basename(rel));
       const original = fs.readFileSync(path.join(TAURI_DIR, rel), 'utf8');
       const patched = original
         .replace(/\/(?:usr\/)?sbin\//g, `${binDir}/`)
+        .replace(/"\/(?:usr\/)?bin\//g, `"${binDir}/`)
+        .replace(/\/proc\/\[0-9\]\*\/comm/g, `${fakeFs}/nonexistent-proc/*/comm`)
         .replace(/\/usr\/local\/libexec/g, `${fakeFs}/usr/local/libexec`)
         .replace(/\/usr\/share\/polkit-1/g, `${fakeFs}/usr/share/polkit-1`)
         .replace(/\/etc\/polkit-1/g, `${fakeFs}/etc/polkit-1`)
@@ -193,6 +222,12 @@ exit 0
 
       execFileSync('sh', [patchedScript, uninstallArg], { env });
       const log = fs.readFileSync(logFile, 'utf8');
+      expect(log).toContain('nmcli connection modify LoopbackWiFi ipv4.dns  ipv4.ignore-auto-dns no');
+      expect(log).toContain('nmcli connection modify LoopbackWiFi ipv6.dns  ipv6.ignore-auto-dns no');
+      expect(log).toContain('nmcli connection up LoopbackWiFi');
+      expect(log).not.toContain('nmcli connection modify CustomDNS');
+      expect(log).toContain('resolvectl revert eth0');
+      expect(log).not.toContain('resolvectl revert wlan0');
       for (const tool of ['iptables', 'ip6tables']) {
         expect(log).toContain(`${tool} -w -t mangle -D OUTPUT -j vane_chn_eng1`);
         expect(log).toContain(`${tool} -w -t mangle -F vane_chn_eng1`);
@@ -225,6 +260,8 @@ exit 0
 
     expect(hooks).toContain('!macro NSIS_HOOK_PREUNINSTALL');
     expect(hooks).toContain('!macro NSIS_HOOK_POSTUNINSTALL');
+    expect(hooks).toContain('${If} $UpdateMode != 1');
+    expect(hooks).toContain('${EndIf}');
     expect(hooks).toContain('$SYSDIR\\taskkill.exe');
     expect(hooks).toContain('$SYSDIR\\schtasks.exe');
     expect(hooks).toContain('$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe');
@@ -235,6 +272,8 @@ exit 0
     expect(hooks).toContain('$$_.ServerAddresses');
     expect(hooks).toContain('Vane-DNS-*');
     expect(hooks).toContain('VaneDNSKillSwitch');
+    expect(hooks).toContain('dns-kill-switch.json');
+    expect(hooks).toContain('dns_restore_snapshot.json');
     expect(hooks).toContain('127.0.0.1');
     expect(hooks).toContain('::1');
 
