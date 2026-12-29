@@ -9,7 +9,6 @@ mod tests {
             "--dpi-desync-any-protocol",
             "--dpi-desync-autottl",
             "--debug",
-            "--debug2",
         ];
         for arg in exacts {
             assert!(
@@ -18,6 +17,7 @@ mod tests {
                 arg
             );
         }
+        assert!(validate_preset_args(&["--debug2".to_string()]).is_err());
         assert!(validate_preset_args(&["--windivert".to_string()]).is_err());
     }
 
@@ -28,7 +28,6 @@ mod tests {
             "--filter-udp=443",
             "--wf-tcp=80,443",
             "--wf-udp=53",
-            "--qnum=200",
             "--dpi-desync=fake",
             "--dpi-desync-split-pos=1",
             "--dpi-desync-split-seqovl=1",
@@ -49,6 +48,9 @@ mod tests {
             );
         }
         for forbidden in [
+            "--qnum=200",
+            "--dpi-desync-fwmark=0x40000000",
+            "--dpi-desync-fwmark=0",
             "--filter-raw=ip",
             "--wf-raw=ip",
             "--wf-raw=@secret.txt",
@@ -210,6 +212,8 @@ mod tests {
     #[test]
     fn b14_wssize_specifications() {
         assert!(validate_preset_args(&["--wssize=1300".to_string()]).is_ok());
+        assert!(validate_preset_args(&["--wssize=65535".to_string()]).is_ok());
+        assert!(validate_preset_args(&["--wssize=65536".to_string()]).is_err());
         // wssize range 1:6 notation is currently rejected by u32 parse requirement
         assert!(validate_preset_args(&["--wssize=1:6".to_string()]).is_err());
     }

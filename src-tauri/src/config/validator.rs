@@ -99,23 +99,23 @@ impl AdvancedCapabilities {
         let mut methods = std::collections::HashMap::new();
         let all_methods = vec![
             "syndata",
-            "rst",
-            "rstack",
             "fake",
             "fakeknown",
+            "rst",
+            "rstack",
+            "destopt",
+            "ipfrag1",
             "split",
             "split2",
             "multisplit",
             "disorder",
             "multidisorder",
-            "hostfake",
+            "hostfakesplit",
             "fakedsplit",
-            "destopt",
-            "ipfrag1",
+            "fakeddisorder",
             "ipfrag2",
             "udplen",
             "tamper",
-            "none",
         ];
 
         for m in all_methods {
@@ -175,9 +175,9 @@ pub(crate) enum DesyncPhase {
 impl fmt::Display for DesyncPhase {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Phase0 => write!(f, "Phase0(SYN/SYN-ACK)"),
-            Self::Phase1 => write!(f, "Phase1(Payload/Split)"),
-            Self::Phase2 => write!(f, "Phase2(Option/Post-handshake)"),
+            Self::Phase0 => write!(f, "Phase0(SYN/Syndata)"),
+            Self::Phase1 => write!(f, "Phase1(Fake/Pre-split)"),
+            Self::Phase2 => write!(f, "Phase2(Split/Post-fake)"),
         }
     }
 }
@@ -192,8 +192,9 @@ pub(crate) enum DesyncMethod {
     MultiSplit,
     Disorder,
     MultiDisorder,
-    HostFake,
+    HostFakeSplit,
     FakedSplit,
+    FakedDisorder,
     Rst,
     Rstack,
     DestOpt,
@@ -201,12 +202,11 @@ pub(crate) enum DesyncMethod {
     IpFrag2,
     UdpLen,
     Tamper,
-    NoneMethod,
 }
 
 impl DesyncMethod {
     pub(crate) fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_lowercase().as_str() {
+        match s {
             "syndata" => Some(Self::Syndata),
             "fake" => Some(Self::Fake),
             "fakeknown" => Some(Self::FakeKnown),
@@ -215,8 +215,9 @@ impl DesyncMethod {
             "multisplit" => Some(Self::MultiSplit),
             "disorder" => Some(Self::Disorder),
             "multidisorder" => Some(Self::MultiDisorder),
-            "hostfake" => Some(Self::HostFake),
+            "hostfakesplit" => Some(Self::HostFakeSplit),
             "fakedsplit" => Some(Self::FakedSplit),
+            "fakeddisorder" => Some(Self::FakedDisorder),
             "rst" => Some(Self::Rst),
             "rstack" => Some(Self::Rstack),
             "destopt" => Some(Self::DestOpt),
@@ -224,29 +225,30 @@ impl DesyncMethod {
             "ipfrag2" => Some(Self::IpFrag2),
             "udplen" => Some(Self::UdpLen),
             "tamper" => Some(Self::Tamper),
-            "none" => Some(Self::NoneMethod),
             _ => None,
         }
     }
 
     pub(crate) fn phase(&self) -> DesyncPhase {
         match self {
-            Self::Syndata | Self::Rst | Self::Rstack => DesyncPhase::Phase0,
+            Self::Syndata => DesyncPhase::Phase0,
             Self::Fake
             | Self::FakeKnown
-            | Self::Split
+            | Self::Rst
+            | Self::Rstack
+            | Self::DestOpt
+            | Self::IpFrag1 => DesyncPhase::Phase1,
+            Self::Split
             | Self::Split2
             | Self::MultiSplit
             | Self::Disorder
             | Self::MultiDisorder
-            | Self::HostFake
-            | Self::FakedSplit => DesyncPhase::Phase1,
-            Self::DestOpt
-            | Self::IpFrag1
+            | Self::HostFakeSplit
+            | Self::FakedSplit
+            | Self::FakedDisorder
             | Self::IpFrag2
             | Self::UdpLen
-            | Self::Tamper
-            | Self::NoneMethod => DesyncPhase::Phase2,
+            | Self::Tamper => DesyncPhase::Phase2,
         }
     }
 }
@@ -279,8 +281,6 @@ pub(crate) enum PresetValidationError {
     },
     #[error("duplicate desync method '{method}' in argument '{arg}'")]
     DuplicateDesyncMethod { arg: String, method: String },
-    #[error("desync method 'none' cannot be combined with other methods in '{arg}'")]
-    NoneCombinedWithStrategy { arg: String },
     #[error("conflicting TTL options: both fixed TTL and auto-TTL specified")]
     ConflictingTtl,
     #[error("dangling split position argument without a split-based desync method")]
@@ -395,7 +395,7 @@ pub(crate) fn validate_preset(
 
         if let Some(spec) = arg.strip_prefix("--dpi-desync=") {
             has_desync_spec = true;
-            let raw_methods: Vec<&str> = spec.split(',').map(|s| s.trim()).collect();
+            let raw_methods: Vec<&str> = spec.split(',').collect();
 
             if raw_methods.len() > MAX_DESYNC_METHODS {
                 return Err(PresetValidationError::TooManyDesyncMethods {
@@ -415,12 +415,6 @@ pub(crate) fn validate_preset(
                     }
                 })?;
 
-                if m == DesyncMethod::NoneMethod && raw_methods.len() > 1 {
-                    return Err(PresetValidationError::NoneCombinedWithStrategy {
-                        arg: arg.clone(),
-                    });
-                }
-
                 if !seen_methods_in_arg.insert(m.clone()) {
                     return Err(PresetValidationError::DuplicateDesyncMethod {
                         arg: arg.clone(),
@@ -435,7 +429,9 @@ pub(crate) fn validate_preset(
                         | DesyncMethod::MultiSplit
                         | DesyncMethod::Disorder
                         | DesyncMethod::MultiDisorder
+                        | DesyncMethod::HostFakeSplit
                         | DesyncMethod::FakedSplit
+                        | DesyncMethod::FakedDisorder
                 ) {
                     has_split_method = true;
                 }
@@ -443,12 +439,12 @@ pub(crate) fn validate_preset(
                 method_list.push(m);
             }
 
-            // Phase order check
+            // Phase order check (strictly ascending; at most one method per phase)
             for i in 0..method_list.len().saturating_sub(1) {
                 let curr = &method_list[i];
                 let next = &method_list[i + 1];
 
-                if curr.phase() > next.phase() {
+                if curr.phase() >= next.phase() {
                     return Err(PresetValidationError::InvalidPhaseOrder {
                         spec: spec.to_string(),
                         prev_method: raw_methods[i].to_string(),
@@ -552,6 +548,31 @@ mod parity_tests {
             assert!(crate::engine::sanitizer::validate_preset_args(&preset.args).is_ok());
         }
 
+        let accepted_cases = [
+            vec!["--wf-tcp=443", "--dpi-desync=syndata,fake,multidisorder"],
+            vec![
+                "--wf-tcp=443",
+                "--dpi-desync=fake,hostfakesplit",
+                "--dpi-desync-split-pos=1",
+            ],
+            vec![
+                "--wf-tcp=443",
+                "--dpi-desync=fake,fakeddisorder",
+                "--dpi-desync-split-pos=1",
+            ],
+        ];
+        for args in accepted_cases {
+            let preset = preset_with_args("parity-accept", args.clone());
+            assert!(
+                validate_preset(&preset, PresetSource::Custom).is_ok(),
+                "validator rejected valid args: {args:?}"
+            );
+            assert!(
+                crate::engine::sanitizer::validate_preset_args(&preset.args).is_ok(),
+                "sanitizer rejected valid args: {args:?}"
+            );
+        }
+
         let rejected_cases = [
             vec!["--wf-tcp=443", "--mss=1400"],
             vec!["--wf-tcp=443", "--ipset=blocklist"],
@@ -561,6 +582,19 @@ mod parity_tests {
             vec!["--wf-tcp=443", "--dpi-desync=synack"],
             vec!["--wf-tcp=443", "--dpi-desync=disorder2"],
             vec!["--wf-tcp=443", "--dpi-desync=oob"],
+            vec!["--wf-tcp=443", "--dpi-desync=hostfake"],
+            vec!["--wf-tcp=443", "--dpi-desync=none"],
+            vec!["--wf-tcp=443", "--dpi-desync=FAKE"],
+            vec!["--wf-tcp=443", "--dpi-desync=fake, split"],
+            vec!["--wf-tcp=443", "--dpi-desync=fake,rst"],
+            vec!["--wf-tcp=443", "--dpi-desync=split,disorder"],
+            vec!["--wf-tcp=443", "--dpi-desync=destopt,ipfrag1"],
+            vec!["--qnum=200"],
+            vec!["--dpi-desync-fwmark=0x40000000"],
+            vec!["--dpi-desync-fwmark=0"],
+            vec!["--debug2"],
+            vec!["--wssize=65536"],
+            vec!["--dpi-desync-split-seqovl=32768"],
         ];
         for args in rejected_cases {
             let preset = preset_with_args("parity-reject", args.clone());
@@ -572,6 +606,34 @@ mod parity_tests {
                 crate::engine::sanitizer::validate_preset_args(&preset.args).is_err(),
                 "sanitizer accepted forbidden args: {args:?}"
             );
+        }
+    }
+
+    #[test]
+    fn builtin_fake_presets_specify_ttl_or_fooling() {
+        for preset in crate::config::preset::builtin_presets() {
+            let verified = validate_preset(&preset, PresetSource::BuiltIn).unwrap();
+            let uses_fake = verified.parsed_desync_methods.iter().any(|method| {
+                matches!(
+                    method,
+                    DesyncMethod::Fake
+                        | DesyncMethod::FakeKnown
+                        | DesyncMethod::FakedSplit
+                        | DesyncMethod::FakedDisorder
+                )
+            });
+            if uses_fake {
+                let has_guard = preset.args.iter().any(|arg| {
+                    arg == "--dpi-desync-autottl"
+                        || arg.starts_with("--dpi-desync-ttl=")
+                        || arg.starts_with("--dpi-desync-fooling=")
+                });
+                assert!(
+                    has_guard,
+                    "built-in preset '{}' uses fake desync without TTL or fooling",
+                    preset.id
+                );
+            }
         }
     }
 }

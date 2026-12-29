@@ -155,15 +155,22 @@ pub(crate) fn build_engine_launch_plan(
         }
     }
 
-    // 4. Platform argument preparation & Linux stripping
+    // 4. Platform argument preparation & internal-only stripping
     let mut prepared_args = Vec::new();
     match input.platform {
         EnginePlatform::Windows => {
-            prepared_args.extend(input.preset.args.iter().cloned());
+            for arg in &input.preset.args {
+                if arg.starts_with("--qnum=") || arg.starts_with("--dpi-desync-fwmark=") {
+                    continue;
+                }
+                prepared_args.push(arg.clone());
+            }
         }
         EnginePlatform::Linux => {
             for arg in &input.preset.args {
-                if arg.starts_with("--wf-")
+                if arg.starts_with("--qnum=")
+                    || arg.starts_with("--dpi-desync-fwmark=")
+                    || arg.starts_with("--wf-")
                     || arg.starts_with("--windivert")
                     || arg.starts_with("tcp.")
                     || arg.starts_with("udp.")
@@ -173,12 +180,7 @@ pub(crate) fn build_engine_launch_plan(
                 }
                 prepared_args.push(arg.clone());
             }
-            if !prepared_args
-                .iter()
-                .any(|arg| arg.starts_with("--dpi-desync-fwmark="))
-            {
-                prepared_args.push("--dpi-desync-fwmark=0x40000000".to_string());
-            }
+            prepared_args.push("--dpi-desync-fwmark=0x40000000".to_string());
         }
     }
 
@@ -341,5 +343,62 @@ mod tests {
             plan.final_arguments,
             vec!["--wf-tcp=80,443", "--dpi-desync=fake"]
         );
+    }
+
+    #[test]
+    fn test_linux_injects_fwmark_and_rejects_internal_only_args() {
+        let valid_preset = Preset {
+            id: "linux-fwmark".to_string(),
+            label: "Linux".to_string(),
+            description: "Desc".to_string(),
+            icon: "zap".to_string(),
+            args: vec![
+                "--wf-tcp=80,443".to_string(),
+                "--dpi-desync=fake".to_string(),
+                "--dpi-desync-autottl".to_string(),
+            ],
+            is_custom: true,
+            priority: 1,
+            category: Default::default(),
+        };
+        let plan = build_engine_launch_plan(EngineLaunchInput {
+            preset: &valid_preset,
+            platform: EnginePlatform::Linux,
+            executable: PathBuf::from("/usr/local/libexec/vane/nfqws"),
+            bypass: LaunchBypassInput {
+                mode: LaunchBypassMode::All,
+                domain_list: String::new(),
+                hostlist_path: None,
+                kill_switch: false,
+            },
+        })
+        .unwrap();
+        assert!(plan
+            .final_arguments
+            .contains(&"--dpi-desync-fwmark=0x40000000".to_string()));
+        assert!(!plan
+            .final_arguments
+            .iter()
+            .any(|arg| arg.starts_with("--qnum=")));
+
+        for forbidden in ["--qnum=200", "--dpi-desync-fwmark=0"] {
+            let mut bad_preset = valid_preset.clone();
+            bad_preset.args.push(forbidden.to_string());
+            let err = build_engine_launch_plan(EngineLaunchInput {
+                preset: &bad_preset,
+                platform: EnginePlatform::Linux,
+                executable: PathBuf::from("/usr/local/libexec/vane/nfqws"),
+                bypass: LaunchBypassInput {
+                    mode: LaunchBypassMode::All,
+                    domain_list: String::new(),
+                    hostlist_path: None,
+                    kill_switch: false,
+                },
+            });
+            assert!(
+                err.is_err(),
+                "Expected internal-only arg {forbidden} to be rejected"
+            );
+        }
     }
 }

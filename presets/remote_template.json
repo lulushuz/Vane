@@ -73,7 +73,8 @@
         "--wf-udp=50000-65535",
         "--dpi-desync=fake",
         "--dpi-desync-any-protocol",
-        "--dpi-desync-cutoff=d3"
+        "--dpi-desync-cutoff=d3",
+        "--dpi-desync-ttl=5"
       ],
       "isCustom": false,
       "priority": 1,
@@ -104,7 +105,9 @@
         "--dpi-desync=fake",
         "--dpi-desync-repeats=6",
         "--dpi-desync-any-protocol",
-        "--dpi-desync-cutoff=d3"
+        "--dpi-desync-cutoff=d3",
+        "--dpi-desync-autottl",
+        "--dpi-desync-fooling=badseq"
       ],
       "isCustom": false,
       "priority": 2,
@@ -132,7 +135,9 @@
       "args": [
         "--wf-tcp=443",
         "--dpi-desync=fakedsplit",
-        "--dpi-desync-split-pos=1"
+        "--dpi-desync-split-pos=1",
+        "--dpi-desync-autottl",
+        "--dpi-desync-fooling=badseq"
       ],
       "isCustom": false,
       "priority": 3,

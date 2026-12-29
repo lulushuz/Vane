@@ -967,6 +967,7 @@ async fn spawn_and_run_prepared(
             .iter()
             .filter(|arg| {
                 !arg.starts_with("--qnum=")
+                    && !arg.starts_with("--dpi-desync-fwmark=")
                     && !arg.starts_with("--wf-")
                     && !arg.starts_with("--windivert")
                     && !arg.starts_with("tcp.")
@@ -976,13 +977,7 @@ async fn spawn_and_run_prepared(
             .cloned()
             .collect();
         args.insert(0, format!("--qnum={}", filter_guard.queue_number()));
-
-        if !args
-            .iter()
-            .any(|arg| arg.starts_with("--dpi-desync-fwmark="))
-        {
-            args.push("--dpi-desync-fwmark=0x40000000".to_string());
-        }
+        args.push("--dpi-desync-fwmark=0x40000000".to_string());
 
         // Note: PR_SET_PDEATHSIG is intentionally not relied upon for staged nfqws because Linux
         // clears pdeath_signal across AT_SECURE=1 file-capability execve transitions. Owned
