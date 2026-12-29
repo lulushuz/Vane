@@ -287,6 +287,47 @@ describe('DnsView DOM interactions', () => {
     ).toBeTruthy();
     expect(useEngineStore.getState().dnsProtocol).toBe('doh');
   });
+
+  it('saves custom DNS with a single atomic set_dns_provider_selection IPC call', async () => {
+    const user = userEvent.setup();
+    mockIpc.registerHandler('get_doh_forwarder_status', () => defaultForwarderStatus());
+    mockIpc.registerHandler('apply_dns_settings', () => ({
+      success: true,
+      appliedAdapters: ['eth0'],
+      error: null,
+    }));
+    useEngineStore.setState({
+      selectedDnsId: 'cloudflare',
+      dnsCustomPrimary: '',
+      dnsCustomSecondary: '',
+      dnsSynced: true,
+      dnsForwarderEnabled: false,
+      dnsProviders: [
+        { id: 'cloudflare', name: 'Cloudflare', primary: '1.1.1.1', secondary: '1.0.0.1' },
+      ],
+    });
+
+    render(<DnsView />);
+
+    await user.click(screen.getByRole('button', { name: new RegExp(translations.en.customDnsEntry) }));
+    const primaryInput = screen.getByPlaceholderText('Primary DNS');
+    const secondaryInput = screen.getByPlaceholderText('Secondary DNS');
+    await user.type(primaryInput, '9.9.9.9');
+    await user.type(secondaryInput, '149.112.112.112');
+    await user.click(screen.getByRole('button', { name: translations.en.save }));
+
+    await waitFor(() => {
+      expect(mockIpc.getCallsForCommand('set_dns_provider_selection')).toHaveLength(1);
+    });
+    expect(mockIpc.getCallsForCommand('set_dns_provider_selection')[0].payload).toEqual({
+      selectedDnsId: 'custom',
+      customPrimary: '9.9.9.9',
+      customSecondary: '149.112.112.112',
+    });
+    expect(useEngineStore.getState().selectedDnsId).toBe('custom');
+    expect(useEngineStore.getState().dnsCustomPrimary).toBe('9.9.9.9');
+    expect(useEngineStore.getState().dnsCustomSecondary).toBe('149.112.112.112');
+  });
 });
 
 describe('PatternView DOM interactions', () => {

@@ -577,11 +577,20 @@ impl RuntimeCoordinator {
                                 active_engine_generation =
                                     state.engine_manager.current_generation();
                                 crash_tracker.mark_ready(std::time::Instant::now());
+                                let live_forwarder =
+                                    state.forwarder.lock().map(|g| g.is_some()).unwrap_or(false);
+                                let live_ks = crate::engine::manager::kill_switch_enabled();
+                                let prev = state.coordinator.current_settings();
+                                let changed = prev.dns_forwarder_enabled != live_forwarder
+                                    || prev.kill_switch != live_ks;
                                 state.coordinator.publish_snapshot(
                                     &app,
                                     state.inner(),
-                                    |_| {},
-                                    false,
+                                    |s| {
+                                        s.dns_forwarder_enabled = live_forwarder;
+                                        s.kill_switch = live_ks;
+                                    },
+                                    changed,
                                 );
                                 let mut params = std::collections::BTreeMap::new();
                                 params.insert("preset".into(), preset_id);
@@ -625,11 +634,23 @@ impl RuntimeCoordinator {
                                             ),
                                             &app,
                                         );
+                                        let live_forwarder = state
+                                            .forwarder
+                                            .lock()
+                                            .map(|g| g.is_some())
+                                            .unwrap_or(false);
+                                        let live_ks = crate::engine::manager::kill_switch_enabled();
+                                        let prev = state.coordinator.current_settings();
+                                        let changed = prev.dns_forwarder_enabled != live_forwarder
+                                            || prev.kill_switch != live_ks;
                                         state.coordinator.publish_snapshot(
                                             &app,
                                             state.inner(),
-                                            |_| {},
-                                            false,
+                                            |s| {
+                                                s.dns_forwarder_enabled = live_forwarder;
+                                                s.kill_switch = live_ks;
+                                            },
+                                            changed,
                                         );
                                         let mut params = std::collections::BTreeMap::new();
                                         params.insert(

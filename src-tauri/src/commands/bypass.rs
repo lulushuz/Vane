@@ -1,11 +1,40 @@
-use crate::dns::{DoHEndpoint, DEFAULT_HEALTH_CHECK_TARGET};
+use crate::dns::DoHEndpoint;
 use crate::ipc::IpcError;
 use crate::AppState;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::dns::{
-    current_dns_provider_name, socks_candidate_from_str, start_dns_forwarder_runtime,
+    current_dns_provider_name, reconcile_running_forwarder_kill_switch,
+    start_dns_forwarder_runtime, ReconcileKillSwitchError,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BypassKillSwitchSyncAction {
+    None,
+    StartForwarderWithKillSwitch,
+    ReconcileRunningForwarder { target_kill_switch: bool },
+}
+
+pub(crate) fn plan_bypass_kill_switch_sync_action(
+    engine_running: bool,
+    forwarder_active: bool,
+    kill_switch_desired: bool,
+    kill_switch_applied: bool,
+) -> BypassKillSwitchSyncAction {
+    if forwarder_active {
+        if kill_switch_applied != kill_switch_desired {
+            BypassKillSwitchSyncAction::ReconcileRunningForwarder {
+                target_kill_switch: kill_switch_desired,
+            }
+        } else {
+            BypassKillSwitchSyncAction::None
+        }
+    } else if engine_running && kill_switch_desired {
+        BypassKillSwitchSyncAction::StartForwarderWithKillSwitch
+    } else {
+        BypassKillSwitchSyncAction::None
+    }
+}
 
 fn canonicalize_valid_subset(domains: &[String]) -> Vec<String> {
     let valid_raw: Vec<String> = domains
@@ -269,6 +298,7 @@ pub(crate) async fn sync_bypass_config_inner(
         .map_err(|error| IpcError::runtime(OPERATION, "SETTINGS_SNAPSHOT_FAILED", error))?;
     let previous_runtime_settings = crate::settings::read_runtime_settings(app)
         .map_err(|error| IpcError::runtime(OPERATION, "SETTINGS_SNAPSHOT_FAILED", error))?;
+    let previous_ks = state.coordinator.current_settings().kill_switch;
     let previous_applied = state.engine_manager.applied_config();
 
     state
@@ -286,7 +316,7 @@ pub(crate) async fn sync_bypass_config_inner(
         } else if let Some(prev) = previous_runtime_settings.as_ref() {
             crate::engine::manager::set_kill_switch_enabled(prev.kill_switch);
         } else {
-            crate::engine::manager::set_kill_switch_enabled(false);
+            crate::engine::manager::set_kill_switch_enabled(previous_ks);
         }
         if let Err(restore_error) =
             crate::settings::restore_store_snapshot(app, &previous_settings_snapshot)
@@ -332,24 +362,31 @@ pub(crate) async fn sync_bypass_config_inner(
         .unwrap_or_else(|p| p.into_inner())
         .set_prepared(prepared_config.clone());
 
+    let forwarder_active = match state.forwarder.lock() {
+        Ok(guard) => guard.is_some(),
+        Err(_) => {
+            restore_pre_restart_state();
+            return Err(IpcError::runtime(
+                OPERATION,
+                "INTERNAL_STATE_ERROR",
+                "Forwarder lock poisoned.",
+            ));
+        }
+    };
+    let active_ks_applied = state
+        .dns_transaction_manager
+        .runtime_state()
+        .lock()
+        .ok()
+        .and_then(|s| s.applied().map(|a| a.verified.kill_switch))
+        .unwrap_or(false);
+
     let is_running = matches!(
         state.engine_manager.current_status(),
         crate::engine::EngineStatus::Ready { .. }
     );
 
     if is_running {
-        let forwarder_active = state
-            .forwarder
-            .lock()
-            .map(|guard| guard.is_some())
-            .unwrap_or(false);
-        let active_ks_applied = state
-            .dns_transaction_manager
-            .runtime_state()
-            .lock()
-            .ok()
-            .and_then(|s| s.applied().map(|a| a.verified.kill_switch))
-            .unwrap_or(false);
         let dns_ks_ok = if kill_switch {
             forwarder_active && active_ks_applied
         } else {
@@ -386,6 +423,32 @@ pub(crate) async fn sync_bypass_config_inner(
     }
 
     if !is_running {
+        if let BypassKillSwitchSyncAction::ReconcileRunningForwarder { target_kill_switch } =
+            plan_bypass_kill_switch_sync_action(
+                false,
+                forwarder_active,
+                kill_switch,
+                active_ks_applied,
+            )
+        {
+            if let Err(err) =
+                reconcile_running_forwarder_kill_switch(app, state, target_kill_switch).await
+            {
+                restore_pre_restart_state();
+                return match err {
+                    ReconcileKillSwitchError::InvalidSocks5(error) => Err(IpcError::validation(
+                        OPERATION,
+                        "SOCKS5_PROXY_INVALID",
+                        error,
+                    )),
+                    ReconcileKillSwitchError::TransactionFailed(error) => Err(IpcError::runtime(
+                        OPERATION,
+                        "DNS_KILL_SWITCH_UPDATE_FAILED",
+                        error,
+                    )),
+                };
+            }
+        }
         let _ = crate::engine::pattern_transaction::clean_stale_hostlists(
             &app_data_dir,
             active_filename.as_deref(),
@@ -433,28 +496,14 @@ pub(crate) async fn sync_bypass_config_inner(
     }
 
     let mut started_forwarder_for_ks = false;
-    let mut ks_toggled_on_running_forwarder: Option<(bool, bool)> = None;
-    {
-        let forwarder_active = match state.forwarder.lock() {
-            Ok(guard) => guard.is_some(),
-            Err(_) => {
-                restore_pre_restart_state();
-                return Err(IpcError::runtime(
-                    OPERATION,
-                    "INTERNAL_STATE_ERROR",
-                    "Forwarder lock poisoned.",
-                ));
-            }
-        };
-        let active_ks_applied = state
-            .dns_transaction_manager
-            .runtime_state()
-            .lock()
-            .ok()
-            .and_then(|s| s.applied().map(|a| a.verified.kill_switch))
-            .unwrap_or(false);
-
-        if kill_switch && !forwarder_active {
+    let mut ks_toggled_on_running_forwarder: Option<bool> = None;
+    match plan_bypass_kill_switch_sync_action(
+        true,
+        forwarder_active,
+        kill_switch,
+        active_ks_applied,
+    ) {
+        BypassKillSwitchSyncAction::StartForwarderWithKillSwitch => {
             let runtime = state.coordinator.current_settings();
             let endpoint = if runtime.selected_dns_id == "google" {
                 DoHEndpoint::Google
@@ -472,66 +521,28 @@ pub(crate) async fn sync_bypass_config_inner(
                 ));
             }
             started_forwarder_for_ks = true;
-        } else if forwarder_active && active_ks_applied != kill_switch {
-            let dns_settings = crate::dns::forwarder::read_dns_settings(app);
-            let provider = current_dns_provider_name(app, state);
-            let socks5 = match socks_candidate_from_str(&dns_settings.socks5_proxy) {
-                Ok(val) => val,
-                Err(error) => {
-                    restore_pre_restart_state();
-                    return Err(IpcError::validation(
+        }
+        BypassKillSwitchSyncAction::ReconcileRunningForwarder { target_kill_switch } => {
+            if let Err(err) =
+                reconcile_running_forwarder_kill_switch(app, state, target_kill_switch).await
+            {
+                restore_pre_restart_state();
+                return match err {
+                    ReconcileKillSwitchError::InvalidSocks5(error) => Err(IpcError::validation(
                         OPERATION,
                         "SOCKS5_PROXY_INVALID",
                         error,
-                    ));
-                }
-            };
-            let prev_watchdog = state
-                .forwarder
-                .lock()
-                .ok()
-                .and_then(|g| g.as_ref().map(|h| h.watchdog_enabled))
-                .unwrap_or(false);
-            let candidate = crate::dns::DnsConfigCandidate {
-                enabled: true,
-                protocol: dns_settings.protocol.clone(),
-                provider: Some(provider),
-                adblock: dns_settings.adblock,
-                cache_enabled: dns_settings.cache,
-                socks5,
-                kill_switch,
-                health_check_targets: dns_settings.health_check_targets.clone(),
-            };
-            if let Err(error) = state
-                .dns_transaction_manager
-                .apply_candidate(candidate, app, state)
-                .await
-            {
-                restore_pre_restart_state();
-                return Err(IpcError::runtime(
-                    OPERATION,
-                    "DNS_KILL_SWITCH_UPDATE_FAILED",
-                    error,
-                ));
+                    )),
+                    ReconcileKillSwitchError::TransactionFailed(error) => Err(IpcError::runtime(
+                        OPERATION,
+                        "DNS_KILL_SWITCH_UPDATE_FAILED",
+                        error,
+                    )),
+                };
             }
-            ks_toggled_on_running_forwarder = Some((active_ks_applied, prev_watchdog));
-            if let Ok(mut guard) = state.forwarder.lock() {
-                if let Some(handle) = guard.as_mut() {
-                    let target = dns_settings
-                        .health_check_targets
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_TARGET.to_string());
-                    handle.set_watchdog(
-                        prev_watchdog,
-                        state.http_client.clone(),
-                        dns_settings.protocol,
-                        target,
-                        app.clone(),
-                    );
-                }
-            }
+            ks_toggled_on_running_forwarder = Some(active_ks_applied);
         }
+        BypassKillSwitchSyncAction::None => {}
     }
 
     let rollback_dns_ks_change = || async {
@@ -550,44 +561,8 @@ pub(crate) async fn sync_bypass_config_inner(
                 .dns_transaction_manager
                 .apply_candidate(rollback_dns, app, state)
                 .await;
-        } else if let Some((prev_ks, prev_watchdog)) = ks_toggled_on_running_forwarder {
-            let dns_settings = crate::dns::forwarder::read_dns_settings(app);
-            let provider = current_dns_provider_name(app, state);
-            if let Ok(socks5) = socks_candidate_from_str(&dns_settings.socks5_proxy) {
-                let rollback_dns = crate::dns::DnsConfigCandidate {
-                    enabled: true,
-                    protocol: dns_settings.protocol.clone(),
-                    provider: Some(provider),
-                    adblock: dns_settings.adblock,
-                    cache_enabled: dns_settings.cache,
-                    socks5,
-                    kill_switch: prev_ks,
-                    health_check_targets: dns_settings.health_check_targets.clone(),
-                };
-                if state
-                    .dns_transaction_manager
-                    .apply_candidate(rollback_dns, app, state)
-                    .await
-                    .is_ok()
-                {
-                    if let Ok(mut guard) = state.forwarder.lock() {
-                        if let Some(handle) = guard.as_mut() {
-                            let target = dns_settings
-                                .health_check_targets
-                                .first()
-                                .cloned()
-                                .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_TARGET.to_string());
-                            handle.set_watchdog(
-                                prev_watchdog,
-                                state.http_client.clone(),
-                                dns_settings.protocol,
-                                target,
-                                app.clone(),
-                            );
-                        }
-                    }
-                }
-            }
+        } else if let Some(prev_ks) = ks_toggled_on_running_forwarder {
+            let _ = reconcile_running_forwarder_kill_switch(app, state, prev_ks).await;
         }
     };
 
@@ -847,5 +822,40 @@ mod tests {
             merge_restored_domain_lists("all", vec![], Some(&prev)),
             (vec!["wl.example".into()], vec!["bl.example".into()])
         );
+    }
+
+    #[test]
+    fn plan_bypass_kill_switch_sync_action_exhaustive_16_state_matrix() {
+        for engine_running in [false, true] {
+            for forwarder_active in [false, true] {
+                for kill_switch_desired in [false, true] {
+                    for kill_switch_applied in [false, true] {
+                        let actual = plan_bypass_kill_switch_sync_action(
+                            engine_running,
+                            forwarder_active,
+                            kill_switch_desired,
+                            kill_switch_applied,
+                        );
+                        let expected = if forwarder_active {
+                            if kill_switch_applied != kill_switch_desired {
+                                BypassKillSwitchSyncAction::ReconcileRunningForwarder {
+                                    target_kill_switch: kill_switch_desired,
+                                }
+                            } else {
+                                BypassKillSwitchSyncAction::None
+                            }
+                        } else if engine_running && kill_switch_desired {
+                            BypassKillSwitchSyncAction::StartForwarderWithKillSwitch
+                        } else {
+                            BypassKillSwitchSyncAction::None
+                        };
+                        assert_eq!(
+                            actual, expected,
+                            "state=(engine={engine_running}, forwarder={forwarder_active}, ks_desired={kill_switch_desired}, ks_applied={kill_switch_applied})"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

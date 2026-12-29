@@ -38,6 +38,10 @@ impl LogRingBuffer {
     fn entries(&self) -> Vec<ReplayLogEntry> {
         self.0.iter().cloned().collect()
     }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 static APP_HANDLE: Mutex<Option<AppHandle>> = Mutex::new(None);
@@ -80,7 +84,7 @@ pub(crate) fn try_record_raw_log(line: String) {
 
 pub(crate) fn clear_recent_logs() {
     if let Ok(mut guard) = RECENT_LOGS.lock() {
-        guard.0.clear();
+        guard.clear();
     }
 }
 
@@ -278,5 +282,21 @@ mod tests {
             }
             _ => panic!("expected Raw entry"),
         }
+    }
+
+    #[test]
+    fn ring_buffer_clear_empties_all_entries() {
+        let mut buf = LogRingBuffer::new();
+        buf.push(ReplayLogEntry::Raw {
+            timestamp_ms: 1,
+            line: "first".into(),
+        });
+        buf.push(ReplayLogEntry::Raw {
+            timestamp_ms: 2,
+            line: "second".into(),
+        });
+        assert_eq!(buf.entries().len(), 2);
+        buf.clear();
+        assert!(buf.entries().is_empty());
     }
 }

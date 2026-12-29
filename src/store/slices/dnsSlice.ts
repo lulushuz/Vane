@@ -35,23 +35,26 @@ export const createDnsSlice: StateCreator<EngineStore, [], [], DnsSlice> = (set,
   dnsSynced: false,
 
   setDnsProviders: (dnsProviders) => set({ dnsProviders }),
-  setSelectedDnsId: (selectedDnsId) => {
-    set({ selectedDnsId });
+  setDnsProviderSelection: (selectedDnsId, customPrimary, customSecondary) => {
     const state = get();
+    const nextPrimary = customPrimary ?? state.dnsCustomPrimary;
+    const nextSecondary = customSecondary ?? state.dnsCustomSecondary;
+    set({
+      selectedDnsId,
+      dnsCustomPrimary: nextPrimary,
+      dnsCustomSecondary: nextSecondary,
+    });
     invoke<RuntimeSnapshot>('set_dns_provider_selection', {
       selectedDnsId,
-      customPrimary: state.dnsCustomPrimary,
-      customSecondary: state.dnsCustomSecondary,
+      customPrimary: nextPrimary,
+      customSecondary: nextSecondary,
     }).catch(() => {});
   },
+  setSelectedDnsId: (selectedDnsId) => {
+    get().setDnsProviderSelection(selectedDnsId);
+  },
   setDnsCustom: (dnsCustomPrimary, dnsCustomSecondary) => {
-    set({ dnsCustomPrimary, dnsCustomSecondary });
-    const state = get();
-    invoke<RuntimeSnapshot>('set_dns_provider_selection', {
-      selectedDnsId: state.selectedDnsId,
-      customPrimary: dnsCustomPrimary,
-      customSecondary: dnsCustomSecondary,
-    }).catch(() => {});
+    get().setDnsProviderSelection(get().selectedDnsId, dnsCustomPrimary, dnsCustomSecondary);
   },
   setDnsSynced: (dnsSynced) => set({ dnsSynced }),
 

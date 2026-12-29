@@ -397,6 +397,102 @@ pub(crate) fn current_dns_provider_name(app: &AppHandle, state: &AppState) -> St
     "cloudflare".into()
 }
 
+#[derive(Debug)]
+pub(crate) enum ReconcileKillSwitchError {
+    InvalidSocks5(String),
+    TransactionFailed(String),
+}
+
+impl std::fmt::Display for ReconcileKillSwitchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidSocks5(msg) | Self::TransactionFailed(msg) => f.write_str(msg),
+        }
+    }
+}
+
+pub(crate) async fn reconcile_running_forwarder_kill_switch(
+    app: &AppHandle,
+    state: &AppState,
+    target_kill_switch: bool,
+) -> Result<bool, ReconcileKillSwitchError> {
+    let dns_settings = crate::dns::forwarder::read_dns_settings(app);
+    let provider = current_dns_provider_name(app, state);
+    let socks5 = socks_candidate_from_str(&dns_settings.socks5_proxy)
+        .map_err(ReconcileKillSwitchError::InvalidSocks5)?;
+    let prev_watchdog = state
+        .forwarder
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|h| h.watchdog_enabled))
+        .unwrap_or(false);
+    let candidate = crate::dns::DnsConfigCandidate {
+        enabled: true,
+        protocol: dns_settings.protocol.clone(),
+        provider: Some(provider),
+        adblock: dns_settings.adblock,
+        cache_enabled: dns_settings.cache,
+        socks5,
+        kill_switch: target_kill_switch,
+        health_check_targets: dns_settings.health_check_targets.clone(),
+    };
+    let outcome = state
+        .dns_transaction_manager
+        .apply_candidate(candidate, app, state)
+        .await
+        .map_err(ReconcileKillSwitchError::TransactionFailed)?;
+
+    let (active_protocol, active_targets) = state
+        .dns_transaction_manager
+        .runtime_state()
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.applied().map(|a| {
+                (
+                    a.verified.protocol.as_str().to_string(),
+                    a.verified.health_check_targets.clone(),
+                )
+            })
+        })
+        .unwrap_or_else(|| {
+            (
+                dns_settings.protocol.clone(),
+                dns_settings.health_check_targets.clone(),
+            )
+        });
+
+    if let Ok(mut guard) = state.forwarder.lock() {
+        if let Some(handle) = guard.as_mut() {
+            let target = active_targets
+                .first()
+                .cloned()
+                .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_TARGET.to_string());
+            handle.set_watchdog(
+                prev_watchdog,
+                state.http_client.clone(),
+                active_protocol,
+                target,
+                app.clone(),
+            );
+        }
+    }
+
+    if outcome.stage == crate::dns::DnsApplyStage::RolledBack
+        || outcome.stage == crate::dns::DnsApplyStage::Superseded
+        || outcome.kill_switch_applied != target_kill_switch
+    {
+        let _ = app.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
+        return Err(ReconcileKillSwitchError::TransactionFailed(format!(
+            "DNS Kill Switch update did not reach target state (stage={:?}, applied={}, expected={}).",
+            outcome.stage, outcome.kill_switch_applied, target_kill_switch
+        )));
+    }
+
+    let _ = app.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
+    Ok(prev_watchdog)
+}
+
 pub(crate) struct DnsSyncRequest {
     pub protocol: String,
     pub adblock: bool,

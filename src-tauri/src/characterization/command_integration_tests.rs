@@ -335,11 +335,14 @@ mod tests {
             .build()
             .expect("create main webview");
 
-        crate::logging::record_raw_log(
-            "[SYSTEM] test socks5h://user:secret@127.0.0.1:1080 /home/alice/path".into(),
-        );
+        let marker = format!("ipc-support-bundle-marker-{}", std::process::id());
+        crate::logging::record_raw_log(format!(
+            "[SYSTEM] {marker} socks5h://user:secret@127.0.0.1:1080 /home/alice/path"
+        ));
         let before = unwrap_json(invoke_json(&webview, "get_recent_logs", json!({})));
-        assert!(before.as_array().is_some_and(|arr| !arr.is_empty()));
+        assert!(before
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|entry| entry.to_string().contains(&marker))));
 
         let bundle_path = std::env::temp_dir().join(format!(
             "vane-ipc-support-bundle-{}.json",
@@ -352,6 +355,7 @@ mod tests {
         ));
         assert!(summary["logCount"].as_u64().unwrap_or(0) >= 1);
         let written = std::fs::read_to_string(&bundle_path).expect("read support bundle");
+        assert!(written.contains(&marker));
         assert!(!written.contains("user:secret"));
         assert!(!written.contains("/home/alice"));
         assert!(written.contains("socks5h://***@127.0.0.1:1080"));
@@ -373,6 +377,8 @@ mod tests {
 
         assert!(invoke_json(&webview, "clear_recent_logs", json!({})).is_ok());
         let after = unwrap_json(invoke_json(&webview, "get_recent_logs", json!({})));
-        assert_eq!(after.as_array().map(|a| a.len()), Some(0));
+        assert!(after
+            .as_array()
+            .is_some_and(|arr| !arr.iter().any(|entry| entry.to_string().contains(&marker))));
     }
 }

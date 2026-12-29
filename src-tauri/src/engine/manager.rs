@@ -772,6 +772,27 @@ mod bypass_config_tests {
     }
 }
 
+fn verify_kill_switch_precondition(
+    kill_switch_required: bool,
+    forwarder_active: bool,
+    kill_switch_rules_applied: bool,
+) -> Result<(), EngineError> {
+    if !kill_switch_required {
+        return Ok(());
+    }
+    if !forwarder_active {
+        return Err(EngineError::ConfigParseError(
+            "DNS Kill Switch requires the encrypted local DNS forwarder to be running.".into(),
+        ));
+    }
+    if !kill_switch_rules_applied {
+        return Err(EngineError::ConfigParseError(
+            "DNS Kill Switch firewall rules are not applied on the active DNS forwarder.".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn spawn_and_run_prepared(
     prepared: &crate::engine::runtime_config::PreparedRuntimeConfig,
     _generation: u64,
@@ -811,15 +832,25 @@ async fn spawn_and_run_prepared(
     );
 
     if kill_switch {
-        let forwarder_active = app
+        let (forwarder_active, ks_rules_applied) = app
             .try_state::<crate::AppState>()
-            .and_then(|state| state.forwarder.lock().ok().map(|guard| guard.is_some()))
-            .unwrap_or(false);
-        if !forwarder_active {
-            return Err(EngineError::ConfigParseError(
-                "DNS Kill Switch requires the encrypted local DNS forwarder to be running.".into(),
-            ));
-        }
+            .map(|state| {
+                let fwd = state
+                    .forwarder
+                    .lock()
+                    .ok()
+                    .is_some_and(|guard| guard.is_some());
+                let applied = state
+                    .dns_transaction_manager
+                    .runtime_state()
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.applied().map(|a| a.verified.kill_switch))
+                    .unwrap_or(false);
+                (fwd, applied)
+            })
+            .unwrap_or((false, false));
+        verify_kill_switch_precondition(kill_switch, forwarder_active, ks_rules_applied)?;
     }
 
     #[cfg(target_os = "linux")]
@@ -1298,5 +1329,27 @@ mod lifecycle_tests {
         assert!(is_linux_proc_stat_zombie(
             "1234 (my (proc)) Z 1 1234 1234 0"
         ));
+    }
+
+    #[test]
+    fn verify_kill_switch_precondition_exhaustive_8_state_matrix() {
+        for kill_switch_required in [false, true] {
+            for forwarder_active in [false, true] {
+                for kill_switch_rules_applied in [false, true] {
+                    let result = verify_kill_switch_precondition(
+                        kill_switch_required,
+                        forwarder_active,
+                        kill_switch_rules_applied,
+                    );
+                    let expected_ok =
+                        !kill_switch_required || (forwarder_active && kill_switch_rules_applied);
+                    assert_eq!(
+                        result.is_ok(),
+                        expected_ok,
+                        "state=(required={kill_switch_required}, forwarder={forwarder_active}, rules_applied={kill_switch_rules_applied})"
+                    );
+                }
+            }
+        }
     }
 }

@@ -104,8 +104,7 @@ export function DnsView() {
     dnsSynced,
     setDnsSynced,
     refreshDnsStatus,
-    setSelectedDnsId,
-    setDnsCustom,
+    setDnsProviderSelection,
     dnsProtocol,
     dnsAdBlock,
     dnsCache,
@@ -126,8 +125,7 @@ export function DnsView() {
       dnsSynced: s.dnsSynced,
       setDnsSynced: s.setDnsSynced,
       refreshDnsStatus: s.refreshDnsStatus,
-      setSelectedDnsId: s.setSelectedDnsId,
-      setDnsCustom: s.setDnsCustom,
+      setDnsProviderSelection: s.setDnsProviderSelection,
       dnsProtocol: s.dnsProtocol,
       dnsAdBlock: s.dnsAdBlock,
       dnsCache: s.dnsCache,
@@ -292,8 +290,11 @@ export function DnsView() {
         setToast({ message: msg, type: 'error' });
         return false;
       } else {
-        if (id === 'custom') setDnsCustom(p, s);
-        setSelectedDnsId(id);
+        if (id === 'custom') {
+          setDnsProviderSelection('custom', p, s);
+        } else {
+          setDnsProviderSelection(id);
+        }
         appendLog(language === 'tr'
           ? `[DNS] Sistem DNS ayarı başarıyla uygulandı ve işletim sistemi tarafından kabul edildi: ${p}${s ? ` / ${s}` : ''}.`
           : `[DNS] System DNS setting was applied and accepted by the operating system: ${p}${s ? ` / ${s}` : ''}.`, 'info');

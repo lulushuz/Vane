@@ -65,6 +65,7 @@ export interface DnsSlice {
   syncDnsToBackend: () => void;
   refreshDnsStatus: () => Promise<void>;
   setDnsProviders: (providers: DnsProvider[]) => void;
+  setDnsProviderSelection: (selectedDnsId: string, customPrimary?: string, customSecondary?: string) => void;
   setSelectedDnsId: (id: string) => void;
   setDnsCustom: (primary: string, secondary: string) => void;
   setDnsSynced: (synced: boolean) => void;
