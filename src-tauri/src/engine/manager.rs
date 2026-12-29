@@ -187,13 +187,28 @@ impl EngineManager {
         }
     }
 
+    fn collect_verified_group_locks(
+        verified_group: &crate::security::artifact_integrity::VerifiedArtifactGroup,
+    ) -> Vec<std::sync::Arc<std::fs::File>> {
+        let mut locked_handles = Vec::with_capacity(1 + verified_group.dependencies.len());
+        if let Some(handle) = verified_group.executable._locked_handle.as_ref() {
+            locked_handles.push(std::sync::Arc::clone(handle));
+        }
+        for dep in &verified_group.dependencies {
+            if let Some(handle) = dep._locked_handle.as_ref() {
+                locked_handles.push(std::sync::Arc::clone(handle));
+            }
+        }
+        locked_handles
+    }
+
     pub(crate) fn resolve_verified_resource_binary(
         dispatcher: &impl EngineEventDispatcher,
     ) -> Result<
         (
             std::path::PathBuf,
             String,
-            Option<std::sync::Arc<std::fs::File>>,
+            Vec<std::sync::Arc<std::fs::File>>,
         ),
         EngineError,
     > {
@@ -205,18 +220,19 @@ impl EngineManager {
 
         let verifier = Sha256ArtifactIntegrityVerifier::from_embedded()?;
         let verified_group = verifier.verify_current_platform_group(&resource_root)?;
+        let locked_handles = Self::collect_verified_group_locks(&verified_group);
 
         Ok((
             verified_group.executable.canonical_path,
             verified_group.executable.sha256.0,
-            verified_group.executable._locked_handle,
+            locked_handles,
         ))
     }
 
     pub(crate) fn resolve_verified_binary(
         dispatcher: &impl EngineEventDispatcher,
-    ) -> Result<(std::path::PathBuf, Option<std::sync::Arc<std::fs::File>>), EngineError> {
-        let (canonical_path, _expected_sha256, locked_handle) =
+    ) -> Result<(std::path::PathBuf, Vec<std::sync::Arc<std::fs::File>>), EngineError> {
+        let (canonical_path, _expected_sha256, locked_handles) =
             Self::resolve_verified_resource_binary(dispatcher)?;
 
         #[cfg(target_os = "linux")]
@@ -257,13 +273,13 @@ impl EngineManager {
                         })
                         && has_nfqws_file_capabilities(staged_path)
                     {
-                        return Ok((staged_path.to_path_buf(), None));
+                        return Ok((staged_path.to_path_buf(), Vec::new()));
                     }
                 }
             }
         }
 
-        Ok((canonical_path, locked_handle))
+        Ok((canonical_path, locked_handles))
     }
 
     // Safely resolves binary path from Resource using binary integrity verifier
@@ -816,7 +832,7 @@ async fn spawn_and_run_prepared(
     EngineError,
 > {
     #[cfg(target_os = "windows")]
-    let (winws_path, _locked_binary_handle) = {
+    let (winws_path, _locked_binary_handles) = {
         let app_for_win = app.clone();
         tokio::task::spawn_blocking(move || EngineManager::resolve_verified_binary(&app_for_win))
             .await
@@ -1058,7 +1074,6 @@ async fn spawn_and_run_prepared(
                 tracing::error!("Process could not be started: {}", e);
                 EngineError::SpawnFailed(e.to_string())
             })?;
-        drop(_locked_binary_handle);
 
         let Some(pid) = child.id() else {
             let _ = child.start_kill();
@@ -1119,6 +1134,7 @@ async fn spawn_and_run_prepared(
         crate::engine::logger::spawn_log_reader(stderr, app.clone(), Some("ERROR: "));
 
         let handle = ProcessHandle::new(child, pid, job_guard);
+        drop(_locked_binary_handles);
         let applied = crate::engine::runtime_config::AppliedRuntimeConfig::process_started(
             prepared.verified.clone(),
             pid,
@@ -1397,5 +1413,37 @@ mod lifecycle_tests {
         };
         assert_eq!(manager.current_status(), expected);
         assert_eq!(emitted.lock().unwrap().as_slice(), &[expected]);
+    }
+
+    #[test]
+    fn collect_verified_group_locks_retains_executable_and_all_dependencies() {
+        use crate::security::artifact_integrity::{VerifiedArtifactGroup, VerifiedBinaryArtifact};
+        use crate::security::artifact_manifest::Sha256Digest;
+
+        let dir = crate::characterization::TempTestDir::new("group-locks");
+        let make_artifact = |name: &str, with_lock: bool| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, name.as_bytes()).unwrap();
+            let handle =
+                with_lock.then(|| std::sync::Arc::new(std::fs::File::open(&path).unwrap()));
+            VerifiedBinaryArtifact {
+                canonical_path: path,
+                sha256: Sha256Digest("0".repeat(64)),
+                _locked_handle: handle,
+            }
+        };
+
+        let group = VerifiedArtifactGroup::new(
+            make_artifact("winws.exe", true),
+            vec![
+                make_artifact("WinDivert64.sys", true),
+                make_artifact("WinDivert.dll", true),
+                make_artifact("cygwin1.dll", true),
+                make_artifact("optional.bin", false),
+            ],
+        );
+
+        let locks = EngineManager::collect_verified_group_locks(&group);
+        assert_eq!(locks.len(), 4);
     }
 }

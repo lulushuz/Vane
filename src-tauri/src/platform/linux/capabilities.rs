@@ -275,6 +275,11 @@ pub fn is_staged_nfqws_verified_and_capable() -> bool {
         .is_some_and(|digest| is_staged_nfqws_verified_and_capable_for(&digest))
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn is_staged_nfqws_verified_and_capable() -> bool {
+    false
+}
+
 #[cfg(target_os = "linux")]
 pub fn ensure_linux_capabilities(app: &tauri::AppHandle) -> Result<(), LinuxPlatformError> {
     use crate::platform::linux::command::{

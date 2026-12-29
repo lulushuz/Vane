@@ -39,6 +39,7 @@ impl LinuxFilterGuard {
         fingerprint: &str,
     ) -> Result<Self, LinuxPlatformError> {
         let capabilities = crate::platform::linux::probe_linux_capabilities()?;
+        #[cfg(target_os = "linux")]
         if !crate::platform::linux::helper::is_any_verified_net_helper_installed()
             || !crate::platform::linux::capabilities::is_staged_nfqws_verified_and_capable()
         {

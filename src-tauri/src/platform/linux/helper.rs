@@ -408,6 +408,11 @@ pub fn is_any_verified_net_helper_installed() -> bool {
         .is_some_and(|digest| is_net_helper_installed_and_verified(&digest))
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn is_any_verified_net_helper_installed() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
