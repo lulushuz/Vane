@@ -7,6 +7,10 @@ export class MonotonicRevisionGate {
     return true;
   }
 
+  hasAccepted(): boolean {
+    return this.latest > 0;
+  }
+
   reset(): void {
     this.latest = 0;
   }

@@ -49,6 +49,21 @@ export const useEngineStore = create<EngineStore>()(
       version: PERSIST_SCHEMA_VERSION,
       migrate: (persistedState: unknown) =>
         migratePersistedEngineState(persistedState) as unknown as EngineStore,
+      merge: (persistedState, currentState) => {
+        if (!persistedState || typeof persistedState !== 'object') {
+          return currentState;
+        }
+        const persisted = persistedState as Partial<EngineStore>;
+        return {
+          ...currentState,
+          ...(persisted.language === 'tr' || persisted.language === 'en'
+            ? { language: persisted.language }
+            : {}),
+          ...(typeof persisted.advancedConfigSchemaVersion === 'number'
+            ? { advancedConfigSchemaVersion: persisted.advancedConfigSchemaVersion }
+            : {}),
+        };
+      },
       onRehydrateStorage: () => (state, error) => {
         if (error) {
           useEngineStore.setState({
@@ -83,8 +98,11 @@ export const useEngineStore = create<EngineStore>()(
             state.blacklistDomains = bl;
           }
 
-          // Ephemeral session flag: never auto-start the local DNS forwarder from persisted state.
-          state.dnsForwarderEnabled = false;
+          // Ephemeral session flag: never auto-start the local DNS forwarder from persisted state,
+          // and never clobber a live RuntimeSnapshot that already arrived from Rust.
+          if (!runtimeRevisionGate.hasAccepted()) {
+            state.dnsForwarderEnabled = false;
+          }
           state.setHasHydrated(true);
         }
       },

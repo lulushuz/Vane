@@ -19,7 +19,6 @@ interface Props {
 }
 
 const METHOD_LABELS: Record<string, string> = {
-  none: 'None',
   syndata: 'Syndata',
   rst: 'RST',
   rstack: 'RST+ACK',
@@ -30,8 +29,9 @@ const METHOD_LABELS: Record<string, string> = {
   multisplit: 'MultiSplit',
   disorder: 'Disorder',
   multidisorder: 'MultiDisorder',
-  hostfake: 'HostFake',
+  hostfakesplit: 'HostFakeSplit',
   fakedsplit: 'FakedSplit',
+  fakeddisorder: 'FakedDisorder',
   destopt: 'DestOpt',
   ipfrag1: 'IPFrag1',
   ipfrag2: 'IPFrag2',
@@ -39,24 +39,37 @@ const METHOD_LABELS: Record<string, string> = {
   tamper: 'Tamper',
 };
 
-const SPLIT_METHODS = new Set(['split', 'split2', 'multisplit', 'disorder', 'multidisorder', 'fakedsplit']);
+const SPLIT_METHODS = new Set([
+  'split',
+  'split2',
+  'multisplit',
+  'disorder',
+  'multidisorder',
+  'hostfakesplit',
+  'fakedsplit',
+  'fakeddisorder',
+]);
 
 export function DpiDesyncCard({ config: c, capabilities, update }: Props) {
   const language = useEngineStore((s) => s.language);
   const isTr = language === 'tr';
   const noneLabel = isTr ? 'Yok' : 'None';
 
-  const supportedMethods = capabilities
+  const supportedMethods = (capabilities
     ? Object.entries(capabilities.methods)
         .filter(([, status]) => status.state !== 'unsupported')
         .map(([name]) => name)
-    : Object.keys(METHOD_LABELS);
+    : Object.keys(METHOD_LABELS)
+  ).filter((method) => method !== 'none');
 
-  const methodOptions: CustomSelectOption<string>[] = supportedMethods.map((method) => ({
-    value: method,
-    label: method === 'none' ? noneLabel : (METHOD_LABELS[method] ?? method),
-  }));
-  methodOptions.push({ value: 'custom', label: isTr ? 'Özel Kombinasyon' : 'Custom Combo' });
+  const methodOptions: CustomSelectOption<string>[] = [
+    { value: 'none', label: noneLabel },
+    ...supportedMethods.map((method) => ({
+      value: method,
+      label: METHOD_LABELS[method] ?? method,
+    })),
+    { value: 'custom', label: isTr ? 'Özel Kombinasyon' : 'Custom Combo' },
+  ];
 
   const joinedMethods = c.methods.join(',');
   const derivedCustomCombo = c.methods.length > 1 || (c.methods.length === 1 && !supportedMethods.includes(c.methods[0]));
@@ -90,6 +103,9 @@ export function DpiDesyncCard({ config: c, capabilities, update }: Props) {
     update('methods', nextMethods);
     if (c.splitPosition && !nextMethods.some((m) => SPLIT_METHODS.has(m))) {
       update('splitPosition', undefined);
+    }
+    if (c.repeats !== undefined && nextMethods.length === 0) {
+      update('repeats', undefined);
     }
   };
 

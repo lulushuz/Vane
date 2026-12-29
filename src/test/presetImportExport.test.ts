@@ -185,6 +185,41 @@ describe('M4.4 — Import sanitization, built-in ID collision guard, and non-blo
     ).toBe('default-custom');
   });
 
+  it('disambiguates custom preset ID collisions instead of overwriting existing profiles', () => {
+    const existing = [
+      { id: 'my-profile', isCustom: true },
+    ];
+    expect(resolveSafeCustomPresetId('My Profile', existing)).toBe('my-profile-custom');
+    expect(
+      resolveSafeCustomPresetId('My Profile', [
+        ...existing,
+        { id: 'my-profile-custom', isCustom: true },
+      ]),
+    ).toBe('my-profile-custom-2');
+  });
+
+  it('rejects error-level parser diagnostics on import while stripping warning-only unsupported flags', () => {
+    const conflict = prepareImportedPreset(
+      {
+        label: 'Conflict TTL',
+        args: ['--wf-tcp=443', '--dpi-desync=fake', '--dpi-desync-autottl', '--dpi-desync-ttl=5'],
+      },
+      caps,
+      [],
+    );
+    expect(conflict.ok).toBe(false);
+
+    const malformed = prepareImportedPreset(
+      {
+        label: 'Bad TTL',
+        args: ['--wf-tcp=443', '--dpi-desync=fake', '--dpi-desync-ttl=abc'],
+      },
+      caps,
+      [],
+    );
+    expect(malformed.ok).toBe(false);
+  });
+
   it('contains zero blocking window.confirm or alert calls in live src/ and enforces accept=".vane,.json"', () => {
     const srcRoot = path.resolve(__dirname, '..');
     const offenders: string[] = [];

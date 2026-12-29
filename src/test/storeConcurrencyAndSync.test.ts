@@ -288,4 +288,80 @@ describe('M4.3 — Store concurrency, rollback isolation, cross-window dedup & s
     }
     expect(offenders).toEqual([]);
   });
+
+  it('H7a: storageAdapter persists rapid A -> B -> A toggle and serializes getItem behind pending setItem', async () => {
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    let first = true;
+    mockIpc.registerHandler('settings_set', async (payload) => {
+      events.push(`set:${payload?.value}`);
+      if (first) {
+        first = false;
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      return {};
+    });
+    mockIpc.registerHandler('settings_get', async () => {
+      events.push('get');
+      return JSON.stringify('A');
+    });
+
+    const storage = (useEngineStore.persist as any).getOptions().storage;
+    const p1 = storage.setItem('toggle-key', 'A');
+    const p2 = storage.setItem('toggle-key', 'B');
+    const p3 = storage.setItem('toggle-key', 'A');
+    const pGet = storage.getItem('toggle-key');
+
+    await vi.advanceTimersByTimeAsync(0);
+    releaseFirst();
+    await Promise.all([p1, p2, p3, pGet]);
+
+    expect(events).toEqual(['set:"A"', 'set:"B"', 'set:"A"', 'get']);
+  });
+
+  it('H7b: late hydration merge and onRehydrateStorage preserve live RuntimeSnapshot fields', () => {
+    applyRuntimeSnapshot({
+      stateRevision: 2,
+      engineStatus: { variant: 'stopped' },
+      activePresetId: 'tr-1',
+      bypassMode: 'whitelist',
+      whitelistDomains: ['example.com'],
+      blacklistDomains: [],
+      dnsProtocol: 'dot',
+      dnsAdBlock: true,
+      dnsCache: true,
+      proxySocks5: '',
+      killSwitch: true,
+      watchdog: true,
+      dnsForwarderEnabled: true,
+      healthCheckTargets: ['example.com'],
+      selectedDnsId: 'google',
+      dnsCustomPrimary: '',
+      dnsCustomSecondary: '',
+    });
+
+    const persistOpts = (useEngineStore.persist as any).getOptions();
+    const merged = persistOpts.merge(
+      {
+        language: 'tr',
+        advancedConfigSchemaVersion: 2,
+        activePresetId: 'stale-preset',
+        dnsForwarderEnabled: false,
+      },
+      useEngineStore.getState(),
+    );
+    expect(merged.language).toBe('tr');
+    expect(merged.activePresetId).toBe('tr-1');
+    expect(merged.dnsForwarderEnabled).toBe(true);
+
+    const rehydrated = {
+      ...merged,
+      dnsForwarderEnabled: true,
+    };
+    persistOpts.onRehydrateStorage()(rehydrated, undefined);
+    expect(rehydrated.dnsForwarderEnabled).toBe(true);
+    expect(rehydrated.activePresetId).toBe('tr-1');
+  });
 });

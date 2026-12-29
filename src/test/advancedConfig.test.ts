@@ -188,4 +188,92 @@ describe('M4.4 — Strict advancedValidator.ts checks', () => {
       expect(res.valid, `expected splitPosition='${goodSplit}' to be accepted`).toBe(true);
     }
   });
+
+  it('enforces zapret v72.12 method matrix, strict phase ordering, repeats guard, and passthrough parity', () => {
+    const expandedCaps: AdvancedCapabilities = {
+      ...caps,
+      methods: {
+        ...caps.methods,
+        rst: { state: 'supported' },
+        split2: { state: 'supported' },
+        disorder: { state: 'supported' },
+        hostfakesplit: { state: 'supported' },
+        fakeddisorder: { state: 'supported' },
+      },
+    };
+
+    for (const badMethods of [['hostfake'], ['none'], ['fake', 'rst'], ['split', 'disorder']]) {
+      const res = validateAdvancedConfig({
+        methods: badMethods,
+        tcpPorts: '443',
+        udpPorts: '',
+        ttlMode: 'default',
+        fooling: [],
+        passthrough: [],
+      }, expandedCaps);
+      expect(res.valid, `expected methods=${badMethods.join(',')} to be rejected`).toBe(false);
+    }
+
+    const danglingRepeats = validateAdvancedConfig({
+      methods: [],
+      tcpPorts: '443',
+      udpPorts: '',
+      ttlMode: 'default',
+      repeats: 3,
+      fooling: [],
+      passthrough: [],
+    }, expandedCaps);
+    expect(danglingRepeats.valid).toBe(false);
+
+    for (const badPassthrough of [
+      '--qnum=200',
+      '--dpi-desync-fwmark=0',
+      '--debug2',
+      '--unknown=1',
+      '--dpi-desync-split-seqovl=32768',
+      '--dpi-desync-badseq-increment=0',
+      '--dpi-desync-cutoff="d3"',
+      '--dpi-desync-cutoff=d3\n',
+    ]) {
+      const res = validateAdvancedConfig({
+        methods: ['fake'],
+        tcpPorts: '443',
+        udpPorts: '',
+        ttlMode: 'auto',
+        fooling: [],
+        passthrough: [badPassthrough],
+      }, expandedCaps);
+      expect(res.valid, `expected passthrough='${badPassthrough}' to be rejected`).toBe(false);
+    }
+
+    const tooManyArgs = validateAdvancedConfig({
+      methods: ['fake'],
+      tcpPorts: '443',
+      udpPorts: '',
+      ttlMode: 'auto',
+      fooling: [],
+      passthrough: Array.from({ length: 28 }, () => '--dpi-desync-any-protocol'),
+    }, expandedCaps);
+    expect(tooManyArgs.valid).toBe(false);
+
+    for (const splitMethod of ['hostfakesplit', 'fakeddisorder']) {
+      const res = validateAdvancedConfig({
+        methods: ['fake', splitMethod],
+        tcpPorts: '443',
+        udpPorts: '',
+        ttlMode: 'auto',
+        fooling: ['badseq'],
+        splitPosition: '1',
+        passthrough: [
+          '--dpi-desync-any-protocol',
+          '--debug',
+          '--dpi-desync-cutoff=d3',
+          '--dpi-desync-split-seqovl=32767',
+          '--dpi-desync-badseq-increment=-1000',
+          '--filter-tcp=80,443',
+        ],
+      }, expandedCaps);
+      expect(res.valid, `expected ${splitMethod} + valid passthrough to be accepted`).toBe(true);
+    }
+  });
 });
