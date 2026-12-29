@@ -8,62 +8,12 @@ use crate::engine::runtime_config::{
     VerifiedRuntimeConfig,
 };
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PatternApplyOutcome {
-    Superseded {
-        revision: ConfigRevision,
-    },
-    Prepared {
-        revision: ConfigRevision,
-        fingerprint: ConfigFingerprint,
-    },
-    Applied {
-        revision: ConfigRevision,
-        fingerprint: ConfigFingerprint,
-        process_id: u32,
-    },
-    RolledBack {
-        failed_revision: ConfigRevision,
-        restored_revision: ConfigRevision,
-        restored_fingerprint: ConfigFingerprint,
-        process_id: u32,
-    },
-}
-
-#[allow(dead_code)]
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PatternApplyError {
-    #[error("pattern request was superseded")]
-    Superseded,
     #[error("pattern configuration validation failed: {0}")]
     Validation(String),
-    #[error("pattern persistence failed: {0}")]
-    Persistence(String),
     #[error("pattern hostlist preparation failed: {0}")]
     HostlistPreparation(String),
-    #[error("previous engine process could not be stopped: {0}")]
-    StopFailed(String),
-    #[error("candidate engine process could not be started: {0}")]
-    CandidateStartFailed(String),
-    #[error("previous engine configuration rollback failed: {0}")]
-    RollbackFailed(String),
-    #[error("runtime configuration state is inconsistent: {0}")]
-    StateInvariant(String),
-    #[error("pattern revision overflow")]
-    RevisionOverflow,
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
-pub(crate) struct PersistedPatternSnapshot {
-    pub mode: String,
-    pub domain_list: String,
-    pub kill_switch: bool,
-    pub proxy_socks5: String,
-    pub whitelist_domains: Vec<String>,
-    pub blacklist_domains: Vec<String>,
-    pub active_preset_id: String,
 }
 
 pub(crate) fn build_hostlist_filename(

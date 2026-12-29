@@ -24,32 +24,27 @@ export function resolveSafeCustomPresetId(
   existingPresets: ReadonlyArray<Pick<Preset, 'id' | 'isCustom'>>,
 ): string {
   const baseSlug = slugifyPresetId(name) || `custom-${Date.now()}`;
-  const builtInIds = new Set<string>(['default']);
-  for (const preset of existingPresets) {
-    if (!preset.isCustom) {
-      builtInIds.add(preset.id);
-    }
-  }
-  if (!builtInIds.has(baseSlug)) {
+  const allIds = new Set<string>(['default', ...existingPresets.map((p) => p.id)]);
+  if (!allIds.has(baseSlug)) {
     return baseSlug.slice(0, MAX_PRESET_ID_LEN);
   }
 
-  const allIds = new Set<string>(existingPresets.map((p) => p.id));
   const suffix = '-custom';
   const primary = `${baseSlug.slice(0, MAX_PRESET_ID_LEN - suffix.length)}${suffix}`;
-  if (!builtInIds.has(primary) && !allIds.has(primary)) {
+  if (!allIds.has(primary)) {
     return primary;
   }
   let counter = 2;
   while (counter < 1000) {
     const numberedSuffix = `-custom-${counter}`;
     const candidate = `${baseSlug.slice(0, MAX_PRESET_ID_LEN - numberedSuffix.length)}${numberedSuffix}`;
-    if (!builtInIds.has(candidate) && !allIds.has(candidate)) {
+    if (!allIds.has(candidate)) {
       return candidate;
     }
     counter += 1;
   }
-  return primary;
+  const tsSuffix = `-custom-${Date.now()}`;
+  return `${baseSlug.slice(0, MAX_PRESET_ID_LEN - tsSuffix.length)}${tsSuffix}`;
 }
 
 export type PreparedImportResult =
@@ -68,13 +63,21 @@ export function prepareImportedPreset(
   rawJson: unknown,
   capabilities: AdvancedCapabilities,
   existingPresets: ReadonlyArray<Pick<Preset, 'id' | 'isCustom'>>,
+  language: 'tr' | 'en' = 'tr',
 ): PreparedImportResult {
-  const structural = validateImportedPreset(rawJson);
+  const structural = validateImportedPreset(rawJson, language);
   if (!structural.ok) {
     return { ok: false, error: structural.error };
   }
 
   const parseResult = parseAdvancedArguments(structural.preset.args, capabilities);
+  const parseErrors = parseResult.diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
+  if (parseErrors.length > 0) {
+    return {
+      ok: false,
+      error: parseErrors.map((diagnostic) => diagnostic.message).join('; '),
+    };
+  }
   const validationResult = validateAdvancedCandidate(parseResult.candidate, capabilities);
   if (!validationResult.valid) {
     return {

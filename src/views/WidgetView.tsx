@@ -1,4 +1,4 @@
-import { useCallback, useState, useEffect } from 'react';
+import { useCallback, useState, useEffect, useRef } from 'react';
 import { motion, Variants } from 'framer-motion';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
@@ -9,6 +9,7 @@ import { useEngineStore } from '../store/engineStore';
 import { UpdateBanner } from '../components/UpdateBanner';
 import { EngineHealthBadge } from '../components/EngineHealthBadge';
 import { Toast } from '../components/Toast/Toast';
+import type { ArtifactIntegrityStatusDto } from '../types/ipc';
 import { translations } from '../utils/translations';
 import styles from './WidgetView.module.css';
 import logoUrl from '../assets/logo.png';
@@ -30,27 +31,36 @@ export function WidgetView() {
   const t = translations[language];
 
   const [isActionLoading, setIsActionLoading] = useState(false);
-  const isRunning = status.variant === 'ready';
-  const isStarting = status.variant === 'starting' || status.variant === 'waitingForReadiness';
+  const isRunning = status.variant === 'ready' || status.variant === 'running';
+  const isRecovering = status.variant === 'recovering';
+  const isStarting = status.variant === 'starting' || status.variant === 'waitingForReadiness' || isRecovering;
   const isError = status.variant === 'error';
 
+  const [isStopping, setIsStopping] = useState(false);
+  const isConnecting = isStarting || (isActionLoading && !isRunning && !isStopping);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [hasIntegrityError, setHasIntegrityError] = useState(false);
+  const [integrityState, setIntegrityState] = useState<'loading' | 'verified' | 'failed'>('loading');
   const [version, setVersion] = useState<string>('');
-  const integrityError = hasIntegrityError ? t.integrityFailedError : null;
+  const suppressBlurRef = useRef(false);
+  const integrityError = integrityState === 'failed' ? t.integrityFailedError : null;
+
+  useEffect(() => {
+    suppressBlurRef.current = isActionLoading || isConnecting || authError !== null;
+  }, [isActionLoading, isConnecting, authError]);
 
   useEffect(() => {
     let active = true;
     getVersion()
       .then((v) => { if (active) setVersion(v); })
-      .catch(() => { if (active) setVersion('0.3.0'); });
-    invoke<{ status: string }>('get_artifact_integrity_status')
+      .catch(() => { if (active) setVersion('0.4.0'); });
+    invoke<ArtifactIntegrityStatusDto>('get_artifact_integrity_status')
       .then((res) => {
         if (!active) return;
-        setHasIntegrityError(Boolean(res && res.status !== 'verified'));
+        setIntegrityState(res && res.status === 'verified' ? 'verified' : 'failed');
       })
       .catch((err) => {
-        console.warn('Artifact integrity check skipped or deferred:', err);
+        console.warn('Artifact integrity check failed:', err);
+        if (active) setIntegrityState('failed');
       });
     return () => {
       active = false;
@@ -66,18 +76,30 @@ export function WidgetView() {
   }, [status, t.authFailedError]);
 
   const handleToggle = useCallback(async () => {
-    if (isStarting || isActionLoading || hasIntegrityError) return;
+    if (isStopping || integrityState !== 'verified') return;
+    if (isStarting) {
+      setIsStopping(true);
+      try {
+        await stopEngine();
+      } finally {
+        setIsStopping(false);
+      }
+      return;
+    }
+    if (isActionLoading) return;
     setIsActionLoading(true);
     try {
       if (isRunning) {
+        setIsStopping(true);
         await stopEngine();
       } else {
         await startEngine();
       }
     } finally {
+      setIsStopping(false);
       setIsActionLoading(false);
     }
-  }, [isRunning, isStarting, isActionLoading, hasIntegrityError, startEngine, stopEngine]);
+  }, [isRunning, isStarting, isStopping, isActionLoading, integrityState, startEngine, stopEngine]);
 
   const openSettings = async () => {
     try {
@@ -112,10 +134,11 @@ export function WidgetView() {
     const setupFocusListener = async () => {
       try {
         const windowObj = getCurrentWebviewWindow();
+        hasGainedFocus = await windowObj.isFocused().catch(() => false);
         const unlisten = await windowObj.onFocusChanged(({ payload: focused }) => {
           if (focused) {
             hasGainedFocus = true;
-          } else if (!isGracePeriod && hasGainedFocus) {
+          } else if (!isGracePeriod && hasGainedFocus && !suppressBlurRef.current) {
             windowObj.close().catch(() => {
               windowObj.hide().catch((err) => console.error('Failed to close or hide window on blur:', err));
             });
@@ -167,8 +190,8 @@ export function WidgetView() {
     on: { opacity: 0.3, scale: 1, transition: { duration: 0.5 } }
   };
 
-  const animState = isRunning ? 'on' : isStarting ? 'starting' : 'off';
-  const iconColor = isRunning ? '#5c7cfa' : isStarting ? '#f59e0b' : '#ef4444';
+  const animState = isRunning ? 'on' : isConnecting ? 'starting' : 'off';
+  const iconColor = isRunning ? '#5c7cfa' : isConnecting ? '#f59e0b' : '#ef4444';
 
   return (
     <div className={styles.container}>
@@ -220,9 +243,9 @@ export function WidgetView() {
       <div className={styles.content}>
         <button
           type="button"
-          className={`${styles.mainToggleBtn} ${isRunning ? styles.on : isStarting ? styles.starting : styles.off}`}
+          className={`${styles.mainToggleBtn} ${isRunning ? styles.on : isConnecting ? styles.starting : styles.off}`}
           onClick={() => void handleToggle()}
-          disabled={isStarting || isActionLoading || Boolean(integrityError)}
+          disabled={isStopping || (isActionLoading && !isStarting) || integrityState !== 'verified'}
           aria-label={t.toggleEngineAriaLabel}
           aria-pressed={isRunning}
           data-tauri-drag-region="false"
@@ -266,13 +289,17 @@ export function WidgetView() {
         )}
 
         <div className={`${styles.statusText} ${isRunning ? styles.textOn : isError ? styles.textError : styles.textOff}`}>
-          {isStarting
-            ? t.statusConnecting
-            : isRunning
-              ? t.statusConnected
-              : isError
-                ? t.statusError
-                : t.statusDisconnected}
+          {isRecovering && status.variant === 'recovering'
+            ? t.statusRecovering
+                .replace('{attempt}', String(status.attempt))
+                .replace('{max}', String(status.maxAttempts))
+            : isConnecting
+              ? t.statusConnecting
+              : isRunning
+                ? t.statusConnected
+                : isError
+                  ? t.statusError
+                  : t.statusDisconnected}
         </div>
 
         <EngineHealthBadge />

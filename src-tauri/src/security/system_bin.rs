@@ -59,6 +59,18 @@ pub(crate) fn linux_nmcli_path() -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn linux_resolvectl_path() -> Result<PathBuf, String> {
+    resolve_first_existing(
+        &[
+            "/usr/bin/resolvectl",
+            "/bin/resolvectl",
+            "/usr/sbin/resolvectl",
+        ],
+        "resolvectl",
+    )
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn linux_systemctl_path() -> Result<PathBuf, String> {
     resolve_first_existing(&["/usr/bin/systemctl", "/bin/systemctl"], "systemctl")
 }
@@ -144,6 +156,7 @@ mod tests {
             "Command::new(\"schtasks\")",
             "Command::new(\"powershell.exe\")",
             "Command::new(\"nmcli\")",
+            "Command::new(\"resolvectl\")",
             "Command::new(\"systemctl\")",
             "Command::new(\"pkexec\")",
             "Command::new(\"nft\")",

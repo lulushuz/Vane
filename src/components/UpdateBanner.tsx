@@ -102,6 +102,7 @@ export function UpdateBanner() {
               type="button"
               className={styles.dismissBtn}
               onClick={() => setDismissed(true)}
+              disabled={isInstalling}
               title={t.close}
               aria-label={t.close}
             >

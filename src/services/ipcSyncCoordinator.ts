@@ -36,11 +36,13 @@ export class IpcSyncCoordinator {
   private watchdogRevision = 0;
 
   private bypassTimeout: ReturnType<typeof setTimeout> | null = null;
+  private bypassPendingRun: (() => void) | null = null;
   private bypassRevision = 0;
   private bypassDraftRollback: BypassRollbackSnapshot = {};
   private bypassInFlightRollbacks = new Map<number, BypassRollbackSnapshot>();
 
   private dnsTimeout: ReturnType<typeof setTimeout> | null = null;
+  private dnsPendingRun: (() => void) | null = null;
   private dnsRevision = 0;
   private dnsDraftRollback: DnsRollbackSnapshot = {};
   private dnsInFlightRollbacks = new Map<number, DnsRollbackSnapshot>();
@@ -103,10 +105,13 @@ export class IpcSyncCoordinator {
     if (this.bypassTimeout) {
       clearTimeout(this.bypassTimeout);
     }
-    this.bypassTimeout = setTimeout(() => {
+    const run = () => {
       this.bypassTimeout = null;
+      this.bypassPendingRun = null;
       task(revision);
-    }, delayMs);
+    };
+    this.bypassPendingRun = run;
+    this.bypassTimeout = setTimeout(run, delayMs);
     return revision;
   }
 
@@ -122,6 +127,7 @@ export class IpcSyncCoordinator {
     if (this.bypassTimeout) {
       clearTimeout(this.bypassTimeout);
       this.bypassTimeout = null;
+      this.bypassPendingRun = null;
     }
     this.bypassRevision += 1;
     const revision = this.bypassRevision;
@@ -149,18 +155,14 @@ export class IpcSyncCoordinator {
 
   rollbackBypassRevision(revision: number): BypassRollbackSnapshot | null {
     if (revision !== this.bypassRevision) {
+      this.bypassInFlightRollbacks.delete(revision);
       return null;
     }
     const merged: BypassRollbackSnapshot = {};
-    const pendingRevs = [...this.bypassInFlightRollbacks.keys()]
-      .filter((rev) => rev <= revision)
-      .sort((a, b) => a - b);
-    for (const rev of pendingRevs) {
-      const entry = this.bypassInFlightRollbacks.get(rev);
-      if (entry) {
-        mergeEarliest(merged, entry);
-      }
-      this.bypassInFlightRollbacks.delete(rev);
+    const entry = this.bypassInFlightRollbacks.get(revision);
+    if (entry) {
+      mergeEarliest(merged, entry);
+      this.bypassInFlightRollbacks.delete(revision);
     }
     mergeEarliest(merged, this.bypassDraftRollback);
     this.bypassDraftRollback = {};
@@ -184,10 +186,13 @@ export class IpcSyncCoordinator {
     if (this.dnsTimeout) {
       clearTimeout(this.dnsTimeout);
     }
-    this.dnsTimeout = setTimeout(() => {
+    const run = () => {
       this.dnsTimeout = null;
+      this.dnsPendingRun = null;
       task(revision);
-    }, delayMs);
+    };
+    this.dnsPendingRun = run;
+    this.dnsTimeout = setTimeout(run, delayMs);
     return revision;
   }
 
@@ -203,6 +208,7 @@ export class IpcSyncCoordinator {
     if (this.dnsTimeout) {
       clearTimeout(this.dnsTimeout);
       this.dnsTimeout = null;
+      this.dnsPendingRun = null;
     }
     this.dnsRevision += 1;
     const revision = this.dnsRevision;
@@ -230,22 +236,35 @@ export class IpcSyncCoordinator {
 
   rollbackDnsRevision(revision: number): DnsRollbackSnapshot | null {
     if (revision !== this.dnsRevision) {
+      this.dnsInFlightRollbacks.delete(revision);
       return null;
     }
     const merged: DnsRollbackSnapshot = {};
-    const pendingRevs = [...this.dnsInFlightRollbacks.keys()]
-      .filter((rev) => rev <= revision)
-      .sort((a, b) => a - b);
-    for (const rev of pendingRevs) {
-      const entry = this.dnsInFlightRollbacks.get(rev);
-      if (entry) {
-        mergeEarliest(merged, entry);
-      }
-      this.dnsInFlightRollbacks.delete(rev);
+    const entry = this.dnsInFlightRollbacks.get(revision);
+    if (entry) {
+      mergeEarliest(merged, entry);
+      this.dnsInFlightRollbacks.delete(revision);
     }
     mergeEarliest(merged, this.dnsDraftRollback);
     this.dnsDraftRollback = {};
     return Object.keys(merged).length > 0 ? merged : null;
+  }
+
+  flushPendingSyncs(): void {
+    if (this.bypassTimeout && this.bypassPendingRun) {
+      clearTimeout(this.bypassTimeout);
+      const run = this.bypassPendingRun;
+      this.bypassTimeout = null;
+      this.bypassPendingRun = null;
+      run();
+    }
+    if (this.dnsTimeout && this.dnsPendingRun) {
+      clearTimeout(this.dnsTimeout);
+      const run = this.dnsPendingRun;
+      this.dnsTimeout = null;
+      this.dnsPendingRun = null;
+      run();
+    }
   }
 
   hasPendingDnsTimer(): boolean {
@@ -256,6 +275,7 @@ export class IpcSyncCoordinator {
     if (this.dnsTimeout && Object.keys(this.dnsDraftRollback).length === 0) {
       clearTimeout(this.dnsTimeout);
       this.dnsTimeout = null;
+      this.dnsPendingRun = null;
     }
   }
 
@@ -264,10 +284,12 @@ export class IpcSyncCoordinator {
       clearTimeout(this.bypassTimeout);
       this.bypassTimeout = null;
     }
+    this.bypassPendingRun = null;
     if (this.dnsTimeout) {
       clearTimeout(this.dnsTimeout);
       this.dnsTimeout = null;
     }
+    this.dnsPendingRun = null;
     this.logCounter = 0;
     this.lifecycleToken = 0;
     this.refreshPresetsToken = 0;

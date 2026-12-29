@@ -1,5 +1,4 @@
 use log::LevelFilter;
-use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Listener, Manager};
@@ -7,6 +6,7 @@ use tauri::{AppHandle, Emitter, Listener, Manager};
 pub mod autostart;
 pub mod commands;
 pub mod config;
+pub mod coordinator;
 pub mod diagnostics;
 pub mod dns;
 pub mod engine;
@@ -14,8 +14,6 @@ pub mod http;
 pub mod ipc;
 pub mod logging;
 pub mod network;
-pub mod operation;
-pub mod optimizer;
 pub mod platform;
 pub mod presets;
 pub mod privilege;
@@ -45,33 +43,27 @@ pub struct AppState {
        Wrapped in Mutex so commands can start/stop it from different threads.
     */
     pub forwarder: Mutex<Option<ForwarderHandle>>,
-    pub bypass_sync: tokio::sync::Mutex<()>,
-    pub bypass_config_revision: AtomicU64,
-    pub dns_sync: tokio::sync::Mutex<()>,
-    pub dns_config_revision: AtomicU64,
+    pub coordinator: crate::coordinator::RuntimeCoordinator,
     pub dns_transaction_manager: std::sync::Arc<crate::dns::DnsTransactionManager>,
-    pub exclusive_operations: std::sync::Arc<crate::operation::ExclusiveOperationCoordinator>,
+    pub cached_geoip: Mutex<Option<crate::commands::IpWhoIsResponse>>,
+    pub last_main_destroyed: Mutex<Option<std::time::Instant>>,
 }
 
-fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppState {
+pub(crate) fn build_app_state(loader: ConfigLoader, http_client: reqwest::Client) -> AppState {
     AppState {
         engine_manager: EngineManager::new(),
         config_loader: Mutex::new(loader),
         http_client,
         forwarder: Mutex::new(None),
-        bypass_sync: tokio::sync::Mutex::new(()),
-        bypass_config_revision: AtomicU64::new(0),
-        dns_sync: tokio::sync::Mutex::new(()),
-        dns_config_revision: AtomicU64::new(0),
+        coordinator: crate::coordinator::RuntimeCoordinator::new(),
         dns_transaction_manager: std::sync::Arc::new(crate::dns::DnsTransactionManager::new()),
-        exclusive_operations: std::sync::Arc::new(
-            crate::operation::ExclusiveOperationCoordinator::default(),
-        ),
+        cached_geoip: Mutex::new(None),
+        last_main_destroyed: Mutex::new(None),
     }
 }
 
 pub(crate) fn should_autostart_dns_forwarder(settings: &crate::settings::RuntimeSettings) -> bool {
-    settings.kill_switch
+    settings.kill_switch || settings.dns_forwarder_enabled
 }
 
 pub(crate) fn should_prevent_exit_for_tray(code: Option<i32>) -> bool {
@@ -135,13 +127,8 @@ pub(crate) fn show_or_create_main_window(app: &AppHandle) {
 
 /// Automatically resumes DPI bypass after an --autostart launch.
 /// Reads the persisted preset and starts the engine silently.
-async fn autostart_engine_with_last_preset(app: AppHandle) {
-    let Some(state) = app.try_state::<AppState>() else {
-        tracing::warn!("Auto-start: AppState henüz hazır değil, atlanıyor.");
-        return;
-    };
-
-    let settings = match crate::settings::read_runtime_settings(&app) {
+pub(crate) async fn autostart_engine_with_last_preset_inner(app: &AppHandle, state: &AppState) {
+    let settings = match crate::settings::read_runtime_settings(app) {
         Ok(Some(settings)) => settings,
         Ok(None) => {
             tracing::info!("Auto-start: Saved settings were not found; engine will not start.");
@@ -179,12 +166,7 @@ async fn autostart_engine_with_last_preset(app: AppHandle) {
         );
         return;
     }
-    crate::engine::manager::update_bypass_config_cache(
-        settings.bypass_mode.clone(),
-        active_domains,
-        settings.proxy_socks5.clone(),
-        settings.kill_switch,
-    );
+    crate::engine::manager::set_kill_switch_enabled(settings.kill_switch);
     if let Err(error) =
         crate::dns::forwarder::update_dns_settings_cache(crate::dns::forwarder::DnsSettings {
             protocol: if settings.dns_protocol == "dot" {
@@ -202,11 +184,44 @@ async fn autostart_engine_with_last_preset(app: AppHandle) {
         return;
     }
 
+    // Bounded network-ready wait on login before starting forwarder/engine.
+    let backoff_secs = [1u64, 2, 4, 8, 10];
+    let mut network_ready = tokio::task::spawn_blocking(crate::dns::get_active_adapters)
+        .await
+        .is_ok_and(|adapters| !adapters.is_empty());
+    if !network_ready {
+        for (attempt, delay) in backoff_secs.iter().enumerate() {
+            tracing::info!(
+                "Auto-start: Waiting for active network adapter (attempt {}/{}, backoff {}s)...",
+                attempt + 1,
+                backoff_secs.len(),
+                delay
+            );
+            tokio::time::sleep(Duration::from_secs(*delay)).await;
+            network_ready = tokio::task::spawn_blocking(crate::dns::get_active_adapters)
+                .await
+                .is_ok_and(|adapters| !adapters.is_empty());
+            if network_ready {
+                break;
+            }
+        }
+    }
+    if !network_ready {
+        tracing::warn!(
+            "Auto-start: No active network adapter detected after retries; proceeding best-effort."
+        );
+    }
+
     let preset = {
         let Ok(loader) = state.config_loader.lock() else {
             return;
         };
         loader.find_preset(&preset_id)
+    };
+
+    let Some(p) = preset else {
+        tracing::warn!("Auto-start: Preset with ID '{}' not found.", preset_id);
+        return;
     };
 
     if should_autostart_dns_forwarder(&settings) {
@@ -215,13 +230,9 @@ async fn autostart_engine_with_last_preset(app: AppHandle) {
         } else {
             crate::dns::DoHEndpoint::Cloudflare
         };
-        if let Err(error) = crate::commands::start_dns_forwarder_runtime(
-            &app,
-            state.inner(),
-            settings.watchdog,
-            endpoint,
-        )
-        .await
+        if let Err(error) =
+            crate::commands::start_dns_forwarder_runtime(app, state, settings.watchdog, endpoint)
+                .await
         {
             tracing::error!("Auto-start: DNS forwarder could not be restored; engine startup was cancelled: {error}");
             return;
@@ -229,38 +240,26 @@ async fn autostart_engine_with_last_preset(app: AppHandle) {
         tracing::info!("Auto-start: DNS forwarder and its saved runtime settings were restored.");
     }
 
-    match preset {
-        Some(p) => {
-            tracing::info!(
-                "Auto-start: '{}' preset'i otomatik devreye alınıyor.",
-                p.label
-            );
-            if let Err(e) = state.engine_manager.start(&p, &app).await {
-                tracing::error!("Auto-start: Engine could not be started: {}", e);
-                let rollback = crate::dns::DnsConfigCandidate {
-                    enabled: false,
-                    protocol: "doh".into(),
-                    provider: Some("cloudflare".into()),
-                    adblock: false,
-                    cache_enabled: false,
-                    socks5: None,
-                    kill_switch: false,
-                    health_check_targets: Vec::new(),
-                };
-                let _ = state
-                    .dns_transaction_manager
-                    .apply_candidate(rollback, &app, state.inner())
-                    .await;
-                tracing::warn!("Auto-start rollback completed through DnsTransactionManager.");
-            }
-        }
-        None => {
-            tracing::warn!("Auto-start: Preset with ID '{}' not found.", preset_id);
-        }
+    tracing::info!(
+        "Auto-start: '{}' preset'i otomatik devreye alınıyor.",
+        p.label
+    );
+    if let Err(e) = state.engine_manager.start(&p, app).await {
+        tracing::error!("Auto-start: Engine could not be started: {}", e);
+        let rollback = crate::coordinator::disabled_dns_candidate();
+        let _ = state
+            .dns_transaction_manager
+            .apply_candidate(rollback, app, state)
+            .await;
+        // Restore the user's desired Kill Switch preference; applied firewall state is still None.
+        crate::engine::manager::set_kill_switch_enabled(settings.kill_switch);
+        let _ = app.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
+        tracing::warn!("Auto-start rollback completed through DnsTransactionManager.");
     }
 }
 
 pub fn run() {
+    diagnostics::install_panic_hook();
     // NOTE: Do NOT call logging::init_logging() here.
     // tauri_plugin_log initialises the global tracing subscriber.
     // Calling try_init() a second time is a no-op in debug but causes a
@@ -293,6 +292,7 @@ pub fn run() {
             // Phase 1: Load local and cached remote presets before AppState registration.
             let mut loader = ConfigLoader::new();
             if let Ok(app_data) = app.path().app_data_dir() {
+                diagnostics::set_crash_report_dir(app_data.clone());
                 let presets_path = app_data.join("presets");
                 let _ = std::fs::create_dir_all(&presets_path);
                 loader.load_custom_presets_from(&presets_path);
@@ -321,11 +321,17 @@ pub fn run() {
             }
 
             let inst_id = crate::dns::get_or_create_installation_id(app.handle());
-            match crate::dns::recover_orphan_kill_switch_rules(app.handle(), &inst_id) {
-                Ok(true) => tracing::warn!("Orphan DNS Kill Switch rules were removed and metadata was cleared."),
-                Ok(false) => {}
-                Err(error) => tracing::error!("Startup DNS Kill Switch recovery needs attention; metadata was preserved: {error}"),
-            }
+            let ks_recovery_ok = match crate::dns::recover_orphan_kill_switch_rules(app.handle(), &inst_id) {
+                Ok(true) => {
+                    tracing::warn!("Orphan DNS Kill Switch rules were removed and metadata was cleared.");
+                    true
+                }
+                Ok(false) => true,
+                Err(error) => {
+                    tracing::error!("Startup DNS Kill Switch recovery needs attention; metadata was preserved: {error}");
+                    false
+                }
+            };
             crate::engine::manager::set_kill_switch_enabled(false);
             match crate::platform::linux::recover_orphan_linux_filter_rules(app.handle(), &inst_id) {
                 Ok(crate::platform::linux::LinuxFilterRecoveryOutcome::NoMetadata) => {}
@@ -346,26 +352,52 @@ pub fn run() {
                 ),
             }
             let state = app.state::<AppState>();
-            match tauri::async_runtime::block_on(
-                state.dns_transaction_manager.recover_stale_snapshot(app.handle()),
-            ) {
-                Ok(true) => {
+            state.coordinator.spawn_loop(app.handle().clone());
+            if ks_recovery_ok {
+                match tauri::async_runtime::block_on(
+                    state.dns_transaction_manager.recover_stale_snapshot(app.handle()),
+                ) {
+                    Ok(true) => {
+                        tracing::warn!(
+                            structured = true,
+                            "A previous DNS forwarder shutdown was incomplete; the saved system DNS configuration was restored and verified."
+                        );
+                        crate::ipc::emit_structured_log(
+                            app.handle(),
+                            crate::ipc::StructuredLogEvent::new(
+                                crate::ipc::StructuredLogCode::DnsStartupRecoveryRestored,
+                                crate::ipc::LogCategory::Dns,
+                                crate::ipc::LogLevel::Warn,
+                                std::collections::BTreeMap::new(),
+                            ),
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(error) => tracing::error!("Startup DNS recovery needs attention: {error}"),
+                }
+            } else {
+                tracing::error!(
+                    "Skipping stale DNS snapshot restore because Kill Switch orphan cleanup did not complete."
+                );
+            }
+
+            // Hydrate backend DNS/Kill Switch runtime caches once from persisted settings so
+            // subsequent explicit clears are never resurrected from stale settings.json fallbacks.
+            if let Ok(Some(saved)) = crate::settings::read_runtime_settings(app.handle()) {
+                state.coordinator.hydrate_settings(saved.clone());
+                crate::engine::manager::set_kill_switch_enabled(saved.kill_switch);
+                let hydrated = crate::dns::forwarder::DnsSettings {
+                    protocol: saved.dns_protocol,
+                    adblock: saved.dns_ad_block,
+                    cache: saved.dns_cache,
+                    socks5_proxy: saved.proxy_socks5,
+                    health_check_targets: saved.health_check_targets,
+                };
+                if let Err(err) = crate::dns::forwarder::update_dns_settings_cache(hydrated) {
                     tracing::warn!(
-                        structured = true,
-                        "A previous DNS forwarder shutdown was incomplete; the saved system DNS configuration was restored and verified."
-                    );
-                    crate::ipc::emit_structured_log(
-                        app.handle(),
-                        crate::ipc::StructuredLogEvent::new(
-                            crate::ipc::StructuredLogCode::DnsStartupRecoveryRestored,
-                            crate::ipc::LogCategory::Dns,
-                            crate::ipc::LogLevel::Warn,
-                            std::collections::BTreeMap::new(),
-                        ),
+                        "Startup DNS runtime cache hydration skipped invalid persisted settings: {err}"
                     );
                 }
-                Ok(false) => {}
-                Err(error) => tracing::error!("Startup DNS recovery needs attention: {error}"),
             }
 
             // ─── Feature 6B: Event-driven network watcher ─────────────────
@@ -397,7 +429,29 @@ pub fn run() {
                     match fetch_remote_presets(&fetch_client, cached_ver.as_deref()).await {
                         RemoteFetchOutcome::Updated(manifest, sig_text, raw_json) => {
                             let version = manifest.version.clone();
-                            let _ = crate::presets::save_cached_presets_with_sig(&manifest, &raw_json, &sig_text, &app_data).await;
+                            if let Err(error) =
+                                crate::config::loader::validate_remote_presets(&manifest.presets)
+                            {
+                                tracing::error!(
+                                    "Remote presets update rejected due to incompatible engine arguments: {error}"
+                                );
+                                return;
+                            }
+                            if let Err(error) = crate::presets::save_cached_presets_with_sig(
+                                &manifest, &raw_json, &sig_text, &app_data,
+                            )
+                            .await
+                            {
+                                tracing::error!(
+                                    "Verified remote presets could not be persisted: {error}"
+                                );
+                                return;
+                            }
+                            if let Some(app_state) = fetch_app.try_state::<AppState>() {
+                                if let Ok(mut loader) = app_state.config_loader.lock() {
+                                    loader.load_remote_presets(manifest.presets);
+                                }
+                            }
                             // Notify frontend — it will re-invoke list_presets
                             let _ = fetch_app.emit("remote_presets_updated", version);
                         }
@@ -447,7 +501,9 @@ pub fn run() {
             if is_autostart {
                 let autostart_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    autostart_engine_with_last_preset(autostart_handle).await;
+                    if let Some(state) = autostart_handle.try_state::<AppState>() {
+                        state.coordinator.autostart().await;
+                    }
                 });
             }
 
@@ -456,6 +512,11 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 if window.label() == "main" {
+                    if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        if let Ok(mut guard) = state.last_main_destroyed.lock() {
+                            *guard = Some(std::time::Instant::now());
+                        }
+                    }
                     // RunEvent::Exit is the single shutdown owner. Closing the main widget
                     // destroys only its WebView while the tray keeps the app alive.
                     tracing::debug!(
@@ -468,6 +529,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::stop_engine,
             commands::get_engine_status,
+            commands::get_runtime_snapshot,
+            commands::set_active_preset,
+            commands::set_dns_provider_selection,
             commands::get_advanced_capabilities,
             commands::list_presets,
             commands::save_custom_preset,
@@ -498,6 +562,10 @@ pub fn run() {
             // Utility
             commands::open_url,
             commands::get_geoip_data,
+            commands::get_cached_geoip,
+            commands::get_recent_logs,
+            commands::clear_recent_logs,
+            commands::export_support_bundle,
             commands::get_network_stats,
             commands::validate_socks5_proxy,
             commands::sync_dns_settings,
@@ -522,26 +590,13 @@ pub fn run() {
             tauri::RunEvent::Exit => {
                 tracing::info!("Tauri application closing (RunEvent::Exit). Stopping engine...");
                 if let Some(state) = app_handle.try_state::<AppState>() {
-                    let _ = tauri::async_runtime::block_on(state.engine_manager.stop(app_handle));
-                    let candidate = crate::dns::DnsConfigCandidate {
-                        enabled: false,
-                        protocol: "doh".into(),
-                        provider: Some("cloudflare".into()),
-                        adblock: false,
-                        cache_enabled: false,
-                        socks5: None,
-                        kill_switch: false,
-                        health_check_targets: Vec::new(),
-                    };
-                    if let Err(error) = tauri::async_runtime::block_on(
-                        state.dns_transaction_manager.apply_candidate(
-                            candidate,
-                            app_handle,
-                            state.inner(),
-                        ),
-                    ) {
+                    let cleanup_result = tauri::async_runtime::block_on(async {
+                        tokio::time::timeout(Duration::from_secs(6), state.coordinator.shutdown())
+                            .await
+                    });
+                    if cleanup_result.is_err() {
                         tracing::error!(
-                            "Application exit DNS transaction rollback failed: {error}"
+                            "Application exit RuntimeCoordinator shutdown timed out after 6s."
                         );
                     }
                 }
@@ -554,27 +609,41 @@ pub fn run() {
 #[cfg(test)]
 mod startup_state_tests {
     use super::*;
-    use std::sync::atomic::Ordering;
 
     #[test]
-    fn startup_recovery_runs_only_after_app_state_is_managed() {
+    fn build_app_state_initializes_clean_default_runtime() {
         let state = build_app_state(ConfigLoader::new(), reqwest::Client::new());
 
-        assert_eq!(state.dns_config_revision.load(Ordering::SeqCst), 0);
         assert_eq!(
-            std::sync::Arc::strong_count(&state.dns_transaction_manager),
-            1
+            state.engine_manager.current_status(),
+            crate::engine::EngineStatus::Stopped
         );
+        assert!(state.forwarder.lock().unwrap().is_none());
+        assert!(state.cached_geoip.lock().unwrap().is_none());
+        let snap = state
+            .coordinator
+            .snapshot(state.engine_manager.current_status());
+        assert_eq!(snap.state_revision, 1);
+        assert_eq!(snap.engine_status, crate::engine::EngineStatus::Stopped);
+        assert!(!snap.kill_switch);
+        assert!(!snap.dns_forwarder_enabled);
     }
 
     #[test]
-    fn autostart_only_starts_forwarder_when_kill_switch_enabled() {
+    fn autostart_starts_forwarder_when_kill_switch_or_forwarder_enabled() {
+        let neither = crate::settings::RuntimeSettings {
+            dns_forwarder_enabled: false,
+            kill_switch: false,
+            ..Default::default()
+        };
+        assert!(!should_autostart_dns_forwarder(&neither));
+
         let forwarder_only = crate::settings::RuntimeSettings {
             dns_forwarder_enabled: true,
             kill_switch: false,
             ..Default::default()
         };
-        assert!(!should_autostart_dns_forwarder(&forwarder_only));
+        assert!(should_autostart_dns_forwarder(&forwarder_only));
 
         let with_kill_switch = crate::settings::RuntimeSettings {
             dns_forwarder_enabled: false,

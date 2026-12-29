@@ -32,11 +32,18 @@
   line-height: 1.4;
 }
 
+.card {
+  background: var(--color-bg-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+}
+
 /* Select Wrapper */
 .selectWrapper {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-2);
 }
 
 .selectLabel {
@@ -47,11 +54,28 @@
   letter-spacing: 0.05em;
 }
 
+.infoBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+  background: var(--color-accent-dim);
+  border: 1px solid var(--color-border-accent);
+  color: var(--color-accent-light);
+}
+
+.errorText {
+  font-size: 0.78rem;
+  color: var(--color-error-light);
+}
+
 /* Manager Section */
 .managerSection {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-3);
   flex: 1;
   min-height: 0;
 }
@@ -87,14 +111,14 @@
 
 .input {
   flex: 1;
-  background: var(--color-bg-secondary);
-  border: 1px solid var(--color-border);
+  background: var(--color-bg-input);
+  border: 1px solid var(--color-border-strong);
   color: var(--color-text-primary);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 10px 12px;
   font-size: 0.85rem;
   outline: none;
-  transition: border-color 0.15s;
+  transition: border-color var(--transition-fast);
 }
 
 .input:focus {
@@ -127,15 +151,15 @@
 
 /* List Container (Scrollable) */
 .listContainer {
-  background: var(--color-bg-secondary);
+  background: var(--color-bg-input);
   border: 1px solid var(--color-border);
-  border-radius: 10px;
-  padding: 8px;
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
   max-height: 250px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .emptyList {
@@ -176,11 +200,6 @@
   padding: 2px 6px;
   border-radius: 4px;
   text-transform: uppercase;
-}
-
-.statusBadge.valid {
-  background: var(--color-success-dim);
-  color: var(--color-success-light);
 }
 
 .statusBadge.invalid {

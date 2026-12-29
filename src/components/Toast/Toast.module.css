@@ -1,3 +1,17 @@
+.floatingOverlay {
+  position: fixed;
+  bottom: var(--space-5);
+  right: var(--space-5);
+  z-index: 1500;
+  pointer-events: none;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.floatingOverlay > * {
+  pointer-events: auto;
+}
+
 .toast {
   display: flex;
   align-items: center;
@@ -9,6 +23,7 @@
   font-weight: 500;
   box-shadow: var(--shadow-card);
   max-width: 340px;
+  backdrop-filter: blur(8px);
 }
 
 .toast--error {
@@ -31,8 +46,8 @@
 
 .icon {
   flex-shrink: 0;
-  font-size: var(--text-base);
-  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
 }
 
 .message {
@@ -44,11 +59,13 @@
   background: transparent;
   border: none;
   cursor: pointer;
-  font-size: 1.2rem;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: currentColor;
-  opacity: 0.6;
-  padding: 0;
+  opacity: 0.65;
+  padding: 2px;
+  border-radius: var(--radius-xs);
   transition: opacity var(--transition-fast);
   flex-shrink: 0;
 }

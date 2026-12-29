@@ -255,8 +255,34 @@ impl FirewallCommandRunner for SystemFirewallCommandRunner {
             let output = process
                 .output()
                 .map_err(|error| FirewallCommandRunError::Io(error.to_string()))?;
+            #[allow(unused_mut)]
+            let mut exit_code = output.status.code();
+            #[cfg(target_os = "windows")]
+            if exit_code == Some(1)
+                && command.program == "netsh"
+                && !looks_like_windows_permission_error(&output.stdout, &output.stderr)
+            {
+                if let Some(rule_name) = extract_netsh_delete_rule_name(&command.args) {
+                    use std::os::windows::process::CommandExt;
+                    let check = Command::new(crate::security::system_bin::windows_powershell_path())
+                        .args([
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-Command",
+                            "if (Get-NetFirewallRule -DisplayName $env:VANE_RULE_NAME -ErrorAction SilentlyContinue) { exit 1 } else { exit 0 }",
+                        ])
+                        .env("VANE_RULE_NAME", rule_name)
+                        .creation_flags(0x08000000)
+                        .output();
+                    if let Ok(check_out) = check {
+                        if check_out.status.success() {
+                            exit_code = Some(0);
+                        }
+                    }
+                }
+            }
             Ok(FirewallCommandOutput {
-                exit_code: output.status.code(),
+                exit_code,
                 stdout: output.stdout,
                 stderr: output.stderr,
             })
@@ -297,6 +323,53 @@ pub trait FirewallExecutor {
         Self: Sized,
     {
         remove_kill_switch_plan(self, plan)
+    }
+}
+
+fn looks_like_windows_permission_error(stdout: &[u8], stderr: &[u8]) -> bool {
+    let combined = format!(
+        "{} {}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    )
+    .to_lowercase();
+    combined.contains("access is denied")
+        || combined.contains("requires elevation")
+        || combined.contains("0x80070005")
+        || combined.contains("erişim engellendi")
+        || combined.contains("yükseltme gerektiriyor")
+}
+
+fn is_windows_rule_absent_output(stdout: &[u8], stderr: &[u8]) -> bool {
+    if looks_like_windows_permission_error(stdout, stderr) {
+        return false;
+    }
+    let combined = format!(
+        "{} {}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    )
+    .to_lowercase();
+    combined.contains("no rules match") || combined.contains("eşleşen kural yok")
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn extract_netsh_delete_rule_name(args: &[String]) -> Option<&str> {
+    if args.len() < 5 || args[..4] != ["advfirewall", "firewall", "delete", "rule"] {
+        return None;
+    }
+    let name = args
+        .iter()
+        .skip(4)
+        .find_map(|arg| arg.strip_prefix("name="))?;
+    if !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        Some(name)
+    } else {
+        None
     }
 }
 
@@ -402,36 +475,9 @@ fn command_for(
                 format!("name={}", spec.name),
             ],
         }),
-        (FirewallPlatform::Linux, linux_step) => {
-            let mut args = vec![
-                if matches!(linux_step, FirewallStep::AddRule(_)) {
-                    "-A"
-                } else {
-                    "-D"
-                }
-                .into(),
-                "OUTPUT".into(),
-                "-p".into(),
-                spec.protocol.clone(),
-                "--dport".into(),
-                spec.port.to_string(),
-            ];
-            if let Some(ip) = &spec.remote_ip {
-                args.extend(["-d".into(), ip.clone()]);
-            }
-            args.extend([
-                "-j".into(),
-                if spec.action == "allow" {
-                    "ACCEPT".into()
-                } else {
-                    "DROP".into()
-                },
-            ]);
-            Ok(FirewallCommandSpec {
-                program: "iptables".into(),
-                args,
-            })
-        }
+        (FirewallPlatform::Linux, _) => Err(FirewallExecutionError::CommandFailed(
+            "Vane privileged network helper is required for Linux Kill Switch.".into(),
+        )),
     }
 }
 
@@ -465,6 +511,13 @@ impl FirewallExecutor for SystemFirewallExecutor {
         })?;
         match output.exit_code {
             Some(0) => Ok(()),
+            Some(1)
+                if self.platform == FirewallPlatform::Windows
+                    && matches!(step, FirewallStep::RemoveRule(_))
+                    && is_windows_rule_absent_output(&output.stdout, &output.stderr) =>
+            {
+                Ok(())
+            }
             Some(code) => Err(FirewallExecutionError::CommandFailed(format!(
                 "{context} exit_code={code} stderr={:?}",
                 stderr_summary(&output.stderr)
@@ -480,8 +533,13 @@ impl FirewallExecutor for SystemFirewallExecutor {
         &self,
         plan: &KillSwitchPlan,
     ) -> Result<Vec<FirewallStep>, FirewallExecutionError> {
-        if self.platform != FirewallPlatform::Linux || !self.batched_linux {
+        if self.platform != FirewallPlatform::Linux {
             return execute_firewall_plan(self, plan);
+        }
+        if !self.batched_linux {
+            return Err(FirewallExecutionError::CommandFailed(
+                "Vane privileged network helper is required for Linux Kill Switch.".into(),
+            ));
         }
         if plan.apply_steps.is_empty() {
             return Ok(Vec::new());
@@ -513,8 +571,13 @@ impl FirewallExecutor for SystemFirewallExecutor {
     }
 
     fn remove_plan(&self, plan: &KillSwitchPlan) -> Result<(), FirewallExecutionError> {
-        if self.platform != FirewallPlatform::Linux || !self.batched_linux {
+        if self.platform != FirewallPlatform::Linux {
             return remove_kill_switch_plan(self, plan);
+        }
+        if !self.batched_linux {
+            return Err(FirewallExecutionError::CommandFailed(
+                "Vane privileged network helper is required for Linux Kill Switch.".into(),
+            ));
         }
         let backend = resolve_linux_killswitch_backend(&plan.ownership);
         let table = kill_switch_linux_table_name(&plan.ownership);
@@ -623,18 +686,8 @@ where
     E: FirewallExecutor,
     S: FnOnce(&KillSwitchOwnership) -> Result<(), String>,
 {
-    let applied = executor.apply_plan(plan)?;
-    if let Err(metadata_error) = save_metadata(&plan.ownership) {
-        return match executor.remove_plan(plan) {
-            Ok(()) => Err(FirewallExecutionError::MetadataTransactionFailed(
-                metadata_error,
-            )),
-            Err(cleanup_error) => Err(FirewallExecutionError::MetadataTransactionFailed(format!(
-                "metadata_failure=({metadata_error}); cleanup_failure=({cleanup_error})"
-            ))),
-        };
-    }
-    Ok(applied)
+    save_metadata(&plan.ownership).map_err(FirewallExecutionError::MetadataTransactionFailed)?;
+    executor.apply_plan(plan)
 }
 
 pub fn disable_plan_verified<E, C, A>(
@@ -796,24 +849,15 @@ mod tests {
         assert!(!command.args.iter().any(|argument| argument == "remove"));
     }
     #[test]
-    fn linux_add_uses_iptables_append() {
-        let command = command_for(
-            FirewallPlatform::Linux,
-            &plan(FirewallPlatform::Linux).apply_steps[0],
-        )
-        .unwrap();
-        assert_eq!(command.program, "iptables");
-        assert_eq!(&command.args[..2], ["-A", "OUTPUT"]);
-    }
-    #[test]
-    fn linux_remove_uses_iptables_delete() {
-        let command = command_for(
-            FirewallPlatform::Linux,
-            &plan(FirewallPlatform::Linux).remove_steps[0],
-        )
-        .unwrap();
-        assert_eq!(command.program, "iptables");
-        assert_eq!(&command.args[..2], ["-D", "OUTPUT"]);
+    fn linux_unbatched_commands_fail_closed() {
+        let p = plan(FirewallPlatform::Linux);
+        assert!(command_for(FirewallPlatform::Linux, &p.apply_steps[0]).is_err());
+        assert!(command_for(FirewallPlatform::Linux, &p.remove_steps[0]).is_err());
+        let runner = Arc::new(FakeRunner::new(vec![]));
+        let executor = SystemFirewallExecutor::with_runner(FirewallPlatform::Linux, runner.clone());
+        assert!(executor.apply_plan(&p).is_err());
+        assert!(executor.remove_plan(&p).is_err());
+        assert!(runner.commands().is_empty());
     }
     #[test]
     fn windows_remove_non_zero_exit_is_error() {
@@ -824,19 +868,19 @@ mod tests {
             .is_err());
     }
     #[test]
-    fn linux_add_non_zero_exit_is_error() {
+    fn linux_batched_non_zero_exit_is_error() {
         let runner = Arc::new(FakeRunner::new(vec![output(Some(1), "denied")]));
-        let executor = SystemFirewallExecutor::with_runner(FirewallPlatform::Linux, runner);
-        assert!(executor
-            .execute(&plan(FirewallPlatform::Linux).apply_steps[0])
-            .is_err());
+        let executor =
+            SystemFirewallExecutor::with_runner_batched(FirewallPlatform::Linux, runner, true);
+        assert!(executor.apply_plan(&plan(FirewallPlatform::Linux)).is_err());
     }
     #[test]
-    fn linux_remove_non_zero_exit_is_error() {
+    fn linux_batched_remove_non_zero_exit_is_error() {
         let runner = Arc::new(FakeRunner::new(vec![output(Some(1), "denied")]));
-        let executor = SystemFirewallExecutor::with_runner(FirewallPlatform::Linux, runner);
+        let executor =
+            SystemFirewallExecutor::with_runner_batched(FirewallPlatform::Linux, runner, true);
         assert!(executor
-            .execute(&plan(FirewallPlatform::Linux).remove_steps[0])
+            .remove_plan(&plan(FirewallPlatform::Linux))
             .is_err());
     }
     #[test]
@@ -852,29 +896,33 @@ mod tests {
     #[test]
     fn signal_terminated_command_is_error() {
         let runner = Arc::new(FakeRunner::new(vec![output(None, "signal")]));
-        let executor = SystemFirewallExecutor::with_runner(FirewallPlatform::Linux, runner);
+        let executor = SystemFirewallExecutor::with_runner(FirewallPlatform::Windows, runner);
         assert!(executor
-            .execute(&plan(FirewallPlatform::Linux).apply_steps[0])
+            .execute(&plan(FirewallPlatform::Windows).apply_steps[0])
             .is_err());
     }
     #[test]
     fn successful_command_preserves_success_behavior() {
         let runner = Arc::new(FakeRunner::new(vec![output(Some(0), "warning")]));
-        let executor = SystemFirewallExecutor::with_runner(FirewallPlatform::Linux, runner);
+        let executor = SystemFirewallExecutor::with_runner(FirewallPlatform::Windows, runner);
         assert!(executor
-            .execute(&plan(FirewallPlatform::Linux).apply_steps[0])
+            .execute(&plan(FirewallPlatform::Windows).apply_steps[0])
             .is_ok());
     }
     #[test]
-    fn linux_command_uses_planned_port() {
+    fn windows_command_uses_planned_port() {
         let runner = Arc::new(FakeRunner::new(vec![output(Some(0), "")]));
-        let executor = SystemFirewallExecutor::with_runner(FirewallPlatform::Linux, runner.clone());
-        let mut step = plan(FirewallPlatform::Linux).apply_steps[0].clone();
+        let executor =
+            SystemFirewallExecutor::with_runner(FirewallPlatform::Windows, runner.clone());
+        let mut step = plan(FirewallPlatform::Windows).apply_steps[0].clone();
         if let FirewallStep::AddRule(spec) = &mut step {
             spec.port = 5353;
         }
         executor.execute(&step).unwrap();
-        assert!(runner.commands()[0].args.iter().any(|arg| arg == "5353"));
+        assert!(runner.commands()[0]
+            .args
+            .iter()
+            .any(|arg| arg == "remoteport=5353"));
     }
     #[test]
     fn partial_apply_rolls_back_in_reverse_order() {
@@ -928,20 +976,20 @@ mod tests {
         .is_ok());
     }
     #[test]
-    fn metadata_save_failure_triggers_firewall_cleanup() {
+    fn metadata_save_failure_prevents_firewall_mutation() {
         let firewall_plan = plan(FirewallPlatform::Windows);
-        let executor = SequenceExecutor::new((0..8).map(|_| Ok(())).collect());
+        let executor = SequenceExecutor::new(vec![]);
         assert!(
             apply_plan_with_metadata(&executor, &firewall_plan, |_| Err("metadata".into()))
                 .is_err()
         );
-        assert_eq!(executor.steps.lock().unwrap().len(), 8);
+        assert!(executor.steps.lock().unwrap().is_empty());
     }
     #[test]
     fn metadata_save_failure_does_not_commit_applied_state() {
         let committed = AtomicBool::new(false);
         let result = apply_plan_with_metadata(
-            &SequenceExecutor::new((0..8).map(|_| Ok(())).collect()),
+            &SequenceExecutor::new(vec![]),
             &plan(FirewallPlatform::Windows),
             |_| Err("metadata".into()),
         );
@@ -951,23 +999,13 @@ mod tests {
         assert!(!committed.load(Ordering::SeqCst));
     }
     #[test]
-    fn metadata_and_cleanup_failure_are_both_reported() {
-        let executor = SequenceExecutor::new(vec![
-            Ok(()),
-            Ok(()),
-            Ok(()),
-            Ok(()),
-            failed("cleanup"),
-            Ok(()),
-            Ok(()),
-            Ok(()),
-        ]);
-        let error = apply_plan_with_metadata(&executor, &plan(FirewallPlatform::Windows), |_| {
-            Err("metadata".into())
-        })
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("metadata") && error.contains("cleanup"));
+    fn metadata_saved_before_apply_failure_is_reported() {
+        let executor = SequenceExecutor::new(vec![failed("apply_boom")]);
+        let error =
+            apply_plan_with_metadata(&executor, &plan(FirewallPlatform::Windows), |_| Ok(()))
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("apply_boom"));
     }
     #[test]
     fn disable_remove_failure_preserves_metadata() {
@@ -1059,15 +1097,6 @@ mod tests {
     }
 
     #[test]
-    fn rollback_success_requires_forwarder_firewall_and_metadata() {
-        let forwarder_ready = true;
-        let executor = SequenceExecutor::new((0..4).map(|_| Ok(())).collect());
-        let firewall_and_metadata =
-            apply_plan_with_metadata(&executor, &plan(FirewallPlatform::Linux), |_| Ok(()));
-        assert!(forwarder_ready && firewall_and_metadata.is_ok());
-    }
-
-    #[test]
     fn windows_block_rule_uses_valid_ipv6_non_loopback_range() {
         let command = command_for(
             FirewallPlatform::Windows,
@@ -1107,5 +1136,62 @@ mod tests {
         assert_eq!(cmds[0].args[1], "iptables");
         assert_eq!(cmds[1].args[0], "killswitch-cleanup");
         assert_eq!(cmds[1].args[1], "iptables");
+    }
+
+    #[test]
+    fn windows_remove_rule_absent_is_idempotent_while_denied_remains_error() {
+        let absent_en = Arc::new(FakeRunner::new(vec![Ok(FirewallCommandOutput {
+            exit_code: Some(1),
+            stdout: b"No rules match the specified criteria.\r\n".to_vec(),
+            stderr: Vec::new(),
+        })]));
+        let exec_en = SystemFirewallExecutor::with_runner(FirewallPlatform::Windows, absent_en);
+        assert!(exec_en
+            .execute(&plan(FirewallPlatform::Windows).remove_steps[0])
+            .is_ok());
+
+        let absent_tr = Arc::new(FakeRunner::new(vec![Ok(FirewallCommandOutput {
+            exit_code: Some(1),
+            stdout: "Belirtilen ölçütlerle eşleşen kural yok.\r\n"
+                .as_bytes()
+                .to_vec(),
+            stderr: Vec::new(),
+        })]));
+        let exec_tr = SystemFirewallExecutor::with_runner(FirewallPlatform::Windows, absent_tr);
+        assert!(exec_tr
+            .execute(&plan(FirewallPlatform::Windows).remove_steps[0])
+            .is_ok());
+
+        let denied_with_phrase = Arc::new(FakeRunner::new(vec![Ok(FirewallCommandOutput {
+            exit_code: Some(1),
+            stdout: b"Access is denied. No rules match.".to_vec(),
+            stderr: Vec::new(),
+        })]));
+        let exec_denied =
+            SystemFirewallExecutor::with_runner(FirewallPlatform::Windows, denied_with_phrase);
+        assert!(exec_denied
+            .execute(&plan(FirewallPlatform::Windows).remove_steps[0])
+            .is_err());
+
+        assert_eq!(
+            extract_netsh_delete_rule_name(&[
+                "advfirewall".into(),
+                "firewall".into(),
+                "delete".into(),
+                "rule".into(),
+                "name=Vane-DNS-123".into(),
+            ]),
+            Some("Vane-DNS-123")
+        );
+        assert_eq!(
+            extract_netsh_delete_rule_name(&[
+                "advfirewall".into(),
+                "firewall".into(),
+                "delete".into(),
+                "rule".into(),
+                "name=bad;cmd".into(),
+            ]),
+            None
+        );
     }
 }

@@ -5,7 +5,6 @@ export const translations = {
     dns: 'DNS',
     advanced: 'Gelişmiş',
     pattern: 'Desenler',
-    safety: 'Güvenlik & Proxy',
     logs: 'Loglar',
     feedback: 'Geri Bildirim',
 
@@ -15,7 +14,7 @@ export const translations = {
     // HomeView (General)
     system: 'Sistem',
     launchAtStartup: 'Başlangıçta otomatik çalıştır',
-    requiresAdmin: '🛡️ Vane\'i otomatik çalıştırmayı etkinleştirmek için Yönetici olarak çalıştırın.',
+    requiresAdmin: 'Vane\'i otomatik çalıştırmayı etkinleştirmek için Yönetici olarak çalıştırın.',
     connectivityInfo: 'Bağlantı Bilgisi',
     connection: 'Bağlantı:',
     active: 'Aktif',
@@ -41,17 +40,14 @@ export const translations = {
     syncing: 'Eşitleniyor...',
     updated: 'Güncellendi',
     offline: 'Çevrimdışı',
-    enabled: 'Etkin',
-    disabled: 'Devre Dışı',
     requiresAdminTooltip: 'Yönetici yetkileri gerektirir',
     remove: 'Kaldır',
     limitReached: 'Limit doldu (Maks 5)',
     targetPlaceholder: 'örn. youtube.com',
     addTargetAriaLabel: 'Sağlık kontrolü hedefi ekle',
     healthCheck: 'Sağlık Kontrolü Hedefleri',
-    healthCheckDesc: 'watchdog için ağ erişimini test etmek üzere pinglenecek domain listesi.',
-    add: 'Ekle',
-    invalidVersion: 'Yeni sürüm mevcut:',
+    healthCheckDesc: 'Watchdog için ağ erişimini test etmek üzere pinglenecek domain listesi.',
+    newVersionAvailable: 'Yeni sürüm mevcut:',
     updateReady: 'hazır',
     update: 'Güncelle',
     close: 'Kapat',
@@ -60,6 +56,7 @@ export const translations = {
 
     // WidgetView & EngineHealthBadge
     statusConnecting: 'Bağlanıyor...',
+    statusRecovering: 'Yeniden bağlanıyor ({attempt}/{max})...',
     statusConnected: 'Bağlı',
     statusError: 'Hata',
     statusDisconnected: 'Bağlı Değil',
@@ -73,11 +70,21 @@ export const translations = {
     
     // LogView
     engineOutput: 'Motor Çıktısı',
+    copyLogs: 'Kopyala',
+    copied: 'Kopyalandı',
     clear: 'Temizle',
     lines: 'satır',
     dnsForwarderTraffic: 'DNS Yönlendirici Trafiği',
     networkSpeed: 'İnternet Hızı',
     notStartedYet: 'Motor henüz başlatılmadı.',
+
+    // FeedbackView
+    supportBundleTitle: 'Tanılama Paketi',
+    supportBundleSubtitle: 'Kişisel veriler gizlenmiş log ve durum raporu',
+    exportSupportBundle: 'Tanılama Dışa Aktar',
+    exporting: 'Dışa Aktarılıyor...',
+    supportBundleSuccess: 'Tanılama paketi kaydedildi',
+    supportBundleError: 'Tanılama paketi dışa aktarılamadı',
 
     // DnsView
     dnsProvider: 'DNS Sağlayıcısı',
@@ -120,13 +127,12 @@ export const translations = {
     excludeBlacklistDesc: 'Aşağıdaki listede yer alan alan adları hariç tüm bağlantıları desenkronize et.',
     whitelistDomains: 'Beyaz Liste Alan Adları',
     blacklistDomains: 'Kara Liste Alan Adları',
-    wildcardHelper: 'Her satıra bir alan adı girin. Alt alan adları otomatik olarak kapsanır; joker karakter yazmayın.',
+    wildcardHelper: 'Her alan adını tek tek ekleyin. Alt alan adları otomatik olarak kapsanır; joker karakter yazmayın.',
 
     // AdvancedView
     advancedTitle: 'Gelişmiş DPI Yapılandırması',
     unsavedWarning: 'Kaydedilmemiş değişiklikleriniz var!',
     resetDefault: 'Varsayılana Sıfırla',
-    invalidArgs: 'Geçersiz parametreler tespit edildi.',
 
     // Language
     language: 'Dil / Language',
@@ -137,7 +143,6 @@ export const translations = {
     dns: 'DNS',
     advanced: 'Advanced',
     pattern: 'Pattern',
-    safety: 'Safety & Proxy',
     logs: 'Logs',
     feedback: 'Feedback',
 
@@ -147,7 +152,7 @@ export const translations = {
     // HomeView (General)
     system: 'System',
     launchAtStartup: 'Launch at startup',
-    requiresAdmin: '🛡️ Run Vane as Administrator to enable auto-start.',
+    requiresAdmin: 'Run Vane as Administrator to enable auto-start.',
     connectivityInfo: 'Connectivity information',
     connection: 'Connection:',
     active: 'Active',
@@ -173,8 +178,6 @@ export const translations = {
     syncing: 'Syncing...',
     updated: 'Updated',
     offline: 'Offline',
-    enabled: 'Enabled',
-    disabled: 'Disabled',
     requiresAdminTooltip: 'Requires administrator privileges',
     remove: 'Remove',
     limitReached: 'Limit reached (Max 5)',
@@ -182,8 +185,7 @@ export const translations = {
     addTargetAriaLabel: 'Add health check target',
     healthCheck: 'Health check targets',
     healthCheckDesc: 'List of domains to ping to test network access for the watchdog.',
-    add: 'Add',
-    invalidVersion: 'New version available:',
+    newVersionAvailable: 'New version available:',
     updateReady: 'ready',
     update: 'Update',
     close: 'Close',
@@ -192,6 +194,7 @@ export const translations = {
 
     // WidgetView & EngineHealthBadge
     statusConnecting: 'Connecting...',
+    statusRecovering: 'Reconnecting ({attempt}/{max})...',
     statusConnected: 'Connected',
     statusError: 'Error',
     statusDisconnected: 'Disconnected',
@@ -205,11 +208,21 @@ export const translations = {
 
     // LogView
     engineOutput: 'Engine Output',
+    copyLogs: 'Copy',
+    copied: 'Copied',
     clear: 'Clear',
     lines: 'lines',
     dnsForwarderTraffic: 'DNS Forwarder Traffic',
     networkSpeed: 'Network Speed',
     notStartedYet: 'Engine has not been started yet.',
+
+    // FeedbackView
+    supportBundleTitle: 'Support Bundle',
+    supportBundleSubtitle: 'Redacted logs and diagnostic report',
+    exportSupportBundle: 'Export Support Bundle',
+    exporting: 'Exporting...',
+    supportBundleSuccess: 'Support bundle saved',
+    supportBundleError: 'Failed to export support bundle',
 
     // DnsView
     dnsProvider: 'DNS Provider',
@@ -252,13 +265,12 @@ export const translations = {
     excludeBlacklistDesc: 'Desynchronize all connections except for domains listed below.',
     whitelistDomains: 'Whitelist Domains',
     blacklistDomains: 'Blacklist Domains',
-    wildcardHelper: 'Enter one domain per line. Subdomains are included automatically; do not enter wildcard characters.',
+    wildcardHelper: 'Add one domain at a time. Subdomains are included automatically; do not enter wildcard characters.',
 
     // AdvancedView
     advancedTitle: 'Advanced DPI Configuration',
     unsavedWarning: 'You have unsaved changes!',
     resetDefault: 'Reset Defaults',
-    invalidArgs: 'Invalid arguments detected.',
 
     // Language
     language: 'Language / Dil',
@@ -272,15 +284,14 @@ export const structuredLogTemplates: Record<Language, Record<import('../types/ip
     ENGINE_STARTED: 'DPI bypass etkin. “{preset}” profili başarıyla çalışıyor (işlem {pid}).',
     ENGINE_STOPPED: 'DPI bypass tamamen durduruldu.',
     ENGINE_ALREADY_RUNNING: 'Motor etkin yapılandırma ile zaten çalışıyor; mevcut durum korundu.',
-    ENGINE_START_FAILED_KILL_SWITCH_ROLLBACK: 'Motor başlayamadığı için DNS Kill Switch güvenli biçimde geri alınıyor.',
-    ENGINE_STOP_KILL_SWITCH_CLEANUP_FAILED: 'Motor durduruldu ancak DNS Kill Switch temizliği başarısız oldu: {error}',
+    ENGINE_CRASH_RESTART_SCHEDULED: 'Motor (işlem {pid}) beklenmedik biçimde kapandı; yeniden başlatma denemesi {attempt}/{maxAttempts} ({delaySecs} sn sonra).',
+    ENGINE_CRASH_RECOVERED: 'Motor “{preset}” profiliyle başarıyla kurtarıldı (deneme {attempt}/{maxAttempts}).',
+    ENGINE_CRASH_RESTART_EXHAUSTED: 'Motor otomatik yeniden başlatma sınırına ({maxAttempts} deneme) ulaştı; elle başlatma gerekiyor.',
     DNS_AUTO_GUARD_APPLIED: 'ISS varsayılan DNS engellemesi tespit edildi. Sistem DNS ayarı otomatik olarak Cloudflare (1.1.1.1) yapıldı.',
     DNS_AUTO_GUARD_FAILED: 'Sistem DNS ayarı otomatik olarak uygulanamadı: {error}',
     DNS_FORWARDER_VERIFIED: 'DNS yönlendiricisi çalışıyor ve doğrulandı: protokol {protocol}, önbellek {cache}, reklam/kötü amaçlı alan filtresi {adblock}, bağlantı {proxy}, sağlık testi {target}.',
     DNS_FORWARDER_STOPPED: 'DNS yönlendiricisi durduruldu; sistem DNS ayarı otomatik olarak geri yüklendi.',
     DNS_FORWARDER_ALREADY_ACTIVE: 'Seçilen DNS ayarları zaten çalışıyordu; yönlendirici gereksiz yere yeniden başlatılmadı.',
-    DNS_FORWARDER_RESTARTED: 'Değişen ayarların etkin olması için çalışan DNS yönlendiricisi yeniden başlatıldı ve doğrulandı.',
-    DNS_FORWARDER_STARTED_FOR_KILL_SWITCH: 'DNS Kill Switch uygulanmadan önce şifreli yerel DNS yönlendiricisi başlatıldı.',
     DNS_STARTUP_RECOVERY_RESTORED: 'Önceki çalışmada DNS yönlendiricisi düzgün kapanmamış. Kaydedilen adaptör DNS ayarları açılışta geri yüklendi ve doğrulandı.',
     DNS_WATCHDOG_ENABLED: 'Bağlantı gözlemcisi etkinleştirildi.',
     DNS_WATCHDOG_DISABLED: 'Bağlantı gözlemcisi devre dışı bırakıldı.',
@@ -292,9 +303,6 @@ export const structuredLogTemplates: Record<Language, Record<import('../types/ip
     DNS_SOCKS5H_VERIFIED: 'SOCKS5H upstream doğrulandı; DNS sunucusu adı proxy üzerinden çözümlenecek ve doğrudan bağlantıya sessiz geçiş yapılmayacak.',
     DNS_KILL_SWITCH_APPLIED: 'DNS Kill Switch doğrulandı: TCP ve UDP 53 çıkış kuralları etkin.',
     DNS_KILL_SWITCH_CLEANUP_COMPLETED: 'DNS Kill Switch temizliği tamamlandı.',
-    PATTERN_VERIFIED_ALL: 'Doğrulandı: DPI bypass tüm sitelere uygulanıyor.',
-    PATTERN_VERIFIED_WHITELIST: 'Doğrulandı: DPI bypass yalnızca beyaz listedeki {count} alan adına uygulanıyor.',
-    PATTERN_VERIFIED_BLACKLIST: 'Doğrulandı: Kara listedeki {count} alan adı DPI bypass dışında tutuluyor.',
     PATTERN_SAVED: 'Desen kaydedildi ve doğrulandı: mod {mode}, {count} alan adı, motor {restarted}.',
     PATTERN_RESTARTING_ENGINE: 'Desen değişti; çalışan motor yeni kuralı kullanmak üzere yeniden başlatılıyor.',
     SETTINGS_BACKUP_RECOVERED: 'Ana ayar dosyası {reason}; kullanıcı ayarlarının sıfırlanmaması için son sağlam yedek kullanıldı.',
@@ -304,15 +312,14 @@ export const structuredLogTemplates: Record<Language, Record<import('../types/ip
     ENGINE_STARTED: 'DPI bypass is active. Profile “{preset}” is running successfully (process {pid}).',
     ENGINE_STOPPED: 'DPI bypass stopped completely.',
     ENGINE_ALREADY_RUNNING: 'Engine is already running with the active configuration; keeping current state.',
-    ENGINE_START_FAILED_KILL_SWITCH_ROLLBACK: 'Engine startup failed, so the DNS Kill Switch is being rolled back safely.',
-    ENGINE_STOP_KILL_SWITCH_CLEANUP_FAILED: 'Engine stop continued, but DNS Kill Switch cleanup failed: {error}',
+    ENGINE_CRASH_RESTART_SCHEDULED: 'Engine (process {pid}) exited unexpectedly; scheduling restart attempt {attempt}/{maxAttempts} in {delaySecs}s.',
+    ENGINE_CRASH_RECOVERED: 'Engine recovered successfully with profile “{preset}” (attempt {attempt}/{maxAttempts}).',
+    ENGINE_CRASH_RESTART_EXHAUSTED: 'Engine reached the automatic restart limit ({maxAttempts} attempts); manual restart required.',
     DNS_AUTO_GUARD_APPLIED: 'ISP default DNS blocking detected. System DNS was automatically set to Cloudflare (1.1.1.1).',
     DNS_AUTO_GUARD_FAILED: 'System DNS could not be applied automatically: {error}',
     DNS_FORWARDER_VERIFIED: 'DNS forwarder is running and verified: protocol {protocol}, cache {cache}, ad/malware domain filter {adblock}, connection {proxy}, health target {target}.',
     DNS_FORWARDER_STOPPED: 'DNS forwarder stopped; the system DNS setting was restored automatically.',
     DNS_FORWARDER_ALREADY_ACTIVE: 'The selected DNS settings were already active; no unnecessary forwarder restart was performed.',
-    DNS_FORWARDER_RESTARTED: 'The running DNS forwarder was restarted and verified so the changed settings are active.',
-    DNS_FORWARDER_STARTED_FOR_KILL_SWITCH: 'The encrypted local DNS forwarder was started before DNS Kill Switch was applied.',
     DNS_STARTUP_RECOVERY_RESTORED: 'The previous DNS forwarder session did not close cleanly. Saved adapter DNS settings were restored and verified at startup.',
     DNS_WATCHDOG_ENABLED: 'Connection watchdog enabled.',
     DNS_WATCHDOG_DISABLED: 'Connection watchdog disabled.',
@@ -324,9 +331,6 @@ export const structuredLogTemplates: Record<Language, Record<import('../types/ip
     DNS_SOCKS5H_VERIFIED: 'SOCKS5H upstream verified; resolver hostnames will be resolved through the proxy with no silent direct fallback.',
     DNS_KILL_SWITCH_APPLIED: 'DNS Kill Switch verified: TCP and UDP port 53 outbound rules are active.',
     DNS_KILL_SWITCH_CLEANUP_COMPLETED: 'DNS Kill Switch cleanup completed.',
-    PATTERN_VERIFIED_ALL: 'Verified: DPI bypass is applied to all sites.',
-    PATTERN_VERIFIED_WHITELIST: 'Verified: DPI bypass is applied only to {count} whitelisted domains.',
-    PATTERN_VERIFIED_BLACKLIST: 'Verified: {count} blacklisted domains are excluded from DPI bypass.',
     PATTERN_SAVED: 'Pattern saved and verified: mode {mode}, {count} domains, engine {restarted}.',
     PATTERN_RESTARTING_ENGINE: 'Pattern changed; the running engine is restarting with the new rule.',
     SETTINGS_BACKUP_RECOVERED: 'The primary settings file was {reason}; the last-known-good backup was used instead of resetting user preferences.',

@@ -7,8 +7,6 @@ use crate::platform::linux::command::{
 use crate::platform::linux::filter_plan::{
     LinuxFilterPlan, LinuxFirewallBackend, LinuxFirewallStep,
 };
-use crate::platform::linux::iptables::render_iptables_step_args;
-use crate::platform::linux::nftables::{render_nftables_batch, render_nftables_cleanup};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
@@ -117,150 +115,44 @@ fn run_checked(
     }
 }
 
-fn iptables_command(step: &LinuxFirewallStep) -> Option<LinuxCommandSpec> {
-    render_iptables_step_args(step).map(|(program, args)| LinuxCommandSpec {
-        program,
-        args,
-        stdin: None,
-    })
-}
-
-fn inverse_applied_step(step: &LinuxFirewallStep) -> Option<LinuxFirewallStep> {
-    match step {
-        LinuxFirewallStep::AddRule { table, chain, rule } => Some(LinuxFirewallStep::RemoveRule {
-            table: table.clone(),
-            chain: chain.clone(),
-            rule: rule.clone(),
-        }),
-        LinuxFirewallStep::CreateContainer { table, chain } => {
-            Some(LinuxFirewallStep::RemoveContainer {
-                table: table.clone(),
-                chain: chain.clone(),
-            })
-        }
-        LinuxFirewallStep::RemoveRule { .. } | LinuxFirewallStep::RemoveContainer { .. } => None,
-    }
-}
-
 impl LinuxFirewallExecutor for SystemLinuxFirewallExecutor {
     fn probe(&self) -> Result<LinuxPlatformCapabilities, LinuxPlatformError> {
         probe_linux_capabilities()
     }
 
     fn apply(&self, plan: &LinuxFilterPlan) -> Result<Vec<LinuxFirewallStep>, LinuxPlatformError> {
-        if self.batched_linux {
-            let command = crate::platform::linux::helper::build_filter_apply_command(plan)?;
-            let result = run_checked(self.runner.as_ref(), "apply", plan.backend, 0, command);
-            return match (plan.backend, result) {
-                (_, Ok(())) => Ok(plan.apply_steps.clone()),
-                (LinuxFirewallBackend::Nftables, Err(message)) => {
-                    Err(LinuxPlatformError::NftablesBatchFailed(message))
-                }
-                (LinuxFirewallBackend::Iptables, Err(message)) => {
-                    Err(LinuxPlatformError::IptablesStepFailed(message))
-                }
-            };
+        if !self.batched_linux {
+            return Err(LinuxPlatformError::CapabilityProbeFailed(
+                "Vane privileged network helper is required on Linux.".into(),
+            ));
         }
-        match plan.backend {
-            LinuxFirewallBackend::Nftables => {
-                let batch = render_nftables_batch(plan);
-                let command = LinuxCommandSpec {
-                    program: "nft".into(),
-                    args: vec!["-f".into(), "-".into()],
-                    stdin: Some(batch.into_bytes()),
-                };
-                run_checked(self.runner.as_ref(), "apply", plan.backend, 0, command)
-                    .map_err(LinuxPlatformError::NftablesBatchFailed)?;
-                Ok(plan.apply_steps.clone())
+        let command = crate::platform::linux::helper::build_filter_apply_command(plan)?;
+        let result = run_checked(self.runner.as_ref(), "apply", plan.backend, 0, command);
+        match (plan.backend, result) {
+            (_, Ok(())) => Ok(plan.apply_steps.clone()),
+            (LinuxFirewallBackend::Nftables, Err(message)) => {
+                Err(LinuxPlatformError::NftablesBatchFailed(message))
             }
-            LinuxFirewallBackend::Iptables => {
-                let mut applied = Vec::new();
-                for (step_index, step) in plan.apply_steps.iter().enumerate() {
-                    let Some(command) = iptables_command(step) else {
-                        continue;
-                    };
-                    if let Err(apply_error) = run_checked(
-                        self.runner.as_ref(),
-                        "apply",
-                        plan.backend,
-                        step_index,
-                        command,
-                    ) {
-                        let mut rollback_failures = Vec::new();
-                        for (rollback_index, applied_step) in applied.iter().rev().enumerate() {
-                            if let Some(inverse) = inverse_applied_step(applied_step) {
-                                if let Some(command) = iptables_command(&inverse) {
-                                    if let Err(error) = run_checked(
-                                        self.runner.as_ref(),
-                                        "partial_rollback",
-                                        plan.backend,
-                                        rollback_index,
-                                        command,
-                                    ) {
-                                        rollback_failures.push(error);
-                                    }
-                                }
-                            }
-                        }
-                        if rollback_failures.is_empty() {
-                            return Err(LinuxPlatformError::IptablesStepFailed(apply_error));
-                        }
-                        return Err(LinuxPlatformError::PartialApplyRollbackFailed(format!(
-                            "original_failure=({apply_error}); rollback_failures=({})",
-                            rollback_failures.join("; ")
-                        )));
-                    }
-                    applied.push(step.clone());
-                }
-                Ok(applied)
+            (LinuxFirewallBackend::Iptables, Err(message)) => {
+                Err(LinuxPlatformError::IptablesStepFailed(message))
             }
         }
     }
 
     fn remove(&self, plan: &LinuxFilterPlan) -> Result<(), LinuxPlatformError> {
-        if self.batched_linux {
-            let command = crate::platform::linux::helper::build_filter_cleanup_command(
-                plan.backend,
-                &plan.ownership.table_name,
-                &plan.ownership.chain_name,
-                !plan.ipv6_rules.is_empty(),
-            )?;
-            return run_checked(self.runner.as_ref(), "remove", plan.backend, 0, command)
-                .map_err(LinuxPlatformError::RuleRemovalFailed);
+        if !self.batched_linux {
+            return Err(LinuxPlatformError::CapabilityProbeFailed(
+                "Vane privileged network helper is required on Linux.".into(),
+            ));
         }
-        match plan.backend {
-            LinuxFirewallBackend::Nftables => {
-                let cleanup = render_nftables_cleanup(plan);
-                let command = LinuxCommandSpec {
-                    program: "nft".into(),
-                    args: vec!["-f".into(), "-".into()],
-                    stdin: Some(cleanup.into_bytes()),
-                };
-                run_checked(self.runner.as_ref(), "remove", plan.backend, 0, command)
-                    .map_err(LinuxPlatformError::RuleRemovalFailed)
-            }
-            LinuxFirewallBackend::Iptables => {
-                let mut failures = Vec::new();
-                for (step_index, step) in plan.remove_steps.iter().enumerate() {
-                    if let Some(command) = iptables_command(step) {
-                        if let Err(error) = run_checked(
-                            self.runner.as_ref(),
-                            "remove",
-                            plan.backend,
-                            step_index,
-                            command,
-                        ) {
-                            failures.push(error);
-                        }
-                    }
-                }
-                if failures.is_empty() {
-                    Ok(())
-                } else {
-                    Err(LinuxPlatformError::RuleRemovalFailed(failures.join("; ")))
-                }
-            }
-        }
+        let command = crate::platform::linux::helper::build_filter_cleanup_command(
+            plan.backend,
+            &plan.ownership.table_name,
+            &plan.ownership.chain_name,
+            !plan.ipv6_rules.is_empty(),
+        )?;
+        run_checked(self.runner.as_ref(), "remove", plan.backend, 0, command)
+            .map_err(LinuxPlatformError::RuleRemovalFailed)
     }
 }
 
@@ -384,7 +276,22 @@ mod tests {
     }
 
     fn executor(runner: Arc<FakeLinuxCommandRunner>) -> SystemLinuxFirewallExecutor {
-        SystemLinuxFirewallExecutor::with_runner(runner)
+        SystemLinuxFirewallExecutor::with_runner_batched(runner, true)
+    }
+
+    #[test]
+    fn unbatched_linux_executor_fails_closed() {
+        let runner = Arc::new(FakeLinuxCommandRunner::success(0));
+        let exec = SystemLinuxFirewallExecutor::with_runner(runner.clone());
+        assert!(matches!(
+            exec.apply(&plan(LinuxFirewallBackend::Nftables)),
+            Err(LinuxPlatformError::CapabilityProbeFailed(_))
+        ));
+        assert!(matches!(
+            exec.remove(&plan(LinuxFirewallBackend::Iptables)),
+            Err(LinuxPlatformError::CapabilityProbeFailed(_))
+        ));
+        assert!(runner.commands().is_empty());
     }
 
     #[test]
@@ -405,14 +312,12 @@ mod tests {
             "Operation not permitted",
         )]));
         let firewall_plan = plan(LinuxFirewallBackend::Nftables);
-        let batch = render_nftables_batch(&firewall_plan);
         let error = executor(runner)
             .apply(&firewall_plan)
             .unwrap_err()
             .to_string();
         assert!(error.contains("exit_code=1"));
         assert!(error.contains("Operation not permitted"));
-        assert!(!error.contains(&batch));
     }
 
     #[test]
@@ -445,63 +350,10 @@ mod tests {
 
     #[test]
     fn iptables_remove_command_failure_is_not_success() {
-        let runner = Arc::new(FakeLinuxCommandRunner::new(vec![
-            output(Some(1), "denied"),
-            output(Some(0), ""),
-            output(Some(0), ""),
-        ]));
+        let runner = Arc::new(FakeLinuxCommandRunner::new(vec![output(Some(1), "denied")]));
         assert!(executor(runner)
             .remove(&plan(LinuxFirewallBackend::Iptables))
             .is_err());
-    }
-
-    #[test]
-    fn iptables_remove_continues_after_individual_failure() {
-        let firewall_plan = plan(LinuxFirewallBackend::Iptables);
-        let runner = Arc::new(FakeLinuxCommandRunner::new(vec![
-            output(Some(1), "denied"),
-            output(Some(0), ""),
-            output(Some(0), ""),
-        ]));
-        let result = executor(runner.clone()).remove(&firewall_plan);
-        assert!(result.is_err());
-        assert_eq!(runner.commands().len(), firewall_plan.remove_steps.len());
-    }
-
-    #[test]
-    fn iptables_partial_apply_rolls_back_in_reverse_order() {
-        let runner = Arc::new(FakeLinuxCommandRunner::new(vec![
-            output(Some(0), ""),
-            output(Some(0), ""),
-            output(Some(1), "apply failed"),
-            output(Some(0), ""),
-            output(Some(0), ""),
-        ]));
-        let result = executor(runner.clone()).apply(&plan(LinuxFirewallBackend::Iptables));
-        assert!(matches!(
-            result,
-            Err(LinuxPlatformError::IptablesStepFailed(_))
-        ));
-        let commands = runner.commands();
-        assert!(commands[3].args.iter().any(|arg| arg == "-D"));
-        assert!(commands[4].args.iter().any(|arg| arg == "-F"));
-    }
-
-    #[test]
-    fn iptables_partial_rollback_failure_is_reported() {
-        let runner = Arc::new(FakeLinuxCommandRunner::new(vec![
-            output(Some(0), ""),
-            output(Some(0), ""),
-            output(Some(1), "apply failed"),
-            output(Some(1), "rollback failed"),
-            output(Some(0), ""),
-        ]));
-        let error = executor(runner)
-            .apply(&plan(LinuxFirewallBackend::Iptables))
-            .unwrap_err();
-        assert!(
-            matches!(error, LinuxPlatformError::PartialApplyRollbackFailed(message) if message.contains("apply failed") && message.contains("rollback failed"))
-        );
     }
 
     #[test]
@@ -525,8 +377,7 @@ mod tests {
         nft.remove(&nft_plan).unwrap();
 
         let iptables_plan = plan(LinuxFirewallBackend::Iptables);
-        let command_count = iptables_plan.apply_steps.len() + iptables_plan.remove_steps.len();
-        let iptables_runner = Arc::new(FakeLinuxCommandRunner::success(command_count));
+        let iptables_runner = Arc::new(FakeLinuxCommandRunner::success(2));
         let iptables = executor(iptables_runner);
         assert_eq!(
             iptables.apply(&iptables_plan).unwrap(),

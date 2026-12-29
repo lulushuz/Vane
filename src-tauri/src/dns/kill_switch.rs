@@ -118,14 +118,14 @@ pub fn get_or_create_installation_id(app: &AppHandle) -> String {
     load_or_create_installation_id_at(&file_path)
 }
 
-pub fn recover_orphan_kill_switch_rules(
+pub fn load_persisted_kill_switch_ownership(
     app: &AppHandle,
     active_installation_id: &str,
-) -> Result<bool, String> {
+) -> Result<Option<KillSwitchOwnership>, String> {
     let path = metadata_file_path(app)?;
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("KillSwitch metadata could not be read: {error}")),
     };
     let metadata: PersistedKillSwitchMetadata =
@@ -144,7 +144,7 @@ pub fn recover_orphan_kill_switch_rules(
                 .into(),
         );
     }
-    let ownership = KillSwitchOwnership {
+    Ok(Some(KillSwitchOwnership {
         installation_id: metadata.installation_id,
         instance_id: metadata.instance_id,
         revision: crate::dns::runtime_config::DnsConfigRevision(metadata.dns_revision),
@@ -152,6 +152,15 @@ pub fn recover_orphan_kill_switch_rules(
         platform: metadata.platform,
         rule_ids: metadata.rule_names,
         linux_backend: metadata.backend,
+    }))
+}
+
+pub fn recover_orphan_kill_switch_rules(
+    app: &AppHandle,
+    active_installation_id: &str,
+) -> Result<bool, String> {
+    let Some(ownership) = load_persisted_kill_switch_ownership(app, active_installation_id)? else {
+        return Ok(false);
     };
     let plan = rebuild_owned_kill_switch_plan(&ownership);
     let executor = SystemFirewallExecutor::new(ownership.platform);

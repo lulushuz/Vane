@@ -6,16 +6,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
-pub(crate) struct VerifiedContentArtifact {
-    pub id: String,
-    pub relative_path: String,
-    pub size: u64,
-    pub sha256: String,
-}
+pub(crate) struct VerifiedContentArtifact;
 
-#[allow(dead_code)]
 pub(crate) fn verify_content_artifacts(
     resource_root: &Path,
 ) -> Result<Vec<VerifiedContentArtifact>, ArtifactIntegrityError> {
@@ -45,7 +38,6 @@ pub(crate) fn verify_content_artifacts(
 
         let mut hasher = Sha256::new();
         let mut buffer = [0u8; 16384];
-        let mut read_bytes: u64 = 0;
 
         loop {
             let count = file
@@ -55,7 +47,6 @@ pub(crate) fn verify_content_artifacts(
                 break;
             }
             hasher.update(&buffer[..count]);
-            read_bytes += count as u64;
         }
 
         let computed_hash: String = hasher
@@ -72,48 +63,30 @@ pub(crate) fn verify_content_artifacts(
             });
         }
 
-        results.push(VerifiedContentArtifact {
-            id: entry.id.0.clone(),
-            relative_path: entry.relative_path.0.clone(),
-            size: read_bytes,
-            sha256: computed_hash,
-        });
+        results.push(VerifiedContentArtifact);
     }
 
     Ok(results)
 }
 
 /// Public key role taxonomy definition & verification
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PublicKeyRole {
     TauriUpdaterRelease,
     RemotePresetSignature,
-    SecurityDisclosureIdentity,
 }
 
-#[allow(dead_code)]
 pub(crate) struct PublicKeyRoleMapping {
     pub role: PublicKeyRole,
-    pub identifier: &'static str,
-    pub source_path: &'static str,
-    pub expected_usage: &'static str,
 }
 
-#[allow(dead_code)]
 pub(crate) fn get_public_key_role_mappings() -> Vec<PublicKeyRoleMapping> {
     vec![
         PublicKeyRoleMapping {
             role: PublicKeyRole::TauriUpdaterRelease,
-            identifier: "tauri-updater-pubkey",
-            source_path: "tauri.conf.json -> plugins.updater.pubkey",
-            expected_usage: "Verifies signed application update archives during release updates.",
         },
         PublicKeyRoleMapping {
             role: PublicKeyRole::RemotePresetSignature,
-            identifier: "remote-preset-minisign-pubkey",
-            source_path: "src-tauri/src/presets/mod.rs -> MINISIGN_PUBLIC_KEY",
-            expected_usage: "Verifies remote preset payload signatures before JSON parsing.",
         },
     ]
 }

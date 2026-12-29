@@ -5086,7 +5086,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vane-dpi"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "futures",
@@ -5096,7 +5096,6 @@ dependencies = [
  "minisign-verify 0.2.5",
  "proptest",
  "rand 0.9.5",
- "regex",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

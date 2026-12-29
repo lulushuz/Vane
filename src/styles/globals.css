@@ -52,43 +52,6 @@ body {
   background: rgba(255, 255, 255, 0.2);
 }
 
-/* ==========================================================================
-   Window drag region (frameless window)
-   ========================================================================== */
-
-.titlebar-drag {
-  -webkit-app-region: drag;
-  app-region: drag;
-}
-
-.titlebar-no-drag {
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-}
-
-/* ==========================================================================
-   Utility classes
-   ========================================================================== */
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-.text-gradient {
-  background: linear-gradient(135deg, var(--color-accent-light), var(--color-accent));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
 @keyframes spin {
   from {
     transform: rotate(0deg);

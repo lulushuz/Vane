@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import styles from './CustomSelect.module.css';
 
@@ -6,6 +6,7 @@ export interface CustomSelectOption<T extends string> {
   value: T;
   label: string;
   description?: string;
+  icon?: ReactNode;
   disabled?: boolean;
 }
 
@@ -197,9 +198,12 @@ export function CustomSelect<T extends string>({
         onClick={() => (open ? setOpen(false) : openMenu(false))}
         onKeyDown={handleKeyDown}
       >
-        <span className={styles.triggerText}>
-          <strong>{selected ? selected.label : placeholder}</strong>
-          {selected?.description && <small>{selected.description}</small>}
+        <span className={styles.triggerMain}>
+          {selected?.icon && <span className={styles.optionIcon} aria-hidden="true">{selected.icon}</span>}
+          <span className={styles.triggerText}>
+            <strong>{selected ? selected.label : placeholder}</strong>
+            {selected?.description && <small>{selected.description}</small>}
+          </span>
         </span>
         <ChevronDown size={compact ? 14 : 17} className={styles.chevron} />
       </button>
@@ -222,9 +226,12 @@ export function CustomSelect<T extends string>({
               onMouseEnter={() => !option.disabled && setHighlightedIndex(idx)}
               onClick={() => selectIndex(idx)}
             >
-              <span>
-                <strong>{option.label}</strong>
-                {option.description && <small>{option.description}</small>}
+              <span className={styles.optionMain}>
+                {option.icon && <span className={styles.optionIcon} aria-hidden="true">{option.icon}</span>}
+                <span className={styles.optionText}>
+                  <strong>{option.label}</strong>
+                  {option.description && <small>{option.description}</small>}
+                </span>
               </span>
               {option.value === value && <Check size={compact ? 13 : 16} />}
             </button>

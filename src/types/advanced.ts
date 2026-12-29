@@ -9,14 +9,14 @@ export type DesyncMethod =
   | 'multisplit'
   | 'disorder'
   | 'multidisorder'
-  | 'hostfake'
+  | 'hostfakesplit'
   | 'fakedsplit'
+  | 'fakeddisorder'
   | 'destopt'
   | 'ipfrag1'
   | 'ipfrag2'
   | 'udplen'
-  | 'tamper'
-  | 'none';
+  | 'tamper';
 
 export type FoolingMethod =
   | 'badseq'

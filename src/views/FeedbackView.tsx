@@ -1,17 +1,68 @@
+import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { save } from '@tauri-apps/plugin-dialog';
 import { motion } from 'framer-motion';
-import { MessageSquare, Server, Code, ExternalLink } from 'lucide-react';
+import { MessageSquare, Server, Code, ExternalLink, FileDown } from 'lucide-react';
 import { useEngineStore } from '../store/engineStore';
+import { translations } from '../utils/translations';
+import { Toast } from '../components/Toast/Toast';
 import styles from './FeedbackView.module.css';
 
-const openUrl = (url: string) => {
-  invoke('open_url', { url }).catch((err) => {
-    console.error('Failed to open external URL:', err);
-  });
-};
+interface SupportBundleSummary {
+  fileName: string;
+  logCount: number;
+  hasCrashReport: boolean;
+}
 
 export function FeedbackView() {
   const language = useEngineStore((s) => s.language);
+  const t = translations[language];
+  const [toast, setToast] = useState<{ message: string | null; type: 'success' | 'error' }>({
+    message: null,
+    type: 'error',
+  });
+  const [isExporting, setIsExporting] = useState(false);
+
+  const openUrl = (url: string) => {
+    invoke('open_url', { url }).catch((err) => {
+      console.error('Failed to open external URL:', err);
+      setToast({
+        message: language === 'tr'
+          ? `Bağlantı açılamadı: ${err}`
+          : `Could not open link: ${err}`,
+        type: 'error',
+      });
+    });
+  };
+
+  const handleExportSupportBundle = async () => {
+    if (isExporting) return;
+    setIsExporting(true);
+    try {
+      const selectedPath = await save({
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+        defaultPath: 'vane-support-bundle.json',
+      });
+      if (!selectedPath) return;
+      const finalPath = selectedPath.toLowerCase().endsWith('.json')
+        ? selectedPath
+        : `${selectedPath}.json`;
+      const summary = await invoke<SupportBundleSummary>('export_support_bundle', {
+        filePath: finalPath,
+      });
+      setToast({
+        message: `${t.supportBundleSuccess}: ${summary.fileName}`,
+        type: 'success',
+      });
+    } catch (err) {
+      setToast({
+        message: `${t.supportBundleError}: ${String(err)}`,
+        type: 'error',
+      });
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   return (
     <motion.div
@@ -89,7 +140,35 @@ export function FeedbackView() {
             <ExternalLink size={14} /> {language === 'tr' ? 'Depoyu Görüntüle' : 'View Repository'}
           </button>
         </div>
+
+        {/* Diagnostics / Support Bundle */}
+        <div className={styles.card}>
+          <div className={styles.cardHeader}>
+            <div className={`${styles.iconWrapper} ${styles.githubIcon}`}>
+              <FileDown size={20} />
+            </div>
+            <div>
+              <h3 className={styles.cardTitle}>{t.supportBundleTitle}</h3>
+              <p className={styles.cardSubtitle}>{t.supportBundleSubtitle}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className={styles.actionBtn}
+            onClick={() => void handleExportSupportBundle()}
+            disabled={isExporting}
+          >
+            <FileDown size={14} /> {isExporting ? t.exporting : t.exportSupportBundle}
+          </button>
+        </div>
       </div>
+
+      <Toast
+        floating
+        message={toast.message}
+        type={toast.type}
+        onDismiss={() => setToast((prev) => ({ ...prev, message: null }))}
+      />
     </motion.div>
   );
 }

@@ -33,7 +33,7 @@ pub mod advanced_contract_tests;
 #[cfg(test)]
 pub mod binary_integrity_tests;
 #[cfg(test)]
-pub mod diagnostics_tests;
+pub mod command_integration_tests;
 #[cfg(test)]
 pub mod dns_tests;
 #[cfg(test)]
@@ -45,21 +45,13 @@ pub mod engine_tests;
 #[cfg(test)]
 pub mod ipc_tests;
 #[cfg(test)]
-pub mod kill_switch_tests;
-#[cfg(test)]
 pub mod launch_plan_tests;
-#[cfg(test)]
-pub mod lifecycle_tests;
 #[cfg(test)]
 pub mod linux_filter_tests;
 #[cfg(test)]
 pub mod loader_tests;
 #[cfg(test)]
-pub mod optimizer_session_tests;
-#[cfg(test)]
-pub mod optimizer_tests;
-#[cfg(test)]
-pub mod pattern_tests;
+pub mod p0_regression_tests;
 #[cfg(test)]
 pub mod pattern_transaction_tests;
 #[cfg(test)]
@@ -67,11 +59,7 @@ pub mod preset_pipeline_tests;
 #[cfg(test)]
 pub mod preset_tests;
 #[cfg(test)]
-pub mod process_tests;
-#[cfg(test)]
 pub mod remote_preset_tests;
-#[cfg(test)]
-pub mod reproducers;
 #[cfg(test)]
 pub mod runtime_config_tests;
 #[cfg(test)]

@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
-  "applicationVersion": "0.3.0",
+  "applicationVersion": "0.4.0",
   "artifacts": [
     {
       "id": "builtin-presets",
       "relativePath": "presets/builtin.json",
-      "size": 5141,
-      "sha256": "b7c0d604460a6d900b7ffbe7ff56d0cef187983d60dff3f3aa7c99d784960829",
+      "size": 5303,
+      "sha256": "9e9b349e5bffe780fde035d9d6ed5a7366a90e83c053cc4293eb48f134d2bc06",
       "required": true
     },
     {
       "id": "remote-presets-template",
       "relativePath": "presets/remote_template.json",
-      "size": 5589,
-      "sha256": "474de3b29a54d337def90ad21358e033274782b7888ee5edba0d796b610a38aa",
+      "size": 5761,
+      "sha256": "4aa398e63f544ba61f3de8ec06346c4564b8b945be4b9dff74828b8df5f84819",
       "required": true
     }
   ]

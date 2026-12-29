@@ -1,56 +1,163 @@
 .view {
-  padding: 16px;
+  padding: var(--space-4);
   overflow-y: auto;
   height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
   justify-content: flex-start;
+}
+
+.updateBanner {
+  background: var(--color-accent-dim);
+  border: 1px solid var(--color-border-accent);
+  border-radius: var(--radius-sm);
+  padding: 7px var(--space-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.updateText {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--color-accent-light);
+}
+
+.updateVersion {
+  color: var(--color-text-primary);
+}
+
+.updateActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.updateBtn {
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: var(--radius-xs);
+  border: none;
+  cursor: pointer;
+  background: var(--color-accent);
+  color: var(--color-text-primary);
+  transition: background var(--transition-fast), opacity var(--transition-fast);
+}
+
+.updateBtn:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+}
+
+.updateBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.updateCloseBtn {
+  background: transparent;
+  border: none;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.updateCloseBtn:hover:not(:disabled) {
+  color: var(--color-text-primary);
+}
+
+.updateCloseBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .infoCard {
   background: var(--color-bg-card);
   border: 1px solid var(--color-border);
-  border-radius: 10px;
-  padding: 16px;
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .cardTitle {
   font-size: 0.85rem;
   font-weight: 700;
   color: var(--color-text-primary);
-  margin-bottom: 4px;
+  margin: 0 0 var(--space-1) 0;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  opacity: 0.8;
+  opacity: 0.85;
+}
+
+.cardTitleInline {
+  margin-bottom: 0;
 }
 
 .infoRow {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: var(--space-3);
   font-size: 0.8rem;
   color: var(--color-text-secondary);
 }
 
+.rowLabel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .truncate {
-  max-width: 150px;
+  max-width: 260px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.mutedItalic {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.capitalize {
+  text-transform: capitalize;
+}
+
+.statusIndicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
 .activeText {
   color: var(--color-success);
-  font-weight: 600;
 }
 
 .inactiveText {
   color: var(--color-text-secondary);
-  font-weight: 600;
+}
+
+.statusDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+}
+
+.statusDotActive {
+  background: var(--color-success);
+  box-shadow: 0 0 6px var(--color-success);
 }
 
 .ipText {
@@ -62,7 +169,7 @@
   border: none;
   background: var(--color-bg-input);
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
 
 .ipText:focus-visible {
@@ -78,8 +185,183 @@
 .divider {
   height: 1px;
   background: var(--color-border);
-  margin: 4px 0;
-  opacity: 0.5;
+  margin: var(--space-1) 0;
+  opacity: 0.6;
+}
+
+.secondaryBtn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--color-border);
+  cursor: pointer;
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.secondaryBtn:hover:not(:disabled) {
+  background: var(--color-bg-card-hover);
+  border-color: var(--color-border-strong);
+  color: var(--color-text-primary);
+}
+
+.secondaryBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.spinIcon {
+  animation: spin 0.8s linear infinite;
+}
+
+.iconWarning {
+  color: var(--color-warning);
+}
+
+.iconSuccess {
+  color: var(--color-success);
+}
+
+.iconMuted {
+  color: var(--color-text-secondary);
+}
+
+.warningNote {
+  font-size: 10px;
+  color: var(--color-warning);
+  margin: var(--space-1) 0 0;
+  line-height: 1.4;
+}
+
+.errorNote {
+  font-size: 10px;
+  color: var(--color-error-light);
+  margin: var(--space-1) 0 0;
+}
+
+.targetsSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.targetsTitle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.targetsDesc {
+  font-size: 10px;
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+
+.targetsList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 96px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.targetItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--color-bg-input);
+  border: 1px solid var(--color-border);
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  font-size: 11px;
+}
+
+.targetText {
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+}
+
+.targetRemoveBtn {
+  background: transparent;
+  border: none;
+  color: var(--color-error-light);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.targetRemoveBtn:hover:not(:disabled) {
+  background: var(--color-error-dim);
+}
+
+.targetRemoveBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+
+.targetInputRow {
+  display: flex;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+
+.targetInput {
+  flex: 1;
+  background: var(--color-bg-input);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xs);
+  color: var(--color-text-primary);
+  padding: 5px 8px;
+  font-size: 11px;
+  outline: none;
+  transition: border-color var(--transition-fast);
+}
+
+.targetInput:focus {
+  border-color: var(--color-accent);
+}
+
+.targetInput:disabled {
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+
+.targetAddBtn {
+  background: var(--color-accent-dim);
+  color: var(--color-accent-light);
+  border: 1px solid var(--color-border-accent);
+  border-radius: var(--radius-xs);
+  padding: 0 10px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--transition-fast), opacity var(--transition-fast);
+}
+
+.targetAddBtn:hover:not(:disabled) {
+  background: var(--color-accent);
+  color: var(--color-text-primary);
+}
+
+.targetAddBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.languageRow {
+  margin-top: var(--space-1);
 }
 
 .languageSelect {

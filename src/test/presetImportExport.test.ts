@@ -35,42 +35,6 @@ describe('Test Group I — Preset Import/Export Characterization', () => {
     }
   });
 
-  it('I-02: characterizes default export file format (.vane canonical extension)', () => {
-    const defaultExportName = 'vane-preset-custom.vane';
-    expect(defaultExportName.endsWith('.vane')).toBe(true);
-  });
-
-  it('I-03: verifies export_preset IPC command payload formatting with .vane extension', async () => {
-    const preset = {
-      id: 'p-1',
-      label: 'Test Preset',
-      description: 'Desc',
-      args: ['--wf-tcp=80,443'],
-      isCustom: true,
-    };
-
-    await (mockIpc.handleInvoke('export_preset', {
-      filePath: 'C:/presets/my-preset.vane',
-      content: JSON.stringify(preset, null, 2),
-    }));
-
-    const call = mockIpc.getCallsForCommand('export_preset').pop();
-    expect(call?.payload?.filePath).toBe('C:/presets/my-preset.vane');
-    expect(JSON.parse(call?.payload?.content)).toEqual(preset);
-  });
-
-  it('I-04: verifies export_preset rejects non-.vane export extensions (R-02 resolved)', async () => {
-    mockIpc.registerError('export_preset', 'Preset exports must use the .vane extension.');
-
-    await expect(
-      mockIpc.handleInvoke('export_preset', {
-        filePath: 'C:/presets/my-preset.json',
-        content: '{}',
-      }),
-    ).rejects.toBe('Preset exports must use the .vane extension.');
-  });
-
-
   it('I-05: imports valid JSON preset object', () => {
     const validJson = {
       label: 'Valid Preset',
@@ -219,6 +183,41 @@ describe('M4.4 — Import sanitization, built-in ID collision guard, and non-blo
     expect(
       resolveSafeCustomPresetId('Default', builtinPresets as Array<{ id: string; isCustom: boolean }>),
     ).toBe('default-custom');
+  });
+
+  it('disambiguates custom preset ID collisions instead of overwriting existing profiles', () => {
+    const existing = [
+      { id: 'my-profile', isCustom: true },
+    ];
+    expect(resolveSafeCustomPresetId('My Profile', existing)).toBe('my-profile-custom');
+    expect(
+      resolveSafeCustomPresetId('My Profile', [
+        ...existing,
+        { id: 'my-profile-custom', isCustom: true },
+      ]),
+    ).toBe('my-profile-custom-2');
+  });
+
+  it('rejects error-level parser diagnostics on import while stripping warning-only unsupported flags', () => {
+    const conflict = prepareImportedPreset(
+      {
+        label: 'Conflict TTL',
+        args: ['--wf-tcp=443', '--dpi-desync=fake', '--dpi-desync-autottl', '--dpi-desync-ttl=5'],
+      },
+      caps,
+      [],
+    );
+    expect(conflict.ok).toBe(false);
+
+    const malformed = prepareImportedPreset(
+      {
+        label: 'Bad TTL',
+        args: ['--wf-tcp=443', '--dpi-desync=fake', '--dpi-desync-ttl=abc'],
+      },
+      caps,
+      [],
+    );
+    expect(malformed.ok).toBe(false);
   });
 
   it('contains zero blocking window.confirm or alert calls in live src/ and enforces accept=".vane,.json"', () => {

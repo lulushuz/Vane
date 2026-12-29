@@ -253,4 +253,30 @@ describe('M6.1 — Capability-Driven Advanced UI & Legacy Contract Removal (ARCH
     );
     expect(foolingHtml).toBe('');
   });
+
+  it('matches all cross-language fixtures in src-tauri/fixtures/advanced/*.json', () => {
+    const fixturesDir = path.resolve(__dirname, '../../src-tauri/fixtures/advanced');
+    const files = fs.readdirSync(fixturesDir).filter((name) => name.endsWith('.json')).sort();
+    expect(files.length).toBeGreaterThanOrEqual(8);
+
+    for (const file of files) {
+      const spec = JSON.parse(fs.readFileSync(path.join(fixturesDir, file), 'utf8')) as {
+        name: string;
+        platform: string;
+        inputArgs: string[];
+        valid: boolean;
+        expectedCanonicalArgs: string[];
+      };
+      const parsed = parseAdvancedArguments(spec.inputArgs, mockCapabilities);
+      const validated = validateAdvancedConfig(parsed.candidate, mockCapabilities);
+      const accepted = validated.valid && parsed.diagnostics.length === 0;
+      expect(accepted, `Fixture ${spec.name} validity mismatch`).toBe(spec.valid);
+      if (spec.valid && validated.valid) {
+        const serialized = serializeVerifiedAdvancedConfig(validated.config);
+        expect([...serialized].sort(), `Fixture ${spec.name} canonical args mismatch`).toEqual(
+          [...spec.expectedCanonicalArgs].sort(),
+        );
+      }
+    }
+  });
 });

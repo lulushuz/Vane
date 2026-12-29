@@ -37,7 +37,7 @@ vi.mock('framer-motion', () => ({
 
 import { translations } from '../utils/translations';
 import { formatSpeed } from '../views/LogView';
-import { Toggle } from '../components/advanced/ui/Toggle';
+import { Toggle } from '../components/Toggle/Toggle';
 import { SafetyCard } from '../components/advanced/cards/SafetyCard';
 import { EvasionFoolingCard } from '../components/advanced/cards/EvasionFoolingCard';
 import { HomeView } from '../views/HomeView';
@@ -144,11 +144,9 @@ describe('M5.2 — UI Component Bugs, Accessibility, Exit Animations & i18n Pari
     expect(toggleHtml).toContain('aria-checked="true"');
     expect(toggleHtml).toContain('aria-label="Sample switch"');
 
-    const dnsCss = readSrc('views/DnsView.module.css');
-    const switchRule = dnsCss.match(/\.switchInput\s*\{[^}]*\}/);
-    expect(switchRule).not.toBeNull();
-    expect(switchRule![0]).not.toContain('display: none');
-    expect(dnsCss).toContain('.switchInput:focus-visible + .switchLabel');
+    const dnsSource = readSrc('views/DnsView.tsx');
+    expect(dnsSource).toContain('<Toggle');
+    expect(dnsSource).not.toContain('type="checkbox"');
 
     const globalsCss = readSrc('styles/globals.css');
     expect(globalsCss).toContain('@keyframes spin');
@@ -157,10 +155,13 @@ describe('M5.2 — UI Component Bugs, Accessibility, Exit Animations & i18n Pari
     expect(settingsSource).not.toMatch(/<div className=\{styles\.controlBtn\}/);
     expect(settingsSource).toContain('aria-current=');
 
+    const customSelectSource = readSrc('components/CustomSelect/CustomSelect.tsx');
+    expect(customSelectSource).toContain('role="listbox"');
+    expect(customSelectSource).toContain('role="option"');
+    expect(customSelectSource).toContain("event.key === 'Escape'");
+
     const dropdownSource = readSrc('components/advanced/bars/PresetDropdown.tsx');
-    expect(dropdownSource).toContain('role="listbox"');
-    expect(dropdownSource).toContain('role="option"');
-    expect(dropdownSource).toContain("event.key === 'Escape'");
+    expect(dropdownSource).toContain('<CustomSelect');
 
     const foolingSource = readSrc('components/advanced/cards/EvasionFoolingCard.tsx');
     expect(foolingSource).not.toContain(".replace('Sends'");

@@ -319,10 +319,19 @@ mod tests {
 
     #[test]
     fn no_sysctl_invocations_remain_in_forwarder_or_command_runner() {
-        let forwarder = include_str!("../../dns/forwarder.rs");
+        let forwarder_sources = [
+            include_str!("../../dns/forwarder/mod.rs"),
+            include_str!("../../dns/forwarder/server.rs"),
+            include_str!("../../dns/forwarder/doh.rs"),
+            include_str!("../../dns/forwarder/dot.rs"),
+            include_str!("../../dns/forwarder/cache.rs"),
+            include_str!("../../dns/forwarder/adblock.rs"),
+        ];
         let command = include_str!("command.rs");
-        assert!(!forwarder.contains("sysctl"));
-        assert!(!forwarder.contains("ip_unprivileged_port_start"));
+        for source in forwarder_sources {
+            assert!(!source.contains("sysctl"));
+            assert!(!source.contains("ip_unprivileged_port_start"));
+        }
         assert!(!command.contains("\"sysctl\""));
     }
 

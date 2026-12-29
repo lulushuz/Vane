@@ -112,12 +112,13 @@ describe('Test Group K — Hydration and Persisted State Characterization', () =
     resetStoreToDefaults();
   });
 
-  it('K-01: returns default initial state when no persisted settings exist', () => {
-    const state = useEngineStore.getState();
-    expect(state.activePresetId).toBe('default');
-    expect(state.bypassMode).toBe('all');
-    expect(state.dnsProtocol).toBe('doh');
-    expect(state.killSwitch).toBe(false);
+  it('K-01: migratePersistedEngineState returns safe defaults for empty persisted object', () => {
+    const migrated = migratePersistedEngineState({});
+    expect(migrated.activePresetId).toBeUndefined();
+    expect(migrated.bypassMode).toBeUndefined();
+    expect(migrated.dnsForwarderEnabled).toBeUndefined();
+    expect('dnsForwarderEnabled' in migrated).toBe(false);
+    expect(migrated.advancedConfigSchemaVersion).toBeGreaterThanOrEqual(1);
   });
 
   it('K-02: restores valid persisted state correctly', () => {
@@ -137,16 +138,19 @@ describe('Test Group K — Hydration and Persisted State Characterization', () =
     });
   });
 
-  it('K-03: verifies session fields and dnsForwarderEnabled are omitted from persistent storage while schema version is persisted', () => {
+  it('K-03: persists only UI-only preferences while runtime fields remain Rust-owned', () => {
     const persistOpts = (useEngineStore.persist as any).getOptions();
     const partialState = persistOpts.partialize(useEngineStore.getState());
 
     expect(persistOpts.version).toBe(2);
+    expect(Object.keys(partialState).sort()).toEqual(['advancedConfigSchemaVersion', 'language']);
     expect(partialState.advancedConfigSchemaVersion).toBe(2);
     expect(partialState.dnsForwarderEnabled).toBeUndefined();
+    expect(partialState.killSwitch).toBeUndefined();
+    expect(partialState.dnsProtocol).toBeUndefined();
+    expect(partialState.activePresetId).toBeUndefined();
     expect(partialState.status).toBeUndefined();
     expect(partialState.logs).toBeUndefined();
-    expect(partialState.activeTab).toBeUndefined();
     expect(partialState.dnsSynced).toBeUndefined();
     expect(partialState.hasHydrated).toBeUndefined();
     expect(partialState.persistenceError).toBeUndefined();

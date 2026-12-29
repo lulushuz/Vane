@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
-import { Activity, Radio } from 'lucide-react';
+import { Activity, ArrowDown, ArrowUp, Radio } from 'lucide-react';
 import { translations } from '../utils/translations';
 import { motion } from 'framer-motion';
 import styles from './LogView.module.css';
@@ -17,7 +17,7 @@ export function formatSpeed(bytesPerSec: number): string {
   return `${parseFloat((bytesPerSec / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
 }
 
-export function LogView() {
+export function LogView({ isActive = true }: { isActive?: boolean }) {
   const { logs, clearLogs, language } = useEngineStore(
     useShallow((s) => ({
       logs: s.logs,
@@ -34,9 +34,14 @@ export function LogView() {
   // Internet Speed Graph State (Rx: Download, Tx: Upload)
   const [rxData, setRxData] = useState<number[]>(new Array(30).fill(0));
   const [txData, setTxData] = useState<number[]>(new Array(30).fill(0));
-  const prevNetBytesRef = useRef<{ rx: number; tx: number } | null>(null);
+  const prevNetSampleRef = useRef<{ rx: number; tx: number; ts: number } | null>(null);
 
   useEffect(() => {
+    if (!isActive) {
+      prevNetSampleRef.current = null;
+      return;
+    }
+
     // 1. Setup DNS Activity listener
     let active = true;
     let dnsUnlisten: (() => void) | null = null;
@@ -62,14 +67,16 @@ export function LogView() {
       try {
         const bytes = await invoke<[number, number]>('get_network_stats');
         const [rx, tx] = bytes;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
         let currentRxSpeed = 0;
         let currentTxSpeed = 0;
-        if (prevNetBytesRef.current !== null) {
-          currentRxSpeed = Math.max(0, rx - prevNetBytesRef.current.rx);
-          currentTxSpeed = Math.max(0, tx - prevNetBytesRef.current.tx);
+        if (prevNetSampleRef.current !== null) {
+          const dtSec = Math.max(0.25, (now - prevNetSampleRef.current.ts) / 1000);
+          currentRxSpeed = Math.max(0, (rx - prevNetSampleRef.current.rx) / dtSec);
+          currentTxSpeed = Math.max(0, (tx - prevNetSampleRef.current.tx) / dtSec);
         }
-        prevNetBytesRef.current = { rx, tx };
+        prevNetSampleRef.current = { rx, tx, ts: now };
 
         if (active) {
           // Update internet speed data (Download & Upload)
@@ -97,7 +104,7 @@ export function LogView() {
       clearInterval(interval);
       if (dnsUnlisten) dnsUnlisten();
     };
-  }, []);
+  }, [isActive]);
 
   // Helpers to format graphs
   const renderChart = (data: number[], color: string, gradId: string, isSpeed: boolean) => {
@@ -117,7 +124,7 @@ export function LogView() {
 
     return (
       <div className={styles.chartWrapper}>
-        <svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" style={{ display: 'block' }}>
+        <svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className={styles.chartSvg}>
           <defs>
             <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={color} stopOpacity="0.25" />
@@ -154,7 +161,7 @@ export function LogView() {
 
     return (
       <div className={styles.chartWrapper}>
-        <svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" style={{ display: 'block' }}>
+        <svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className={styles.chartSvg}>
           <defs>
             <linearGradient id="rxGrad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#10b981" stopOpacity="0.2" />
@@ -215,9 +222,9 @@ export function LogView() {
               <Radio size={14} className={styles.netIcon} />
               <span>{t.networkSpeed}</span>
             </div>
-            <div style={{ display: 'flex', gap: 8, fontSize: 10 }}>
-              <span style={{ color: 'var(--color-success)', fontWeight: 600 }}>↓ {formatSpeed(currentRx)}</span>
-              <span style={{ color: 'var(--color-accent)', fontWeight: 600 }}>↑ {formatSpeed(currentTx)}</span>
+            <div className={styles.speedLegend}>
+              <span className={styles.rxSpeed}><ArrowDown size={11} aria-hidden="true" /> {formatSpeed(currentRx)}</span>
+              <span className={styles.txSpeed}><ArrowUp size={11} aria-hidden="true" /> {formatSpeed(currentTx)}</span>
             </div>
           </div>
           {renderSpeedChart(rxData, txData)}

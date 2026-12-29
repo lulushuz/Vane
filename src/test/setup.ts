@@ -1,10 +1,12 @@
 if (typeof window === 'undefined') {
-  (globalThis as any).window = globalThis;
+  (globalThis as Record<string, unknown>).window = globalThis;
 }
-if (!(globalThis as any).window.__TAURI_INTERNALS__) {
-  (globalThis as any).window.__TAURI_INTERNALS__ = {
-    invoke: (cmd: string, args: any) =>
-      (globalThis as any).__mockIpc?.handleInvoke(cmd, args) ?? Promise.resolve(null),
+const win = window as unknown as Record<string, unknown>;
+if (!win.__TAURI_INTERNALS__) {
+  win.__TAURI_INTERNALS__ = {
+    invoke: (cmd: string, args: unknown) =>
+      (globalThis as unknown as { __mockIpc?: { handleInvoke: (c: string, a: unknown) => Promise<unknown> } })
+        .__mockIpc?.handleInvoke(cmd, args) ?? Promise.resolve(null),
     plugins: {},
   };
 }

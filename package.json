@@ -2,7 +2,7 @@
   "name": "vane-dpi",
   "private": true,
   "license": "GPL-3.0-only",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -23,10 +23,13 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.4",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
     "@types/node": "^25.6.0",
     "@types/react": "^18",
     "@types/react-dom": "^18",
     "@vitejs/plugin-react": "^6.0.1",
+    "jsdom": "^31.3.0",
     "typescript": "^5",
     "vite": "^8.3.5",
     "vitest": "^5.0.5"

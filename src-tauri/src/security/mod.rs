@@ -1,21 +1,12 @@
-#![allow(unused_imports)]
-
 pub(crate) mod artifact_integrity;
 pub(crate) mod artifact_manifest;
 pub(crate) mod artifact_path;
+#[cfg(test)]
 pub(crate) mod supply_chain;
 pub(crate) mod system_bin;
 
 pub(crate) use artifact_integrity::{
-    ArtifactFileIdentity, ArtifactIntegrityError, ArtifactIntegrityStatusDto,
-    ArtifactIntegrityVerifier, Sha256ArtifactIntegrityVerifier, VerifiedArtifactGroup,
-    VerifiedBinaryArtifact,
+    ArtifactIntegrityError, ArtifactIntegrityStatusDto, ArtifactIntegrityVerifier,
+    Sha256ArtifactIntegrityVerifier,
 };
-pub(crate) use artifact_manifest::{
-    ArtifactId, ArtifactPlatform, ArtifactRole, NativeArtifactEntry, NativeArtifactManifest,
-    SafeRelativeArtifactPath, Sha256Digest,
-};
-pub(crate) use supply_chain::{
-    get_public_key_role_mappings, verify_content_artifacts, PublicKeyRole, PublicKeyRoleMapping,
-    VerifiedContentArtifact,
-};
+pub(crate) use artifact_manifest::ArtifactPlatform;

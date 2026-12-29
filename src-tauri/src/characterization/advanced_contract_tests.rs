@@ -10,7 +10,6 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    #[allow(dead_code)]
     #[derive(Debug, Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct FixtureSpec {
@@ -56,6 +55,12 @@ mod tests {
             let spec: FixtureSpec =
                 serde_json::from_str(&content).expect("Failed to parse fixture JSON");
 
+            let platform = match spec.platform.as_str() {
+                "windows" => EnginePlatform::Windows,
+                "linux" => EnginePlatform::Linux,
+                other => panic!("Unsupported fixture platform '{other}' in {}", spec.name),
+            };
+
             let preset = Preset {
                 id: spec.name.clone(),
                 label: spec.name.clone(),
@@ -74,6 +79,31 @@ mod tests {
                     "Fixture '{}' was expected to be valid, got: {:?}",
                     spec.name,
                     res.err()
+                );
+                let plan = build_engine_launch_plan(EngineLaunchInput {
+                    preset: &preset,
+                    platform,
+                    executable: if platform == EnginePlatform::Windows {
+                        PathBuf::from("C:\\bin\\winws.exe")
+                    } else {
+                        PathBuf::from("/usr/bin/nfqws")
+                    },
+                    bypass: LaunchBypassInput {
+                        mode: LaunchBypassMode::All,
+                        domain_list: String::new(),
+                        hostlist_path: None,
+                        kill_switch: false,
+                    },
+                })
+                .expect("valid fixture must build launch plan");
+                let mut actual_sorted = plan.final_arguments.clone();
+                let mut expected_sorted = spec.expected_canonical_args.clone();
+                actual_sorted.sort();
+                expected_sorted.sort();
+                assert_eq!(
+                    actual_sorted, expected_sorted,
+                    "Canonical arguments mismatch for fixture '{}'",
+                    spec.name
                 );
             } else {
                 assert!(

@@ -1,8 +1,7 @@
 #[cfg(test)]
 mod tests {
     use crate::platform::linux::{
-        build_linux_filter_plan, render_iptables_step_args, render_nftables_batch,
-        render_nftables_cleanup, FakeLinuxFirewallExecutor, LinuxFilterIntent,
+        build_linux_filter_plan, FakeLinuxFirewallExecutor, LinuxFilterIntent,
         LinuxFirewallBackend, LinuxFirewallExecutor, LinuxHostlistMode, LinuxPlatformCapabilities,
         LinuxRuleOwnership, PersistedLinuxFilterMetadata, PortRange,
     };
@@ -132,20 +131,11 @@ mod tests {
 
         assert_eq!(plan.backend, LinuxFirewallBackend::Nftables);
         assert_eq!(plan.queue_number, 200);
-        assert!(plan.ownership.table_name.contains("vane_tbl_inst-123"));
+        assert!(plan
+            .ownership
+            .table_name
+            .starts_with("vane_tbl_inst-123_g1"));
         assert!(plan.ownership.chain_name.contains("vane_chn_instance_g1"));
-
-        let batch = render_nftables_batch(&plan);
-        assert!(batch.contains("add table ip vane_tbl_inst-123"));
-        assert!(batch.contains("add chain ip vane_tbl_inst-123 vane_chn_instance_g1"));
-        assert!(batch.contains("dport { 80, 443 } queue num 200"));
-        assert!(batch.contains("dport { 443 } queue num 200"));
-
-        let cleanup = render_nftables_cleanup(&plan);
-        assert_eq!(
-            cleanup,
-            format!("delete table ip {}\n", plan.ownership.table_name)
-        );
     }
 
     #[test]
@@ -163,13 +153,7 @@ mod tests {
 
         assert_eq!(plan.backend, LinuxFirewallBackend::Iptables);
         assert_eq!(plan.apply_steps.len(), 3);
-
-        let (cmd, args) = render_iptables_step_args(&plan.apply_steps[1]).unwrap();
-        assert_eq!(cmd, "iptables");
-        assert!(args.iter().any(|a: &String| a == "--comment"));
-        assert!(args
-            .iter()
-            .any(|a: &String| a.contains("Vane DPI inst=inst-123")));
+        assert!(plan.ownership.table_name.ends_with("_g2"));
     }
 
     #[test]
@@ -204,6 +188,7 @@ mod tests {
             table_name: ownership.table_name.clone(),
             chain_name: ownership.chain_name.clone(),
             created_at: "1700000000".into(),
+            engine_pid: None,
         };
 
         let json = serde_json::to_string(&meta).unwrap();

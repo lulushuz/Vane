@@ -1,6 +1,6 @@
 import { Shield } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
-import { Toggle } from '../ui/Toggle';
+import { Toggle } from '../../Toggle/Toggle';
 import { NumberInput } from '../ui/NumberInput';
 import { useEngineStore } from '../../../store/engineStore';
 import type { AdvancedCapabilities, AdvancedConfigCandidate } from '../../../types/advanced';
@@ -65,6 +65,7 @@ export function PacketTrafficCard({ config: c, capabilities, update }: Props) {
               value={c.ttlValue ?? 0}
               min={0}
               max={255}
+              ariaLabel={isTr ? 'Sahte TTL (Fake TTL)' : 'Fake TTL'}
               onChange={(v) => {
                 if (v <= 0) {
                   update('ttlMode', 'default');
@@ -88,6 +89,7 @@ export function PacketTrafficCard({ config: c, capabilities, update }: Props) {
               value={c.repeats ?? 0}
               min={0}
               max={20}
+              ariaLabel={isTr ? 'Tekrarlama Sayısı (Repeats)' : 'Desync Repeats'}
               onChange={(v) => update('repeats', v <= 0 ? undefined : v)}
             />
           </div>
@@ -103,6 +105,7 @@ export function PacketTrafficCard({ config: c, capabilities, update }: Props) {
               value={Number.isFinite(parsedWindowSize) ? parsedWindowSize : 0}
               min={0}
               max={65535}
+              ariaLabel={isTr ? 'TCP Pencere Boyutu' : 'TCP Receiver Window'}
               onChange={(v) => update('windowSize', v <= 0 ? undefined : String(v))}
             />
           </div>

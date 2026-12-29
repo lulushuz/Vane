@@ -349,10 +349,11 @@ append_iptables_multiport_rules() {
 
 apply_filter_iptables_family() {
   tool="$1"
-  chain="$2"
-  qnum="$3"
-  tcp_csv="$4"
-  udp_csv="$5"
+  family="$2"
+  chain="$3"
+  qnum="$4"
+  tcp_csv="$5"
+  udp_csv="$6"
   comment="Vane DPI ${chain}"
 
   ensure_iptables_chain "$tool" mangle "$chain"
@@ -360,6 +361,17 @@ apply_filter_iptables_family() {
     set -e
     "$tool" -w -t mangle -A "$chain" -o lo -j RETURN
     "$tool" -w -t mangle -A "$chain" -m mark --mark 0x40000000/0x40000000 -j ACCEPT
+    if [ "$family" = "ip" ]; then
+      for doh_ip in 1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4; do
+        "$tool" -w -t mangle -A "$chain" -d "$doh_ip" -p tcp --dport 443 -j RETURN
+        "$tool" -w -t mangle -A "$chain" -d "$doh_ip" -p tcp --dport 853 -j RETURN
+      done
+    else
+      for doh_ip in 2606:4700:4700::1111 2606:4700:4700::1001 2001:4860:4860::8888 2001:4860:4860::8844; do
+        "$tool" -w -t mangle -A "$chain" -d "$doh_ip" -p tcp --dport 443 -j RETURN
+        "$tool" -w -t mangle -A "$chain" -d "$doh_ip" -p tcp --dport 853 -j RETURN
+      done
+    fi
     if ! is_empty_ports "$tcp_csv"; then
       append_iptables_multiport_rules "$tool" "$chain" tcp "$tcp_csv" "$qnum" "$comment"
     fi
@@ -407,6 +419,7 @@ flush table ip ${table}
 add chain ip ${table} ${chain} { type filter hook output priority mangle; policy accept; }
 add rule ip ${table} ${chain} oifname \"lo\" return
 add rule ip ${table} ${chain} meta mark & 0x40000000 != 0 accept
+add rule ip ${table} ${chain} ip daddr { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4 } tcp dport { 443, 853 } return
 "
     if ! is_empty_ports "$tcp_csv"; then
       nft_tcp="$(format_nft_ports "$tcp_csv")"
@@ -424,6 +437,7 @@ flush table ip6 ${table}
 add chain ip6 ${table} ${chain} { type filter hook output priority mangle; policy accept; }
 add rule ip6 ${table} ${chain} oifname \"lo\" return
 add rule ip6 ${table} ${chain} meta mark & 0x40000000 != 0 accept
+add rule ip6 ${table} ${chain} ip6 daddr { 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844 } tcp dport { 443, 853 } return
 "
       if ! is_empty_ports "$tcp_csv"; then
         nft_tcp="$(format_nft_ports "$tcp_csv")"
@@ -439,10 +453,10 @@ add rule ip6 ${table} ${chain} meta mark & 0x40000000 != 0 accept
     run_nft_batch "$batch"
   else
     ipt_bin="$(command -v iptables)" || die "iptables binary not found"
-    apply_filter_iptables_family "$ipt_bin" "$chain" "$qnum" "$tcp_csv" "$udp_csv"
+    apply_filter_iptables_family "$ipt_bin" "ip" "$chain" "$qnum" "$tcp_csv" "$udp_csv"
     if [ "$use_ipv6" -eq 1 ] && command -v ip6tables >/dev/null 2>&1; then
       ip6t_bin="$(command -v ip6tables)"
-      if ! apply_filter_iptables_family "$ip6t_bin" "$chain" "$qnum" "$tcp_csv" "$udp_csv"; then
+      if ! apply_filter_iptables_family "$ip6t_bin" "ip6" "$chain" "$qnum" "$tcp_csv" "$udp_csv"; then
         clean_iptables_chain "$ipt_bin" mangle "$chain" || true
         die "ip6tables filter-apply failed; rolled back iptables chain"
       fi
@@ -513,8 +527,8 @@ cmd_killswitch_apply() {
     batch="add table ip ${table}
 flush table ip ${table}
 add chain ip ${table} ${table} { type filter hook output priority filter; policy accept; }
-add rule ip ${table} ${table} ip daddr 127.0.0.1 udp dport 53 accept
-add rule ip ${table} ${table} ip daddr 127.0.0.1 tcp dport 53 accept
+add rule ip ${table} ${table} ip daddr 127.0.0.0/8 udp dport 53 accept
+add rule ip ${table} ${table} ip daddr 127.0.0.0/8 tcp dport 53 accept
 add rule ip ${table} ${table} udp dport 53 drop comment \"Vane DNS KillSwitch rev=${rev}\"
 add rule ip ${table} ${table} tcp dport 53 drop comment \"Vane DNS KillSwitch rev=${rev}\"
 "
@@ -531,7 +545,7 @@ add rule ip6 ${table} ${table} tcp dport 53 drop comment \"Vane DNS KillSwitch r
     run_nft_batch "$batch"
   else
     ipt_bin="$(command -v iptables)" || die "iptables binary not found"
-    apply_killswitch_iptables_family "$ipt_bin" "$table" "127.0.0.1" "$rev"
+    apply_killswitch_iptables_family "$ipt_bin" "$table" "127.0.0.0/8" "$rev"
     if ipv6_kernel_enabled && command -v ip6tables >/dev/null 2>&1; then
       ip6t_bin="$(command -v ip6tables)"
       if ! apply_killswitch_iptables_family "$ip6t_bin" "$table" "::1" "$rev"; then

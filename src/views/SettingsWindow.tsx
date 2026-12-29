@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { LayoutDashboard, Scroll, DatabaseZap, FlaskConical, LifeBuoy, Layers } from 'lucide-react';
 import { HomeView } from './HomeView';
@@ -11,6 +11,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog/ConfirmDialog';
 import { Toast } from '../components/Toast/Toast';
 import { useShallow } from 'zustand/react/shallow';
 import { useEngineStore } from '../store/engineStore';
+import { ipcSyncCoordinator } from '../services/ipcSyncCoordinator';
 import { translations } from '../utils/translations';
 import styles from './SettingsWindow.module.css';
 
@@ -28,23 +29,59 @@ export function SettingsWindow() {
     })),
   );
 
-  const appWindow = getCurrentWebviewWindow();
+  const appWindow = useMemo(() => getCurrentWebviewWindow(), []);
+  const advancedDirtyRef = useRef(advancedDirty);
+  const forceCloseRef = useRef(false);
+  advancedDirtyRef.current = advancedDirty;
+
+  useEffect(() => {
+    let active = true;
+    let unlistenFn: (() => void) | null = null;
+    appWindow
+      .onCloseRequested((event) => {
+        if (advancedDirtyRef.current && !forceCloseRef.current) {
+          event.preventDefault();
+          setShowCloseConfirm(true);
+          return;
+        }
+        ipcSyncCoordinator.flushPendingSyncs();
+      })
+      .then((unlisten) => {
+        if (!active) {
+          unlisten();
+        } else {
+          unlistenFn = unlisten;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unlistenFn) unlistenFn();
+    };
+  }, [appWindow]);
+
   const closeWindow = async () => {
     if (advancedDirty) {
       setShowCloseConfirm(true);
       return;
     }
     try {
+      ipcSyncCoordinator.flushPendingSyncs();
+      forceCloseRef.current = true;
       await appWindow.close();
     } catch (err) {
+      forceCloseRef.current = false;
       console.error('Failed to close settings window:', err);
     }
   };
   const confirmCloseWindow = async () => {
     setShowCloseConfirm(false);
     try {
+      ipcSyncCoordinator.flushPendingSyncs();
+      forceCloseRef.current = true;
       await appWindow.close();
     } catch (err) {
+      forceCloseRef.current = false;
       console.error('Failed to close settings window:', err);
     }
   };
@@ -147,14 +184,10 @@ export function SettingsWindow() {
                 onClick={() => handleTabChange(tab.id as SettingsTab)}
               >
                 <div className={styles.activeIndicator} />
-                <div style={{ position: 'relative' }}>
+                <div className={styles.navIconWrap}>
                   <IconComponent className={styles.icon} size={22} strokeWidth={1.5} />
                   {isAdvanced && advancedDirty && (
-                    <div style={{
-                      position: 'absolute', top: -3, right: -3,
-                      width: 8, height: 8, borderRadius: '50%',
-                      background: 'var(--color-warning)',
-                    }} />
+                    <div className={styles.dirtyDot} />
                   )}
                 </div>
                 <span className={styles.label}>{tab.label}</span>
@@ -163,7 +196,7 @@ export function SettingsWindow() {
           })}
 
           {/* Esnek Boşluk */}
-          <div style={{ flex: 1 }} />
+          <div className={styles.sidebarSpacer} />
 
           {/* ─ Alt Grup ─ */}
           {bottomTabs.map((tab) => {
@@ -193,7 +226,7 @@ export function SettingsWindow() {
             )}
             {visitedTabs.has('connection') && (
               <div style={{ display: activeTab === 'connection' ? 'contents' : 'none' }}>
-                <LogView />
+                <LogView isActive={activeTab === 'connection'} />
               </div>
             )}
             {visitedTabs.has('dns') && (
@@ -236,6 +269,7 @@ export function SettingsWindow() {
       />
 
       <Toast
+        floating
         message={unsavedNotice}
         type="warning"
         onDismiss={() => setUnsavedNotice(null)}

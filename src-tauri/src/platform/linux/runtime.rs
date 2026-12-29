@@ -13,19 +13,6 @@ pub struct LinuxFilterGuard {
     drop_cleanup_skipped: bool,
 }
 
-fn compensate_metadata_failure(
-    executor: &dyn LinuxFirewallExecutor,
-    plan: &LinuxFilterPlan,
-    metadata_error: String,
-) -> LinuxPlatformError {
-    match executor.remove(plan) {
-        Ok(()) => LinuxPlatformError::MetadataFailure(metadata_error),
-        Err(cleanup_error) => LinuxPlatformError::PartialApplyRollbackFailed(format!(
-            "metadata_failure=({metadata_error}); firewall_cleanup_failure=({cleanup_error})"
-        )),
-    }
-}
-
 fn remove_committed(
     executor: &dyn LinuxFirewallExecutor,
     plan: &LinuxFilterPlan,
@@ -52,7 +39,10 @@ impl LinuxFilterGuard {
         fingerprint: &str,
     ) -> Result<Self, LinuxPlatformError> {
         let capabilities = crate::platform::linux::probe_linux_capabilities()?;
-        if !capabilities.has_required_privileges {
+        #[cfg(target_os = "linux")]
+        if !crate::platform::linux::helper::is_any_verified_net_helper_installed()
+            || !crate::platform::linux::capabilities::is_staged_nfqws_verified_and_capable()
+        {
             crate::platform::linux::capabilities::ensure_linux_capabilities(app)?;
         }
         // Construct executor after helper bootstrap so first-run launches immediately use batched typed helper mode.
@@ -77,15 +67,15 @@ impl LinuxFilterGuard {
             queue,
         );
         let plan = build_linux_filter_plan(ownership, &intent, &capabilities);
-        executor.apply(&plan)?;
         let backend = match plan.backend {
             LinuxFirewallBackend::Nftables => "nftables",
             LinuxFirewallBackend::Iptables => "iptables",
         };
-        if let Err(error) =
-            crate::platform::linux::save_linux_filter_metadata(app, &plan.ownership, backend)
-        {
-            return Err(compensate_metadata_failure(executor.as_ref(), &plan, error));
+        crate::platform::linux::save_linux_filter_metadata(app, &plan.ownership, backend)
+            .map_err(LinuxPlatformError::MetadataFailure)?;
+        if let Err(apply_error) = executor.apply(&plan) {
+            let _ = crate::platform::linux::clear_linux_filter_metadata(app);
+            return Err(apply_error);
         }
         Ok(Self {
             app: app.clone(),
@@ -190,7 +180,7 @@ fn queue_in_use(_queue: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{compensate_metadata_failure, deterministic_queue, remove_committed};
+    use super::{deterministic_queue, remove_committed};
     use crate::platform::linux::{
         build_linux_filter_plan, LinuxFilterIntent, LinuxFirewallExecutor, LinuxHostlistMode,
         LinuxPlatformCapabilities, LinuxPlatformError, LinuxRuleOwnership,
@@ -264,17 +254,5 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(clear_count.load(Ordering::SeqCst), 0);
         assert!(committed);
-    }
-
-    #[test]
-    fn metadata_persistence_failure_and_cleanup_failure_are_both_reported() {
-        let error = compensate_metadata_failure(
-            &RemoveFailingExecutor,
-            &plan(),
-            "metadata disk full".into(),
-        );
-        assert!(
-            matches!(error, LinuxPlatformError::PartialApplyRollbackFailed(message) if message.contains("metadata disk full") && message.contains("cleanup denied"))
-        );
     }
 }

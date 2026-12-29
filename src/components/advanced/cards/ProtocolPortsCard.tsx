@@ -1,6 +1,7 @@
+import { useEffect, useState } from 'react';
 import { Radio } from 'lucide-react';
 import styles from '../../../views/AdvancedView.module.css';
-import { Toggle } from '../ui/Toggle';
+import { Toggle } from '../../Toggle/Toggle';
 import { useEngineStore } from '../../../store/engineStore';
 import type { AdvancedCapabilities, AdvancedConfigCandidate } from '../../../types/advanced';
 
@@ -26,13 +27,19 @@ export function ProtocolPortsCard({ config: c, capabilities, update }: Props) {
     (!udpCap || udpCap.state !== 'unsupported') &&
     (!customUdpCap || customUdpCap.state !== 'unsupported');
 
+  const hasUdpText = c.udpPorts.trim().length > 0;
+  const [udpEnabled, setUdpEnabled] = useState(hasUdpText);
+
+  useEffect(() => {
+    setUdpEnabled(hasUdpText);
+  }, [hasUdpText]);
+
   if (!showTcp && !showUdp) {
     return null;
   }
 
   const tcpExperimental = tcpCap?.state === 'experimental' || customTcpCap?.state === 'experimental';
   const udpExperimental = udpCap?.state === 'experimental' || customUdpCap?.state === 'experimental';
-  const hasUdpPorts = c.udpPorts.trim().length > 0;
 
   return (
     <div className={styles.card}>
@@ -55,13 +62,16 @@ export function ProtocolPortsCard({ config: c, capabilities, update }: Props) {
                 </span>
               </div>
               <Toggle
-                checked={hasUdpPorts}
+                checked={udpEnabled}
                 ariaLabel={isTr ? 'QUIC / UDP İşleme' : 'QUIC / UDP Handling'}
-                onChange={(enabled) => update('udpPorts', enabled ? (c.udpPorts.trim() || '443') : '')}
+                onChange={(enabled) => {
+                  setUdpEnabled(enabled);
+                  update('udpPorts', enabled ? (c.udpPorts.trim() || '443') : '');
+                }}
               />
             </div>
 
-            {hasUdpPorts && (
+            {udpEnabled && (
               <div className={styles.settingRow}>
                 <div className={styles.settingInfo}>
                   <label>{isTr ? 'UDP Portları' : 'UDP Ports'}</label>

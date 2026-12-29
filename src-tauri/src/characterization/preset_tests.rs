@@ -111,13 +111,57 @@ mod tests {
     }
 
     #[test]
-    fn c08_platform_capability_audit() {
+    fn c08_all_builtins_validate_and_plan_on_windows_and_linux() {
+        use crate::config::validator::{validate_preset, PresetSource};
+        use crate::engine::launch_plan::{
+            build_engine_launch_plan, EngineLaunchInput, EnginePlatform, LaunchBypassInput,
+            LaunchBypassMode,
+        };
+        use std::path::PathBuf;
+
         let presets = builtin_presets();
+        assert!(!presets.is_empty());
         for p in &presets {
-            let contains_udp = p.args.iter().any(|a| a.starts_with("--wf-udp="));
-            let contains_tcp = p.args.iter().any(|a| a.starts_with("--wf-tcp="));
-            // Document current preset platform flag distribution
-            let _ = (contains_udp, contains_tcp);
+            assert!(
+                validate_preset(p, PresetSource::BuiltIn).is_ok(),
+                "Built-in preset '{}' failed validate_preset",
+                p.id
+            );
+            let has_filter = p
+                .args
+                .iter()
+                .any(|a| a.starts_with("--wf-tcp=") || a.starts_with("--wf-udp="));
+            assert!(
+                has_filter,
+                "Built-in preset '{}' has no --wf-tcp or --wf-udp filter",
+                p.id
+            );
+            for (platform, exe) in [
+                (
+                    EnginePlatform::Windows,
+                    PathBuf::from("C:\\Vane\\winws.exe"),
+                ),
+                (EnginePlatform::Linux, PathBuf::from("/usr/bin/nfqws")),
+            ] {
+                let plan = build_engine_launch_plan(EngineLaunchInput {
+                    preset: p,
+                    platform,
+                    executable: exe,
+                    bypass: LaunchBypassInput {
+                        mode: LaunchBypassMode::All,
+                        domain_list: String::new(),
+                        hostlist_path: None,
+                        kill_switch: false,
+                    },
+                });
+                assert!(
+                    plan.is_ok(),
+                    "Built-in preset '{}' failed launch planning on {:?}: {:?}",
+                    p.id,
+                    platform,
+                    plan.err()
+                );
+            }
         }
     }
 }

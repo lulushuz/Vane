@@ -5,8 +5,7 @@ mod tests {
         candidate_from_preset_and_sources, compute_config_fingerprint, verify_runtime_config,
         AppliedRuntimeConfig, AppliedVerification, ConfigRevision, PreparedHostlist,
         PreparedRuntimeConfig, RuntimeBypassCandidate, RuntimeBypassMode, RuntimeConfigCandidate,
-        RuntimeConfigError, RuntimeDnsCandidate, RuntimeDnsProtocol, RuntimeSecurityCandidate,
-        VerifiedRuntimeConfig,
+        RuntimeConfigError, RuntimeSecurityCandidate, VerifiedRuntimeConfig,
     };
     use std::path::PathBuf;
 
@@ -20,21 +19,12 @@ mod tests {
                 domains: domains.into_iter().map(String::from).collect(),
                 kill_switch: false,
             },
-            dns: RuntimeDnsCandidate {
-                enabled: true,
-                protocol: "doh".to_string(),
-                provider: Some("cloudflare".to_string()),
-                adblock: true,
-                cache_enabled: true,
-            },
             security: RuntimeSecurityCandidate {
                 kill_switch: false,
                 binary_integrity_required: true,
             },
         }
     }
-
-    // ─── A: CANDIDATE VALIDATION TESTS ───
 
     #[test]
     fn a01_valid_all_mode_candidate() {
@@ -85,8 +75,6 @@ mod tests {
         assert_eq!(verified.bypass.domain_count, 2);
     }
 
-    // ─── B: REVISION TESTS ───
-
     #[test]
     fn b01_revision_monotonic_increment() {
         let rev1 = ConfigRevision::new(10);
@@ -104,8 +92,6 @@ mod tests {
         );
     }
 
-    // ─── C: FINGERPRINT TESTS (F-01 to F-10) ───
-
     #[test]
     fn f01_identical_config_produces_identical_fingerprint() {
         let fp1 = compute_config_fingerprint(
@@ -114,24 +100,13 @@ mod tests {
             RuntimeBypassMode::Whitelist,
             &["example.com".to_string()],
             false,
-            true,
-            RuntimeDnsProtocol::Doh,
-            Some("cloudflare"),
-            true,
-            true,
         );
-
         let fp2 = compute_config_fingerprint(
             "default",
             &["--wf-tcp=80,443".to_string()],
             RuntimeBypassMode::Whitelist,
             &["example.com".to_string()],
             false,
-            true,
-            RuntimeDnsProtocol::Doh,
-            Some("cloudflare"),
-            true,
-            true,
         );
 
         assert_eq!(fp1, fp2);
@@ -235,28 +210,42 @@ mod tests {
     }
 
     #[test]
-    fn f08_dns_protocol_change_changes_fingerprint() {
-        let cand1 = make_test_candidate("all", vec![]);
-        let mut cand2 = cand1.clone();
-        cand2.dns.protocol = "dot".to_string();
-
-        let v1 = verify_runtime_config(cand1, ConfigRevision::new(1)).unwrap();
-        let v2 = verify_runtime_config(cand2, ConfigRevision::new(1)).unwrap();
-
-        assert_ne!(v1.fingerprint, v2.fingerprint);
-    }
-
-    #[test]
     fn f09_platform_executable_path_does_not_affect_fingerprint() {
+        let preset = builtin_presets().into_iter().next().unwrap();
         let cand = make_test_candidate("all", vec![]);
-        let v1 = verify_runtime_config(cand.clone(), ConfigRevision::new(1)).unwrap();
-        let v2 = verify_runtime_config(cand, ConfigRevision::new(1)).unwrap();
+        let verified = verify_runtime_config(cand, ConfigRevision::new(1)).unwrap();
 
-        // Fingerprint is content-driven, insensitive to deployment paths
-        assert_eq!(v1.fingerprint, v2.fingerprint);
+        let win_exe = PathBuf::from("C:\\Vane\\winws.exe");
+        let lin_exe = PathBuf::from("/usr/bin/nfqws");
+        let win_plan = crate::engine::launch_plan::build_engine_launch_plan(
+            crate::engine::launch_plan::EngineLaunchInput {
+                preset: &preset,
+                platform: crate::engine::launch_plan::EnginePlatform::Windows,
+                executable: win_exe.clone(),
+                bypass: verified.to_launch_bypass_input(None),
+            },
+        )
+        .unwrap();
+        let lin_plan = crate::engine::launch_plan::build_engine_launch_plan(
+            crate::engine::launch_plan::EngineLaunchInput {
+                preset: &preset,
+                platform: crate::engine::launch_plan::EnginePlatform::Linux,
+                executable: lin_exe.clone(),
+                bypass: verified.to_launch_bypass_input(None),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(win_plan.binary.executable, win_exe);
+        assert_eq!(lin_plan.binary.executable, lin_exe);
+        assert_ne!(win_plan.binary.executable, lin_plan.binary.executable);
+        assert_eq!(
+            verified.fingerprint,
+            verify_runtime_config(make_test_candidate("all", vec![]), ConfigRevision::new(1))
+                .unwrap()
+                .fingerprint
+        );
     }
-
-    // ─── D: PREPARED & APPLIED STATE TESTS ───
 
     #[test]
     fn d01_prepared_config_carries_verified_and_plan_without_pid() {
@@ -292,8 +281,6 @@ mod tests {
         assert_eq!(applied.verified.fingerprint, verified.fingerprint);
     }
 
-    // ─── THREAD SAFETY & IMMUTABILITY ───
-
     fn assert_send_sync<T: Send + Sync>() {}
 
     #[test]
@@ -303,15 +290,12 @@ mod tests {
         assert_send_sync::<AppliedRuntimeConfig>();
     }
 
-    // ─── REDACTION & DEBUG SUMMARY TEST ───
-
     #[test]
     fn test_verified_debug_and_summary_redaction() {
         let cand = make_test_candidate("whitelist", vec!["secret-user-domain.com"]);
         let verified = verify_runtime_config(cand, ConfigRevision::new(42)).unwrap();
 
         let debug_str = format!("{:?}", verified);
-        // Debug output must not contain full domain list string to protect sensitive telemetry
         assert!(!debug_str.contains("secret-user-domain.com"));
         assert!(debug_str.contains("domain_count: 1"));
         assert!(debug_str.contains("revision: 42"));
@@ -320,17 +304,5 @@ mod tests {
         assert_eq!(summary.revision, 42);
         assert_eq!(summary.domain_count, 1);
         assert_eq!(summary.fingerprint_prefix.len(), 8);
-    }
-
-    // ─── REPRODUCER TEST ───
-
-    #[test]
-    fn documents_runtime_contract_still_receiving_persisted_disk_config() {
-        // RBR-01 / Source-of-truth reproducer: P04 introduces the contract, but candidate_from_preset_and_sources still reads disk settings
-        // Target: P06
-        // Risk: R-01
-        let cand = make_test_candidate("all", vec![]);
-        let verified = verify_runtime_config(cand, ConfigRevision::new(1)).unwrap();
-        assert_eq!(verified.bypass.mode, RuntimeBypassMode::All);
     }
 }

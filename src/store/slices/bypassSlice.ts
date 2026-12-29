@@ -1,9 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
-import { emit } from '@tauri-apps/api/event';
 import type { StateCreator } from 'zustand';
 import { ipcSyncCoordinator } from '../../services/ipcSyncCoordinator';
 import {
-  IPC_EVENTS,
   normalizeIpcError,
   type BypassConfigStatus,
 } from '../../types/ipc';
@@ -44,7 +42,7 @@ export const createBypassSlice: StateCreator<EngineStore, [], [], BypassSlice> =
     const wl = Array.isArray(state.whitelistDomains) ? state.whitelistDomains : [];
     const bl = Array.isArray(state.blacklistDomains) ? state.blacklistDomains : [];
     const activeDomains = activePatternDomains(state.bypassMode, wl, bl);
-    void invoke<BypassConfigStatus>('sync_bypass_config', {
+    return invoke<BypassConfigStatus>('sync_bypass_config', {
       mode: state.bypassMode,
       list: activeDomains.join('\n'),
       proxy: state.proxySocks5,
@@ -53,8 +51,8 @@ export const createBypassSlice: StateCreator<EngineStore, [], [], BypassSlice> =
       blacklistDomains: bl,
       activePresetId: state.activePresetId || 'default',
     }).then((verified) => {
-      if (!ipcSyncCoordinator.isCurrentBypassRevision(revision)) return;
-      if (verified.stage === 'superseded' || verified.superseded) return;
+      if (!ipcSyncCoordinator.isCurrentBypassRevision(revision)) return false;
+      if (verified.stage === 'superseded' || verified.superseded) return false;
       if (verified.stage === 'rolled_back' || verified.rollbackPerformed) {
         ipcSyncCoordinator.commitBypassRevision(revision);
         const restoredActiveDomains = activePatternDomains(
@@ -74,19 +72,19 @@ export const createBypassSlice: StateCreator<EngineStore, [], [], BypassSlice> =
             : '[ERROR] DNS Kill Switch change was rolled back; the previous setting was preserved.',
           'error',
         );
-        return;
+        return false;
       }
       ipcSyncCoordinator.commitBypassRevision(revision);
       set({ killSwitch });
-      emit(IPC_EVENTS.SYNC_KILL_SWITCH, killSwitch).catch(() => {});
       get().appendLog(
         get().language === 'tr'
           ? `[SECURITY] DNS Kill Switch ${killSwitch ? 'açık' : 'kapalı'} olarak doğrulandı; motor ${verified.engineRunning ? 'çalışıyor' : 'kapalı'}.`
           : `[SECURITY] DNS Kill Switch was verified ${killSwitch ? 'on' : 'off'}; engine is ${verified.engineRunning ? 'running' : 'stopped'}.`,
         'info',
       );
+      return true;
     }).catch((cause) => {
-      if (!ipcSyncCoordinator.isCurrentBypassRevision(revision)) return;
+      if (!ipcSyncCoordinator.isCurrentBypassRevision(revision)) return false;
       const rollback = ipcSyncCoordinator.rollbackBypassRevision(revision);
       if (rollback) set(rollback);
       const error = normalizeIpcError(cause);
@@ -96,6 +94,7 @@ export const createBypassSlice: StateCreator<EngineStore, [], [], BypassSlice> =
           : `[ERROR] DNS Kill Switch could not be changed; the previous setting was preserved: ${error.message} (${error.code})`,
         'error',
       );
+      return false;
     });
   },
 

@@ -42,8 +42,25 @@
   cursor: not-allowed;
 }
 
+.triggerMain,
+.optionMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.optionIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-accent);
+  flex-shrink: 0;
+}
+
 .triggerText,
-.option > span {
+.optionText {
   display: flex;
   flex-direction: column;
   gap: 2px;

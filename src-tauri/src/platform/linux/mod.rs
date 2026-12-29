@@ -5,8 +5,6 @@ pub mod executor;
 pub mod filter_intent;
 pub mod filter_plan;
 pub mod helper;
-pub mod iptables;
-pub mod nftables;
 pub mod ownership;
 pub mod recovery;
 pub mod runtime;
@@ -35,11 +33,9 @@ pub use helper::{
     is_valid_filter_chain_name, is_valid_filter_table_name, is_valid_killswitch_table_name,
     POLKIT_ACTION_ID, POLKIT_POLICY_PATH, POLKIT_RULES_PATH, VANE_NET_HELPER_PATH,
 };
-pub use iptables::{render_iptables_multiport_step_args, render_iptables_step_args};
-pub use nftables::{render_nftables_batch, render_nftables_cleanup};
 pub use ownership::LinuxRuleOwnership;
 pub use recovery::{
     clear_linux_filter_metadata, recover_orphan_linux_filter_rules, save_linux_filter_metadata,
-    LinuxFilterRecoveryOutcome, PersistedLinuxFilterMetadata,
+    update_linux_filter_engine_pid, LinuxFilterRecoveryOutcome, PersistedLinuxFilterMetadata,
 };
 pub use runtime::{deterministic_queue, LinuxFilterGuard};

@@ -3,58 +3,10 @@ mod tests {
     use crate::engine::manager::{EngineManager, EngineStatus};
 
     #[test]
-    fn g01_windows_arg_passthrough() {
-        let preset_args = [
-            "--wf-tcp=80,443".to_string(),
-            "--dpi-desync=fake".to_string(),
-        ];
-        // On Windows target, args are passed directly without modification
-        if cfg!(target_os = "windows") {
-            assert_eq!(preset_args.len(), 2);
-        }
-    }
-
-    #[test]
-    fn g02_documents_linux_dropping_wf_filter_arguments() {
-        // RBR-04 Reproducer: On Linux target, --wf-tcp, --wf-udp, --windivert, tcp., etc. are stripped by launcher
-        // Risk: R-11 / R-23
-        // Target phase: P11
-        // Expected production behavior: Linux netfilter/nftables rules should be configured explicitly instead of silent argument stripping
-        let raw_args = vec![
-            "--wf-tcp=80,443".to_string(),
-            "--dpi-desync=fake".to_string(),
-        ];
-        let linux_filtered: Vec<String> = raw_args
-            .into_iter()
-            .filter(|a| {
-                !a.starts_with("--wf-") && !a.starts_with("--windivert") && !a.starts_with("tcp.")
-            })
-            .collect();
-        assert_eq!(linux_filtered, vec!["--dpi-desync=fake"]);
-    }
-
-    #[test]
-    fn g03_linux_qnum_arg_addition() {
-        let mut linux_args = vec!["--dpi-desync=fake".to_string()];
-        linux_args.push("--qnum=200".to_string());
-        assert!(linux_args.contains(&"--qnum=200".to_string()));
-    }
-
-    #[test]
-    fn g04_hostlist_arg_preparation() {
-        let hostlist_path = "/tmp/vane-hostlist.txt";
-        let whitelist_arg = format!("--hostlist={hostlist_path}");
-        let blacklist_arg = format!("--hostlist-exclude={hostlist_path}");
-
-        assert!(whitelist_arg.starts_with("--hostlist="));
-        assert!(blacklist_arg.starts_with("--hostlist-exclude="));
-    }
-
-    #[test]
-    fn h01_initial_engine_status_is_stopped() {
-        let _manager = EngineManager::new();
-        // New EngineManager starts with Stopped state
-        assert_eq!(EngineStatus::Stopped, EngineStatus::Stopped);
+    fn h01_initial_engine_manager_state_is_stopped_without_applied_config() {
+        let manager = EngineManager::new();
+        assert_eq!(manager.current_status(), EngineStatus::Stopped);
+        assert!(manager.applied_config().is_none());
     }
 
     #[test]
@@ -62,6 +14,17 @@ mod tests {
         let stopped = EngineStatus::Stopped;
         let starting = EngineStatus::Starting;
         let running = EngineStatus::Running { pid: 1234 };
+        let ready = EngineStatus::Ready {
+            pid: 1234,
+            generation: 2,
+            revision: 7,
+            fingerprint: "fp_abc".to_string(),
+        };
+        let recovering = EngineStatus::Recovering {
+            attempt: 2,
+            max_attempts: 3,
+            retry_in_secs: 5,
+        };
         let error = EngineStatus::Error {
             message: "Driver failed".to_string(),
             code: Some("DRIVER_ERROR".to_string()),
@@ -79,20 +42,19 @@ mod tests {
             serde_json::to_string(&running).unwrap(),
             r#"{"variant":"running","pid":1234}"#
         );
+        let ready_json = serde_json::to_value(&ready).unwrap();
+        assert_eq!(ready_json["variant"], "ready");
+        assert_eq!(ready_json["pid"], 1234);
+        assert_eq!(ready_json["generation"], 2);
+        assert_eq!(ready_json["revision"], 7);
+        assert_eq!(ready_json["fingerprint"], "fp_abc");
+        let recovering_json = serde_json::to_value(&recovering).unwrap();
+        assert_eq!(recovering_json["variant"], "recovering");
+        assert_eq!(recovering_json["attempt"], 2);
+        assert_eq!(recovering_json["maxAttempts"], 3);
+        assert_eq!(recovering_json["retryInSecs"], 5);
         assert!(serde_json::to_string(&error)
             .unwrap()
             .contains("DRIVER_ERROR"));
-    }
-
-    #[test]
-    fn h10_documents_running_status_as_process_alive_only() {
-        // RBR-07 Reproducer: Documents PID-only running status representation
-        // Risk: R-17
-        // Target phase: P07 / P14
-        // Expected production behavior: active traffic health check should complement PID presence
-        let status = EngineStatus::Running { pid: 9999 };
-        if let EngineStatus::Running { pid } = status {
-            assert_eq!(pid, 9999);
-        }
     }
 }

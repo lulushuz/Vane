@@ -72,3 +72,29 @@
   display: flex;
   flex-direction: column;
 }
+
+.chartSvg {
+  display: block;
+}
+
+.speedLegend {
+  display: flex;
+  gap: var(--space-2);
+  font-size: 10px;
+}
+
+.rxSpeed {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--color-success);
+  font-weight: 600;
+}
+
+.txSpeed {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--color-accent);
+  font-weight: 600;
+}

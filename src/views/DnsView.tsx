@@ -5,6 +5,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { Check, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useEngineStore } from '../store/engineStore';
 import { translations } from '../utils/translations';
+import { Toast } from '../components/Toast/Toast';
+import { Toggle } from '../components/Toggle/Toggle';
 import styles from './DnsView.module.css';
 import { CustomSelect } from '../components/CustomSelect/CustomSelect';
 import {
@@ -12,6 +14,19 @@ import {
   DnsTransactionGate,
   type DnsForwarderStatus as ForwarderStatus,
 } from './dnsForwarderFlow';
+
+function isValidPlainDnsIpv4(raw: string): boolean {
+  const parts = raw.trim().split('.');
+  if (parts.length !== 4) return false;
+  // Reject leading zeros (e.g. "01") to match Rust Ipv4Addr::from_str.
+  const nums = parts.map((part) => (/^(?:0|[1-9]\d{0,2})$/.test(part) ? Number(part) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  const [a, b, c, d] = nums;
+  if (a === 0 && b === 0 && c === 0 && d === 0) return false;
+  if (a === 127) return false;
+  if (a >= 224) return false;
+  return true;
+}
 
 const CloudflareIcon = ({ size = 24 }: { size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="#F38020">
@@ -60,6 +75,13 @@ const MullvadIcon = ({ size = 24 }: { size?: number }) => (
   </svg>
 );
 
+const OpenDnsIcon = ({ size = 24 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="#F47A20" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="8" />
+    <circle cx="12" cy="12" r="3" fill="#F47A20" />
+  </svg>
+);
+
 const DnsIcons: Record<string, JSX.Element> = {
   cloudflare: <CloudflareIcon />,
   google: <GoogleIcon />,
@@ -68,6 +90,7 @@ const DnsIcons: Record<string, JSX.Element> = {
   nextdns: <NextDnsIcon />,
   yandex: <YandexIcon />,
   mullvad: <MullvadIcon />,
+  opendns: <OpenDnsIcon />,
   custom: <ShieldCheck size={24} color="#5c7cfa" />,
 };
 
@@ -81,8 +104,7 @@ export function DnsView() {
     dnsSynced,
     setDnsSynced,
     refreshDnsStatus,
-    setSelectedDnsId,
-    setDnsCustom,
+    setDnsProviderSelection,
     dnsProtocol,
     dnsAdBlock,
     dnsCache,
@@ -103,8 +125,7 @@ export function DnsView() {
       dnsSynced: s.dnsSynced,
       setDnsSynced: s.setDnsSynced,
       refreshDnsStatus: s.refreshDnsStatus,
-      setSelectedDnsId: s.setSelectedDnsId,
-      setDnsCustom: s.setDnsCustom,
+      setDnsProviderSelection: s.setDnsProviderSelection,
       dnsProtocol: s.dnsProtocol,
       dnsAdBlock: s.dnsAdBlock,
       dnsCache: s.dnsCache,
@@ -128,6 +149,10 @@ export function DnsView() {
   const [customPrimaryDraft, setCustomPrimaryDraft] = useState(customPrimary);
   const [customSecondaryDraft, setCustomSecondaryDraft] = useState(customSecondary);
   const [customEditorOpen, setCustomEditorOpen] = useState(selectedId === 'custom');
+  const [toast, setToast] = useState<{ message: string | null; type: 'error' | 'success' | 'warning' }>({
+    message: null,
+    type: 'error',
+  });
 
   const isForwarderActive = forwarder !== null ? forwarder.active : dnsForwarderEnabled;
 
@@ -190,7 +215,42 @@ export function DnsView() {
         setForwarder(verified);
         setDnsForwarderEnabled(verified.active);
       }
-      appendLog(language === 'tr' ? `[ERROR] DNS yönlendiricisi işlemi başarısız: ${e}` : `[ERROR] DNS forwarder operation failed: ${e}`, 'error');
+      const msg = language === 'tr' ? `DNS yönlendiricisi işlemi başarısız: ${e}` : `DNS forwarder operation failed: ${e}`;
+      appendLog(`[ERROR] ${msg}`, 'error');
+      setToast({ message: msg, type: 'error' });
+    } finally {
+      setIsForwarderLoading(false);
+      transactionGate.current.leave();
+    }
+  };
+
+  const stopActiveForwarderIfNeeded = async (): Promise<boolean> => {
+    if (!isForwarderActive) return true;
+    if (!transactionGate.current.tryEnter()) return false;
+    setIsForwarderLoading(true);
+    try {
+      setDnsForwarderEnabled(false);
+      setForwarder((prev) => (prev ? { ...prev, active: false } : null));
+      await invoke('stop_doh_forwarder');
+      const verified = await invoke<ForwarderStatus>('get_doh_forwarder_status');
+      setForwarder(verified);
+      setDnsForwarderEnabled(verified.active);
+      appendLog(language === 'tr'
+        ? '[DNS] Sistem DNS sağlayıcısı değiştirilmeden önce yerel yönlendirici durduruldu ve önceki DNS geri yüklendi.'
+        : '[DNS] The local forwarder was stopped and the previous DNS restored before changing the system DNS provider.', 'info');
+      return true;
+    } catch (error) {
+      const actual = await invoke<ForwarderStatus>('get_doh_forwarder_status').catch(() => null);
+      if (actual) {
+        setForwarder(actual);
+        setDnsForwarderEnabled(actual.active);
+      }
+      const msg = language === 'tr'
+        ? `DNS sağlayıcısı değiştirilmedi; yönlendirici güvenli biçimde durdurulamadı: ${error}`
+        : `DNS provider was not changed because the forwarder could not be stopped safely: ${error}`;
+      appendLog(`[ERROR] ${msg}`, 'error');
+      setToast({ message: msg, type: 'error' });
+      return false;
     } finally {
       setIsForwarderLoading(false);
       transactionGate.current.leave();
@@ -204,13 +264,15 @@ export function DnsView() {
     try {
       const targetProvider = providers.find(p => p.id === id);
       const p = (primary ?? targetProvider?.primary)?.trim();
-      const s = secondary?.trim() || targetProvider?.secondary || p;
+      const s = id === 'custom'
+        ? (secondary?.trim() ?? '')
+        : (secondary?.trim() || targetProvider?.secondary || p || '');
 
       if (!p) return false;
 
       const flow = await applyProviderAndRefresh(invoke, {
         primary: p,
-        secondary: s ?? p,
+        secondary: s,
       });
       setForwarder(flow.status);
       setDnsForwarderEnabled(flow.status.active);
@@ -223,11 +285,16 @@ export function DnsView() {
         // Re-sync on failure to restore correct UI state.
         setDnsSynced(false);
         await syncWithSystem();
-        appendLog(language === 'tr' ? `[ERROR] Sistem DNS ayarı uygulanamadı: ${res?.error}` : `[ERROR] System DNS setting could not be applied: ${res?.error}`, 'error');
+        const msg = language === 'tr' ? `Sistem DNS ayarı uygulanamadı: ${res?.error}` : `System DNS setting could not be applied: ${res?.error}`;
+        appendLog(`[ERROR] ${msg}`, 'error');
+        setToast({ message: msg, type: 'error' });
         return false;
       } else {
-        if (id === 'custom') setDnsCustom(p, s ?? p);
-        setSelectedDnsId(id);
+        if (id === 'custom') {
+          setDnsProviderSelection('custom', p, s);
+        } else {
+          setDnsProviderSelection(id);
+        }
         appendLog(language === 'tr'
           ? `[DNS] Sistem DNS ayarı başarıyla uygulandı ve işletim sistemi tarafından kabul edildi: ${p}${s ? ` / ${s}` : ''}.`
           : `[DNS] System DNS setting was applied and accepted by the operating system: ${p}${s ? ` / ${s}` : ''}.`, 'info');
@@ -235,7 +302,9 @@ export function DnsView() {
       }
     } catch (err) {
       console.error('Invoke error:', err);
-      appendLog(language === 'tr' ? `[ERROR] Sistem DNS ayarı doğrulanamadı: ${err}` : `[ERROR] System DNS setting could not be verified: ${err}`, 'error');
+      const msg = language === 'tr' ? `Sistem DNS ayarı doğrulanamadı: ${err}` : `System DNS setting could not be verified: ${err}`;
+      appendLog(`[ERROR] ${msg}`, 'error');
+      setToast({ message: msg, type: 'error' });
       return false;
     } finally {
       setIsProviderLoading(false);
@@ -244,30 +313,38 @@ export function DnsView() {
   };
 
   const handleSelect = async (id: string) => {
-    if (id === selectedId && id !== 'custom') return;
-    if (isForwarderActive) {
-      try {
-        setDnsForwarderEnabled(false);
-        setForwarder((prev) => (prev ? { ...prev, active: false } : null));
-        await invoke('stop_doh_forwarder');
-        const verified = await invoke<ForwarderStatus>('get_doh_forwarder_status');
-        setForwarder(verified);
-        setDnsForwarderEnabled(verified.active);
-        appendLog(language === 'tr'
-          ? '[DNS] Sistem DNS sağlayıcısı değiştirilmeden önce yerel yönlendirici durduruldu ve önceki DNS geri yüklendi.'
-          : '[DNS] The local forwarder was stopped and the previous DNS restored before changing the system DNS provider.', 'info');
-      } catch (error) {
-        appendLog(language === 'tr'
-          ? `[ERROR] DNS sağlayıcısı değiştirilmedi; yönlendirici güvenli biçimde durdurulamadı: ${error}`
-          : `[ERROR] DNS provider was not changed because the forwarder could not be stopped safely: ${error}`, 'error');
-        return;
-      }
-    }
     if (id === 'custom') {
+      setCustomPrimaryDraft(customPrimary);
+      setCustomSecondaryDraft(customSecondary);
       setCustomEditorOpen(true);
       return;
     }
+    if (id === selectedId && !isForwarderActive && dnsSynced) return;
+    if (!(await stopActiveForwarderIfNeeded())) return;
     if (await saveToBackend(id)) setCustomEditorOpen(false);
+  };
+
+  const handleCustomSave = async () => {
+    const p = customPrimaryDraft.trim();
+    const s = customSecondaryDraft.trim();
+    if (!isValidPlainDnsIpv4(p)) {
+      setToast({
+        message: language === 'tr' ? 'Geçerli bir birincil IPv4 DNS adresi girin.' : 'Enter a valid primary IPv4 DNS address.',
+        type: 'error',
+      });
+      return;
+    }
+    if (s && !isValidPlainDnsIpv4(s)) {
+      setToast({
+        message: language === 'tr' ? 'Geçerli bir ikincil IPv4 DNS adresi girin veya boş bırakın.' : 'Enter a valid secondary IPv4 DNS address or leave it blank.',
+        type: 'error',
+      });
+      return;
+    }
+    if (!(await stopActiveForwarderIfNeeded())) return;
+    if (await saveToBackend('custom', p, s)) {
+      setCustomEditorOpen(false);
+    }
   };
 
   return (
@@ -316,12 +393,23 @@ export function DnsView() {
             <CustomSelect
               value={dnsProtocol}
               ariaLabel={t.transportProtocol}
+              disabled={isForwarderLoading || isProviderLoading}
               options={[
                 { value: 'doh', label: 'DNS over HTTPS (DoH)', description: language === 'tr' ? 'HTTPS üzerinden şifreli DNS' : 'Encrypted DNS over HTTPS' },
                 { value: 'dot', label: 'DNS over TLS (DoT)', description: language === 'tr' ? 'TLS üzerinden şifreli DNS' : 'Encrypted DNS over TLS' },
               ]}
-
-              onChange={setDnsProtocol}
+              onChange={(val) => {
+                if (val === dnsProtocol) return;
+                const accepted = setDnsProtocol(val);
+                if (!accepted) {
+                  setToast({
+                    message: language === 'tr'
+                      ? 'SOCKS5 proxy etkinken DoT seçilemez; önce proxy ayarını temizleyin.'
+                      : 'DoT cannot be selected while SOCKS5 is configured; clear the proxy first.',
+                    type: 'error',
+                  });
+                }
+              }}
             />
           </div>
 
@@ -331,17 +419,12 @@ export function DnsView() {
               <span className={styles.toggleTitle}>{t.localAdblock}</span>
               <span className={styles.toggleDesc}>{t.localAdblockDesc}</span>
             </div>
-            <div className={styles.switchWrapper}>
-              <input
-                type="checkbox"
-                id="adblock-toggle"
-                className={styles.switchInput}
-                checked={dnsAdBlock}
-                aria-label={t.localAdblock}
-                onChange={(e) => setDnsAdBlock(e.target.checked)}
-              />
-              <label htmlFor="adblock-toggle" className={styles.switchLabel} />
-            </div>
+            <Toggle
+              checked={dnsAdBlock}
+              disabled={isForwarderLoading || isProviderLoading}
+              ariaLabel={t.localAdblock}
+              onChange={setDnsAdBlock}
+            />
           </div>
 
           {/* DNS Cache Toggle */}
@@ -350,17 +433,12 @@ export function DnsView() {
               <span className={styles.toggleTitle}>{t.dnsCache}</span>
               <span className={styles.toggleDesc}>{t.dnsCacheDesc}</span>
             </div>
-            <div className={styles.switchWrapper}>
-              <input
-                type="checkbox"
-                id="cache-toggle"
-                className={styles.switchInput}
-                checked={dnsCache}
-                aria-label={t.dnsCache}
-                onChange={(e) => setDnsCache(e.target.checked)}
-              />
-              <label htmlFor="cache-toggle" className={styles.switchLabel} />
-            </div>
+            <Toggle
+              checked={dnsCache}
+              disabled={isForwarderLoading || isProviderLoading}
+              ariaLabel={t.dnsCache}
+              onChange={setDnsCache}
+            />
           </div>
         </div>
       </div>
@@ -387,7 +465,7 @@ export function DnsView() {
 
         <button
           type="button"
-          className={`${styles.card} ${selectedId === 'custom' || customEditorOpen ? styles.selected : ''}`}
+          className={`${styles.card} ${selectedId === 'custom' ? styles.selected : (customEditorOpen ? styles.editing : '')}`}
           onClick={() => handleSelect('custom')}
           disabled={isForwarderLoading || isProviderLoading}
         >
@@ -403,11 +481,11 @@ export function DnsView() {
       <AnimatePresence>
         {customEditorOpen && (
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            transition={{ type: 'spring', stiffness: 400, damping: 28 }}
-            className={styles.customBanner}
+            exit={{ opacity: 0, y: 8 }}
+            transition={{ duration: 0.18, ease: 'easeOut' }}
+            className={styles.customPanel}
           >
             <div className={styles.customLeft}>
               <div className={styles.customDot} />
@@ -434,8 +512,10 @@ export function DnsView() {
               <button
                 type="button"
                 className={styles.cancelBtn}
-                onClick={async () => {
-                  if (await saveToBackend('google')) setCustomEditorOpen(false);
+                onClick={() => {
+                  setCustomPrimaryDraft(customPrimary);
+                  setCustomSecondaryDraft(customSecondary);
+                  setCustomEditorOpen(false);
                 }}
                 disabled={isForwarderLoading || isProviderLoading}
               >
@@ -444,12 +524,8 @@ export function DnsView() {
               <button
                 type="button"
                 className={styles.saveBtn}
-                onClick={async () => {
-                  if (await saveToBackend('custom', customPrimaryDraft, customSecondaryDraft)) {
-                    setCustomEditorOpen(false);
-                  }
-                }}
-                disabled={!customPrimaryDraft || isForwarderLoading || isProviderLoading}
+                onClick={() => void handleCustomSave()}
+                disabled={!customPrimaryDraft.trim() || isForwarderLoading || isProviderLoading}
               >
                 <Check size={14} /> {t.save}
               </button>
@@ -457,6 +533,13 @@ export function DnsView() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      <Toast
+        floating
+        message={toast.message}
+        type={toast.type}
+        onDismiss={() => setToast((prev) => ({ ...prev, message: null }))}
+      />
     </motion.div>
   );
 }

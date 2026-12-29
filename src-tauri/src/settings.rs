@@ -1,5 +1,4 @@
 use serde_json::{Map, Value};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Manager};
@@ -47,9 +46,9 @@ impl Default for RuntimeSettings {
 }
 
 static SETTINGS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-static WINDOW_SNAPSHOTS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 pub(crate) const SETTINGS_KEY: &str = "vane-settings";
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
+const UI_ONLY_SETTINGS_KEYS: &[&str] = &["language", "advancedConfigSchemaVersion"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SettingsStoreSnapshot {
@@ -101,7 +100,7 @@ fn lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
         .map_err(|_| "Settings repository lock is poisoned".to_string())
 }
 
-fn paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
+fn paths<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(PathBuf, PathBuf), String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok((dir.join("settings.json"), dir.join("settings.json.bak")))
@@ -253,22 +252,19 @@ fn restore_store_snapshot_at_paths(
     if restored_primary != snapshot.store || restored_backup != snapshot.store {
         return Err("Restored settings readback does not match the pre-mutation snapshot.".into());
     }
-    WINDOW_SNAPSHOTS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .map_err(|_| "Window settings snapshot lock is poisoned".to_string())?
-        .clear();
     Ok(())
 }
 
-pub(crate) fn snapshot_store(app: &AppHandle) -> Result<SettingsStoreSnapshot, String> {
+pub(crate) fn snapshot_store<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<SettingsStoreSnapshot, String> {
     let _guard = lock()?;
     let (primary, backup) = paths(app)?;
     snapshot_store_at_paths(&primary, &backup)
 }
 
-pub(crate) fn restore_store_snapshot(
-    app: &AppHandle,
+pub(crate) fn restore_store_snapshot<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     snapshot: &SettingsStoreSnapshot,
 ) -> Result<(), String> {
     let _guard = lock()?;
@@ -313,7 +309,10 @@ pub fn atomic_replace_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
     res
 }
 
-pub fn get_value(app: &AppHandle, key: &str) -> Result<Option<String>, String> {
+pub fn get_value<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+) -> Result<Option<String>, String> {
     let _guard = lock()?;
     let (primary, backup) = paths(app)?;
     let store = load_with_recovery(&primary, &backup)?;
@@ -324,7 +323,11 @@ pub fn get_value(app: &AppHandle, key: &str) -> Result<Option<String>, String> {
     }
 }
 
-pub fn set_value(app: &AppHandle, key: &str, value: String) -> Result<(), String> {
+pub fn set_value<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+    value: String,
+) -> Result<(), String> {
     let _guard = lock()?;
     let (primary, backup) = paths(app)?;
     let mut store = if primary.exists() || backup.exists() {
@@ -343,81 +346,120 @@ pub fn set_value(app: &AppHandle, key: &str, value: String) -> Result<(), String
     atomic_write(&primary, &backup, &store)
 }
 
-fn merge_window_state(
-    app: &AppHandle,
+pub(crate) fn merge_ui_preferences_at_paths(
+    primary: &Path,
+    backup: &Path,
     key: &str,
-    incoming: String,
-    window_label: &str,
+    incoming: &str,
 ) -> Result<(), String> {
-    let _guard = lock()?;
-    let (primary, backup) = paths(app)?;
     let mut store = if primary.exists() || backup.exists() {
-        load_with_recovery(&primary, &backup)?
+        load_with_recovery(primary, backup)?
     } else {
         Map::new()
     };
 
-    let mut snapshots = WINDOW_SNAPSHOTS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .map_err(|_| "Window settings snapshot lock is poisoned".to_string())?;
-    let previous = snapshots.get(window_label).cloned();
-    let merged = match (store.get(key).and_then(Value::as_str), previous.as_deref()) {
-        (Some(current), Some(previous)) => merge_zustand_payload(current, previous, &incoming)?,
-        _ => incoming.clone(),
-    };
-    if store
-        .get(key)
-        .and_then(Value::as_str)
-        .is_some_and(|current| values_semantically_equal(current, &merged))
-    {
-        snapshots.insert(window_label.to_string(), incoming);
-        return Ok(());
-    }
-    drop(snapshots);
-    store.insert(key.to_string(), Value::String(merged));
-    atomic_write(&primary, &backup, &store)?;
-    WINDOW_SNAPSHOTS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .map_err(|_| "Window settings snapshot lock is poisoned".to_string())?
-        .insert(window_label.to_string(), incoming);
-    Ok(())
-}
-
-fn merge_zustand_payload(current: &str, previous: &str, incoming: &str) -> Result<String, String> {
-    let mut current: Value = serde_json::from_str(current)
-        .map_err(|e| format!("Current settings payload is invalid: {e}"))?;
-    let previous: Value = serde_json::from_str(previous)
-        .map_err(|e| format!("Previous window settings payload is invalid: {e}"))?;
-    let incoming: Value = serde_json::from_str(incoming)
+    let incoming_val: Value = serde_json::from_str(incoming)
         .map_err(|e| format!("Incoming settings payload is invalid: {e}"))?;
-
-    let current_state = current
-        .get_mut("state")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| "Current settings payload has no state object.".to_string())?;
-    let previous_state = previous
-        .get("state")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "Previous window settings payload has no state object.".to_string())?;
-    let incoming_state = incoming
+    let incoming_state = incoming_val
         .get("state")
         .and_then(Value::as_object)
         .ok_or_else(|| "Incoming settings payload has no state object.".to_string())?;
 
-    for (field, value) in incoming_state {
-        if previous_state.get(field) != Some(value) {
-            current_state.insert(field.clone(), value.clone());
+    let mut current: Value = match store.get(key).and_then(Value::as_str) {
+        Some(raw) => serde_json::from_str(raw)
+            .map_err(|e| format!("Current settings payload is invalid: {e}"))?,
+        None => serde_json::json!({ "state": {}, "version": 2 }),
+    };
+    let current_state = current
+        .get_mut("state")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| "Current settings payload has no state object.".to_string())?;
+
+    let mut changed = false;
+    for ui_key in UI_ONLY_SETTINGS_KEYS {
+        if let Some(new_val) = incoming_state.get(*ui_key) {
+            if current_state.get(*ui_key) != Some(new_val) {
+                current_state.insert((*ui_key).to_string(), new_val.clone());
+                changed = true;
+            }
         }
     }
-    if let Some(version) = incoming.get("version").cloned() {
-        current["version"] = version;
+    if let Some(version) = incoming_val.get("version").cloned() {
+        if current.get("version") != Some(&version) {
+            current["version"] = version;
+            changed = true;
+        }
     }
-    serde_json::to_string(&current).map_err(|e| e.to_string())
+
+    if !changed && store.contains_key(key) {
+        return Ok(());
+    }
+    let merged = serde_json::to_string(&current).map_err(|e| e.to_string())?;
+    store.insert(key.to_string(), Value::String(merged));
+    atomic_write(primary, backup, &store)
 }
 
-pub fn remove_value(app: &AppHandle, key: &str) -> Result<(), String> {
+fn merge_ui_preferences<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+    incoming: String,
+) -> Result<(), String> {
+    let _guard = lock()?;
+    let (primary, backup) = paths(app)?;
+    merge_ui_preferences_at_paths(&primary, &backup, key, &incoming)
+}
+
+pub(crate) fn write_runtime_settings_at_paths(
+    primary: &Path,
+    backup: &Path,
+    settings: &RuntimeSettings,
+) -> Result<(), String> {
+    let mut store = if primary.exists() || backup.exists() {
+        load_with_recovery(primary, backup)?
+    } else {
+        Map::new()
+    };
+
+    let mut payload: Value = match store.get(SETTINGS_KEY).and_then(Value::as_str) {
+        Some(raw) => serde_json::from_str(raw)
+            .map_err(|e| format!("Saved settings payload is invalid: {e}"))?,
+        None => serde_json::json!({ "state": {}, "version": 2 }),
+    };
+
+    let state_obj = payload
+        .get_mut("state")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| "Saved settings payload has no state object.".to_string())?;
+    let runtime_value = serde_json::to_value(settings).map_err(|e| e.to_string())?;
+    let runtime_obj = runtime_value
+        .as_object()
+        .ok_or_else(|| "RuntimeSettings did not serialize as a JSON object.".to_string())?;
+    for (field, value) in runtime_obj {
+        state_obj.insert(field.clone(), value.clone());
+    }
+
+    let serialized = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    if store
+        .get(SETTINGS_KEY)
+        .and_then(Value::as_str)
+        .is_some_and(|existing| values_semantically_equal(existing, &serialized))
+    {
+        return Ok(());
+    }
+    store.insert(SETTINGS_KEY.to_string(), Value::String(serialized));
+    atomic_write(primary, backup, &store)
+}
+
+pub(crate) fn write_runtime_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    settings: &RuntimeSettings,
+) -> Result<(), String> {
+    let _guard = lock()?;
+    let (primary, backup) = paths(app)?;
+    write_runtime_settings_at_paths(&primary, &backup, settings)
+}
+
+pub fn remove_value<R: tauri::Runtime>(app: &AppHandle<R>, key: &str) -> Result<(), String> {
     let _guard = lock()?;
     let (primary, backup) = paths(app)?;
     let mut store = load_with_recovery(&primary, &backup)?;
@@ -425,7 +467,7 @@ pub fn remove_value(app: &AppHandle, key: &str) -> Result<(), String> {
     atomic_write(&primary, &backup, &store)
 }
 
-pub fn read_zustand_state(app: &AppHandle) -> Result<Option<Value>, String> {
+pub fn read_zustand_state<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Option<Value>, String> {
     let Some(raw) = get_value(app, "vane-settings")? else {
         return Ok(None);
     };
@@ -434,7 +476,9 @@ pub fn read_zustand_state(app: &AppHandle) -> Result<Option<Value>, String> {
     Ok(root.get("state").cloned())
 }
 
-pub fn read_runtime_settings(app: &AppHandle) -> Result<Option<RuntimeSettings>, String> {
+pub fn read_runtime_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<RuntimeSettings>, String> {
     let Some(state) = read_zustand_state(app)? else {
         return Ok(None);
     };
@@ -444,37 +488,27 @@ pub fn read_runtime_settings(app: &AppHandle) -> Result<Option<RuntimeSettings>,
 }
 
 #[tauri::command]
-pub fn settings_get(
-    app: AppHandle,
-    window: tauri::WebviewWindow,
+pub fn settings_get<R: tauri::Runtime>(
+    app: AppHandle<R>,
     key: String,
 ) -> Result<Option<String>, String> {
     validate_ipc_key(&key)?;
-    let value = get_value(&app, &key)?;
-    if let Some(snapshot) = value.as_ref() {
-        WINDOW_SNAPSHOTS
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .map_err(|_| "Window settings snapshot lock is poisoned".to_string())?
-            .insert(window.label().to_string(), snapshot.clone());
-    }
-    Ok(value)
+    get_value(&app, &key)
 }
 
 #[tauri::command]
-pub fn settings_set(
-    app: AppHandle,
-    window: tauri::WebviewWindow,
+pub fn settings_set<R: tauri::Runtime>(
+    app: AppHandle<R>,
     key: String,
     value: String,
 ) -> Result<(), String> {
     validate_ipc_key(&key)?;
     validate_ipc_payload(&value)?;
-    merge_window_state(&app, &key, value, window.label())
+    merge_ui_preferences(&app, &key, value)
 }
 
 #[tauri::command]
-pub fn settings_remove(app: AppHandle, key: String) -> Result<(), String> {
+pub fn settings_remove<R: tauri::Runtime>(app: AppHandle<R>, key: String) -> Result<(), String> {
     validate_ipc_key(&key)?;
     remove_value(&app, &key)
 }
@@ -482,10 +516,10 @@ pub fn settings_remove(app: AppHandle, key: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        atomic_write, load_with_recovery, merge_zustand_payload, parse_store,
+        atomic_write, load_with_recovery, merge_ui_preferences_at_paths, parse_store,
         restore_store_snapshot_at_paths, snapshot_store_at_paths, validate_ipc_key,
-        validate_ipc_payload, RuntimeSettings, SettingsStoreSnapshot, SETTINGS_KEY,
-        WINDOW_SNAPSHOTS,
+        validate_ipc_payload, write_runtime_settings_at_paths, RuntimeSettings,
+        SettingsStoreSnapshot, SETTINGS_KEY,
     };
     use serde_json::{json, Map, Value};
     use std::path::{Path, PathBuf};
@@ -546,18 +580,72 @@ mod tests {
     }
 
     #[test]
-    fn stale_window_only_updates_fields_it_changed() {
-        let current = r#"{"state":{"language":"tr","dnsCache":false,"watchdog":true},"version":1}"#;
-        let previous = r#"{"state":{"language":"en","dnsCache":true,"watchdog":true},"version":1}"#;
-        let incoming =
-            r#"{"state":{"language":"en","dnsCache":true,"watchdog":false},"version":1}"#;
-        let merged: serde_json::Value = serde_json::from_str(
-            &merge_zustand_payload(current, previous, incoming).expect("merge must succeed"),
-        )
-        .expect("valid JSON");
-        assert_eq!(merged["state"]["language"], "tr");
-        assert_eq!(merged["state"]["dnsCache"], false);
-        assert_eq!(merged["state"]["watchdog"], false);
+    fn ui_preferences_merge_only_updates_ui_keys_and_preserves_runtime_settings() {
+        let dir = TestDirectory::new();
+        let primary = dir.path().join("settings.json");
+        let backup = dir.path().join("settings.json.bak");
+        let initial = store_with_payload(json!({
+            "state": {
+                "language": "tr",
+                "advancedConfigSchemaVersion": 2,
+                "killSwitch": false,
+                "dnsProtocol": "dot"
+            },
+            "version": 2
+        }));
+        atomic_write(&primary, &backup, &initial).unwrap();
+
+        let incoming = json!({
+            "state": {
+                "language": "en",
+                "advancedConfigSchemaVersion": 2,
+                "killSwitch": true,
+                "dnsProtocol": "doh"
+            },
+            "version": 2
+        })
+        .to_string();
+        merge_ui_preferences_at_paths(&primary, &backup, SETTINGS_KEY, &incoming).unwrap();
+
+        let disk = parse_store(&primary).unwrap();
+        let payload: Value = serde_json::from_str(disk[SETTINGS_KEY].as_str().unwrap()).unwrap();
+        assert_eq!(payload["state"]["language"], "en");
+        assert_eq!(payload["state"]["killSwitch"], false);
+        assert_eq!(payload["state"]["dnsProtocol"], "dot");
+    }
+
+    #[test]
+    fn write_runtime_settings_preserves_ui_preferences_and_unknown_fields() {
+        let dir = TestDirectory::new();
+        let primary = dir.path().join("settings.json");
+        let backup = dir.path().join("settings.json.bak");
+        let initial = store_with_payload(json!({
+            "state": {
+                "language": "tr",
+                "futureUiFlag": true,
+                "killSwitch": false
+            },
+            "version": 2,
+            "futureEnvelope": "keep"
+        }));
+        atomic_write(&primary, &backup, &initial).unwrap();
+
+        let runtime = RuntimeSettings {
+            kill_switch: true,
+            dns_protocol: "dot".into(),
+            active_preset_id: "tr-1".into(),
+            ..Default::default()
+        };
+        write_runtime_settings_at_paths(&primary, &backup, &runtime).unwrap();
+
+        let disk = parse_store(&primary).unwrap();
+        let payload: Value = serde_json::from_str(disk[SETTINGS_KEY].as_str().unwrap()).unwrap();
+        assert_eq!(payload["state"]["language"], "tr");
+        assert_eq!(payload["state"]["futureUiFlag"], true);
+        assert_eq!(payload["futureEnvelope"], "keep");
+        assert_eq!(payload["state"]["killSwitch"], true);
+        assert_eq!(payload["state"]["dnsProtocol"], "dot");
+        assert_eq!(payload["state"]["activePresetId"], "tr-1");
     }
 
     #[test]
@@ -726,20 +814,6 @@ mod tests {
     }
 
     #[test]
-    fn pattern_rollback_invalidates_window_snapshots() {
-        WINDOW_SNAPSHOTS
-            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-            .lock()
-            .unwrap()
-            .insert("failed-candidate-window".into(), "candidate".into());
-        let previous = store_with_payload(json!({"state": {"marker": "previous"}, "version": 1}));
-        let candidate = store_with_payload(json!({"state": {"marker": "candidate"}, "version": 2}));
-        let (_directory, primary, backup, snapshot) = rollback_fixture(previous, candidate);
-        restore_store_snapshot_at_paths(&primary, &backup, &snapshot).unwrap();
-        assert!(WINDOW_SNAPSHOTS.get().unwrap().lock().unwrap().is_empty());
-    }
-
-    #[test]
     fn pattern_rollback_handles_missing_previous_settings() {
         let previous = Map::new();
         let candidate = store_with_payload(json!({"state": {"marker": "candidate"}, "version": 1}));
@@ -759,15 +833,6 @@ mod tests {
         let rollback_succeeded =
             restore_store_snapshot_at_paths(&primary, &backup, &snapshot).is_ok();
         assert!(!rollback_succeeded);
-    }
-
-    #[test]
-    fn successful_pattern_transaction_does_not_restore_snapshot() {
-        let previous = store_with_payload(json!({"state": {"marker": "previous"}, "version": 1}));
-        let candidate = store_with_payload(json!({"state": {"marker": "candidate"}, "version": 2}));
-        let (_directory, primary, _backup, _snapshot) =
-            rollback_fixture(previous, candidate.clone());
-        assert_eq!(parse_store(&primary).unwrap(), candidate);
     }
 
     #[test]

@@ -8,7 +8,6 @@ const ALLOWED_PREFIXES: &[&str] = &[
     "--filter-udp=",
     "--wf-tcp=",
     "--wf-udp=",
-    "--qnum=",
     "--dpi-desync=",
     "--dpi-desync-split-pos=",
     "--dpi-desync-split-seqovl=",
@@ -19,7 +18,6 @@ const ALLOWED_PREFIXES: &[&str] = &[
     "--dpi-desync-split-http-req=",
     "--dpi-desync-split-tls=",
     "--dpi-desync-badseq-increment=",
-    "--dpi-desync-fwmark=",
     "--wssize=",
 ];
 
@@ -27,16 +25,10 @@ const ALLOWED_EXACT_ARGS: &[&str] = &[
     "--dpi-desync-any-protocol",
     "--dpi-desync-autottl",
     "--debug",
-    "--debug2",
 ];
 
 const FORBIDDEN_CHARS: &[char] = &[
     '&', ';', '|', '`', '$', '<', '>', '\'', '"', '\\', '/', '\n', '\r', '\0',
-];
-
-const MAX_HOSTLIST_ARG_LEN: usize = 512;
-const FORBIDDEN_HOSTLIST_CHARS: &[char] = &[
-    '&', ';', '|', '`', '$', '<', '>', '\'', '"', '\n', '\r', '\0',
 ];
 
 pub fn validate_preset_args(args: &[String]) -> Result<(), EngineError> {
@@ -55,60 +47,6 @@ pub fn validate_preset_args(args: &[String]) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn is_allowed_hostlist_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase().replace('\\', "/");
-    // Whitelist check: Must end with .txt
-    if !lower.ends_with(".txt") {
-        return false;
-    }
-    // Must not contain path traversal
-    if lower.contains("..") {
-        return false;
-    }
-    // Whitelist check: Must be a bare .txt filename or reside within a recognized Vane application data directory
-    let is_bare_file = !lower.contains('/');
-    let is_vane_app_path = lower.contains("/vane/") || lower.starts_with("vane/");
-    is_bare_file || is_vane_app_path
-}
-
-#[allow(dead_code)]
-pub(crate) fn validate_internal_hostlist_path(path: &str) -> Result<(), EngineError> {
-    if path.len() > MAX_HOSTLIST_ARG_LEN {
-        return Err(EngineError::InvalidPreset(format!(
-            "Hostlist path too long ({} > {} limit)",
-            path.len(),
-            MAX_HOSTLIST_ARG_LEN
-        )));
-    }
-    if path.is_empty() {
-        return Err(EngineError::InvalidPreset(
-            "Hostlist file path cannot be empty.".into(),
-        ));
-    }
-    for &ch in FORBIDDEN_HOSTLIST_CHARS {
-        if path.contains(ch) {
-            return Err(EngineError::InvalidPreset(format!(
-                "Unsafe character '{:?}' detected in hostlist path: \"{}\"",
-                ch,
-                sanitize_for_log(path)
-            )));
-        }
-    }
-    if path.contains("..") {
-        return Err(EngineError::InvalidPreset(format!(
-            "Path traversal detected in hostlist path: \"{}\"",
-            sanitize_for_log(path)
-        )));
-    }
-    if !is_allowed_hostlist_path(path) {
-        return Err(EngineError::InvalidPreset(format!(
-            "Hostlist path must be a .txt file under the Vane application data directory: \"{}\"",
-            sanitize_for_log(path)
-        )));
-    }
-    Ok(())
-}
-
 fn validate_single_arg(arg: &str) -> Result<(), EngineError> {
     if arg.is_empty() {
         return Err(EngineError::InvalidPreset(
@@ -119,6 +57,13 @@ fn validate_single_arg(arg: &str) -> Result<(), EngineError> {
     if arg.starts_with("--hostlist=") || arg.starts_with("--hostlist-exclude=") {
         return Err(EngineError::InvalidPreset(
             "Hostlist path arguments are forbidden in presets and injected internally only.".into(),
+        ));
+    }
+
+    if arg.starts_with("--qnum=") || arg.starts_with("--dpi-desync-fwmark=") {
+        return Err(EngineError::InvalidPreset(
+            "Queue number and fwmark arguments are forbidden in presets and injected internally only."
+                .into(),
         ));
     }
 
@@ -178,15 +123,11 @@ fn validate_single_arg(arg: &str) -> Result<(), EngineError> {
     } else if let Some(value) = arg.strip_prefix("--dpi-desync-split-pos=") {
         validate_split_positions(value)?;
     } else if let Some(value) = arg.strip_prefix("--dpi-desync-split-seqovl=") {
-        validate_number(value, 1, 65_535, "split seqovl")?;
+        validate_number(value, 1, 32_767, "split seqovl")?;
     } else if let Some(value) = arg.strip_prefix("--dpi-desync-badseq-increment=") {
         validate_badseq_increment(value)?;
     } else if let Some(value) = arg.strip_prefix("--wssize=") {
-        validate_number(value, 1, 16_777_216, "TCP window")?;
-    } else if let Some(value) = arg.strip_prefix("--qnum=") {
-        validate_number(value, 0, 65_535, "queue number")?;
-    } else if let Some(value) = arg.strip_prefix("--dpi-desync-fwmark=") {
-        validate_fwmark(value)?;
+        validate_number(value, 1, 65_535, "TCP window")?;
     }
 
     Ok(())
@@ -201,21 +142,6 @@ fn validate_badseq_increment(value: &str) -> Result<(), EngineError> {
             "badseq-increment cannot be zero.".into(),
         ));
     }
-    Ok(())
-}
-
-fn validate_fwmark(value: &str) -> Result<(), EngineError> {
-    if value.is_empty() {
-        return Err(EngineError::InvalidPreset("fwmark cannot be empty.".into()));
-    }
-    let (radix, clean) = if let Some(hex) = value.strip_prefix("0x") {
-        (16, hex)
-    } else {
-        (10, value)
-    };
-    u32::from_str_radix(clean, radix).map_err(|_| {
-        EngineError::InvalidPreset("fwmark must be a valid 32-bit integer or hex.".into())
-    })?;
     Ok(())
 }
 
@@ -331,7 +257,7 @@ fn validate_strategy(value: &str) -> Result<(), EngineError> {
             "Desync strategy cannot be empty.".into(),
         ));
     }
-    let raw_methods: Vec<&str> = value.split(',').map(str::trim).collect();
+    let raw_methods: Vec<&str> = value.split(',').collect();
     if raw_methods.len() > MAX_DESYNC_METHODS {
         return Err(EngineError::InvalidPreset(format!(
             "Too many desync methods ({} > {MAX_DESYNC_METHODS}).",
@@ -346,11 +272,6 @@ fn validate_strategy(value: &str) -> Result<(), EngineError> {
                 "Desync strategy '{raw}' is not supported by the bundled engine."
             ))
         })?;
-        if method == DesyncMethod::NoneMethod && raw_methods.len() > 1 {
-            return Err(EngineError::InvalidPreset(
-                "Desync method 'none' cannot be combined with other methods.".into(),
-            ));
-        }
         if !seen.insert(method.clone()) {
             return Err(EngineError::InvalidPreset(format!(
                 "Duplicate desync method '{raw}'."
@@ -359,7 +280,7 @@ fn validate_strategy(value: &str) -> Result<(), EngineError> {
         parsed.push(method);
     }
     for i in 0..parsed.len().saturating_sub(1) {
-        if parsed[i].phase() > parsed[i + 1].phase() {
+        if parsed[i].phase() >= parsed[i + 1].phase() {
             return Err(EngineError::InvalidPreset(format!(
                 "Invalid desync phase ordering: '{}' precedes '{}'.",
                 raw_methods[i],
@@ -418,7 +339,6 @@ mod tests {
             "--dpi-desync-autottl".to_string(),
             "--wssize=1300".to_string(),
             "--filter-tcp=80".to_string(),
-            "--qnum=200".to_string(),
             "--dpi-desync-split-seqovl=2".to_string(),
             "--dpi-desync-badseq-increment=-1000".to_string(),
         ];
@@ -527,11 +447,6 @@ mod tests {
         let preset_hostlist =
             vec!["--hostlist=/home/user/.local/share/vane/whitelist.txt".to_string()];
         assert!(validate_preset_args(&preset_hostlist).is_err());
-        assert!(
-            validate_internal_hostlist_path("/home/user/.local/share/vane/whitelist.txt").is_ok()
-        );
-        assert!(validate_internal_hostlist_path("../etc/passwd").is_err());
-        assert!(validate_internal_hostlist_path("C:/Windows/win.ini").is_err());
     }
 
     #[test]
@@ -556,16 +471,44 @@ mod tests {
     }
 
     #[test]
-    fn test_linux_qnum_arg_passes() {
-        let args = vec!["--qnum=200".to_string()];
-        assert!(validate_preset_args(&args).is_ok());
+    fn internal_only_and_removed_args_are_rejected() {
+        for arg in [
+            "--qnum=200",
+            "--dpi-desync-fwmark=0x40000000",
+            "--dpi-desync-fwmark=1073741824",
+            "--dpi-desync-fwmark=0",
+            "--dpi-desync-fwmark=invalid",
+            "--debug2",
+            "--wssize=65536",
+            "--dpi-desync-split-seqovl=32768",
+            "--dpi-desync=fake,rst",
+            "--dpi-desync=split,disorder",
+            "--dpi-desync=hostfake",
+            "--dpi-desync=none",
+            "--dpi-desync=FAKE",
+            "--dpi-desync=fake, split",
+        ] {
+            assert!(
+                validate_preset_args(&[arg.to_string()]).is_err(),
+                "expected arg to be rejected: {arg}"
+            );
+        }
     }
 
     #[test]
-    fn test_fwmark_arg_passes() {
-        assert!(validate_preset_args(&["--dpi-desync-fwmark=0x40000000".to_string()]).is_ok());
-        assert!(validate_preset_args(&["--dpi-desync-fwmark=1073741824".to_string()]).is_ok());
-        assert!(validate_preset_args(&["--dpi-desync-fwmark=invalid".to_string()]).is_err());
+    fn zapret_v72_12_bounds_and_phase_combos_pass() {
+        for arg in [
+            "--wssize=65535",
+            "--dpi-desync-split-seqovl=32767",
+            "--dpi-desync=syndata,fake,multidisorder",
+            "--dpi-desync=fake,hostfakesplit",
+            "--dpi-desync=fake,fakeddisorder",
+        ] {
+            assert!(
+                validate_preset_args(&[arg.to_string()]).is_ok(),
+                "expected arg to pass: {arg}"
+            );
+        }
     }
 
     #[test]

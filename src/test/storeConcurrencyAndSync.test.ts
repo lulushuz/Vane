@@ -1,7 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyExternalStoreSync, useEngineStore } from '../store/engineStore';
+import {
+  applyExternalLanguage,
+  applyRuntimeSnapshot,
+  useEngineStore,
+} from '../store/engineStore';
 import { mockIpc, resetStoreToDefaults } from './mockIpc';
 
 const SRC_ROOT = path.resolve(__dirname, '..');
@@ -149,8 +153,8 @@ describe('M4.3 — Store concurrency, rollback isolation, cross-window dedup & s
     expect(calls).toHaveLength(1);
     expect(calls[0].payload).toMatchObject({
       adblock: true,
-      enabled: true,
     });
+    expect(calls[0].payload).not.toHaveProperty('enabled');
   });
 
   it('BUG-04: bypass rejection rolls back optimistic state and ignores stale catch blocks', async () => {
@@ -216,15 +220,59 @@ describe('M4.3 — Store concurrency, rollback isolation, cross-window dedup & s
     expect(useEngineStore.getState().bypassMode).toBe('all');
   });
 
-  it('BUG-13: applyExternalStoreSync updates state with zero redundant settings_set IPC writes', async () => {
-    applyExternalStoreSync({ language: 'tr', activePresetId: 'tr-1' });
+  it('BUG-13: applyRuntimeSnapshot and applyExternalLanguage trigger zero redundant settings_set IPC writes', async () => {
+    applyExternalLanguage('tr');
+    applyRuntimeSnapshot({
+      stateRevision: 2,
+      engineStatus: { variant: 'stopped' },
+      activePresetId: 'tr-1',
+      bypassMode: 'whitelist',
+      whitelistDomains: ['example.com'],
+      blacklistDomains: [],
+      dnsProtocol: 'dot',
+      dnsAdBlock: true,
+      dnsCache: true,
+      proxySocks5: '',
+      killSwitch: true,
+      watchdog: true,
+      dnsForwarderEnabled: true,
+      healthCheckTargets: ['example.com'],
+      selectedDnsId: 'google',
+      dnsCustomPrimary: '',
+      dnsCustomSecondary: '',
+    });
     await vi.advanceTimersByTimeAsync(0);
 
     expect(useEngineStore.getState().language).toBe('tr');
     expect(useEngineStore.getState().activePresetId).toBe('tr-1');
+    expect(useEngineStore.getState().killSwitch).toBe(true);
+    expect(useEngineStore.getState().dnsProtocol).toBe('dot');
     expect(mockIpc.getCallsForCommand('settings_set')).toHaveLength(0);
 
-    // Local user mutation still writes settings_set once.
+    // Out-of-order stale snapshot is discarded.
+    applyRuntimeSnapshot({
+      stateRevision: 1,
+      engineStatus: { variant: 'stopped' },
+      activePresetId: 'default',
+      bypassMode: 'all',
+      whitelistDomains: [],
+      blacklistDomains: [],
+      dnsProtocol: 'doh',
+      dnsAdBlock: false,
+      dnsCache: false,
+      proxySocks5: '',
+      killSwitch: false,
+      watchdog: false,
+      dnsForwarderEnabled: false,
+      healthCheckTargets: ['example.com'],
+      selectedDnsId: '',
+      dnsCustomPrimary: '',
+      dnsCustomSecondary: '',
+    });
+    expect(useEngineStore.getState().activePresetId).toBe('tr-1');
+    expect(useEngineStore.getState().killSwitch).toBe(true);
+
+    // Local UI-only language mutation still writes settings_set once.
     await useEngineStore.getState().setLanguage('en');
     await vi.advanceTimersByTimeAsync(0);
     expect(mockIpc.getCallsForCommand('settings_set')).toHaveLength(1);
@@ -239,5 +287,81 @@ describe('M4.3 — Store concurrency, rollback isolation, cross-window dedup & s
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it('H7a: storageAdapter persists rapid A -> B -> A toggle and serializes getItem behind pending setItem', async () => {
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    let first = true;
+    mockIpc.registerHandler('settings_set', async (payload) => {
+      events.push(`set:${payload?.value}`);
+      if (first) {
+        first = false;
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      return {};
+    });
+    mockIpc.registerHandler('settings_get', async () => {
+      events.push('get');
+      return JSON.stringify('A');
+    });
+
+    const storage = (useEngineStore.persist as any).getOptions().storage;
+    const p1 = storage.setItem('toggle-key', 'A');
+    const p2 = storage.setItem('toggle-key', 'B');
+    const p3 = storage.setItem('toggle-key', 'A');
+    const pGet = storage.getItem('toggle-key');
+
+    await vi.advanceTimersByTimeAsync(0);
+    releaseFirst();
+    await Promise.all([p1, p2, p3, pGet]);
+
+    expect(events).toEqual(['set:"A"', 'set:"B"', 'set:"A"', 'get']);
+  });
+
+  it('H7b: late hydration merge and onRehydrateStorage preserve live RuntimeSnapshot fields', () => {
+    applyRuntimeSnapshot({
+      stateRevision: 2,
+      engineStatus: { variant: 'stopped' },
+      activePresetId: 'tr-1',
+      bypassMode: 'whitelist',
+      whitelistDomains: ['example.com'],
+      blacklistDomains: [],
+      dnsProtocol: 'dot',
+      dnsAdBlock: true,
+      dnsCache: true,
+      proxySocks5: '',
+      killSwitch: true,
+      watchdog: true,
+      dnsForwarderEnabled: true,
+      healthCheckTargets: ['example.com'],
+      selectedDnsId: 'google',
+      dnsCustomPrimary: '',
+      dnsCustomSecondary: '',
+    });
+
+    const persistOpts = (useEngineStore.persist as any).getOptions();
+    const merged = persistOpts.merge(
+      {
+        language: 'tr',
+        advancedConfigSchemaVersion: 2,
+        activePresetId: 'stale-preset',
+        dnsForwarderEnabled: false,
+      },
+      useEngineStore.getState(),
+    );
+    expect(merged.language).toBe('tr');
+    expect(merged.activePresetId).toBe('tr-1');
+    expect(merged.dnsForwarderEnabled).toBe(true);
+
+    const rehydrated = {
+      ...merged,
+      dnsForwarderEnabled: true,
+    };
+    persistOpts.onRehydrateStorage()(rehydrated, undefined);
+    expect(rehydrated.dnsForwarderEnabled).toBe(true);
+    expect(rehydrated.activePresetId).toBe('tr-1');
   });
 });

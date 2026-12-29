@@ -39,16 +39,17 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), tauri::Error> {
             .on_menu_event(|app, event| match event.id().as_ref() {
                 "quit" => {
                     tracing::info!("Exit requested from tray menu.");
-                    if let Some(state) = app.try_state::<AppState>() {
-                        let manager = state.engine_manager.clone();
-                        let app_handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = manager.stop(&app_handle).await;
-                            app_handle.exit(0);
-                        });
-                        return;
-                    }
-                    app.exit(0);
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(state) = app_handle.try_state::<AppState>() {
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(6),
+                                state.coordinator.shutdown(),
+                            )
+                            .await;
+                        }
+                        app_handle.exit(0);
+                    });
                 }
                 "show" => {
                     if let Some(window) = app.get_webview_window("main") {
@@ -64,7 +65,9 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), tauri::Error> {
                     tracing::info!("Update check requested from tray menu.");
                     let app_handle = app.clone();
                     tauri::async_runtime::spawn(async move {
-                        let _ = check_for_updates(app_handle).await;
+                        if let Ok(Some(_)) = check_for_updates(app_handle.clone()).await {
+                            let _ = open_settings_window(app_handle).await;
+                        }
                     });
                 }
                 "settings" => {
@@ -89,6 +92,15 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), tauri::Error> {
                         if is_visible {
                             let _ = window.close();
                             return;
+                        }
+                    }
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        if let Ok(guard) = state.last_main_destroyed.lock() {
+                            if guard.is_some_and(|t| {
+                                t.elapsed() < std::time::Duration::from_millis(350)
+                            }) {
+                                return;
+                            }
                         }
                     }
                     crate::show_or_create_main_window(app_handle);

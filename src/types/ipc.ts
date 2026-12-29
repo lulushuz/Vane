@@ -1,21 +1,20 @@
+import type { EngineStatus } from './engine';
+
 export const DEFAULT_HEALTH_CHECK_TARGET = 'example.com';
 
 export const IPC_EVENTS = {
   LOG_BATCH: 'log_batch',
   LOG_STRUCTURED: 'log_structured',
   ENGINE_STATUS: 'engine_status',
+  RUNTIME_STATE_CHANGED: 'runtime_state_changed',
   DNS_STATUS_CHANGED: 'dns_status_changed',
   DNS_AUTO_APPLIED: 'dns_auto_applied',
   NETWORK_CHANGED: 'network_changed',
-  SYNC_ACTIVE_PRESET: 'sync_active_preset',
   SYNC_LANGUAGE: 'sync_language',
   BYPASS_CONFIG_SYNCED: 'bypass_config_synced',
-  SYNC_DNS_FORWARDER_ENABLED: 'sync_dns_forwarder_enabled',
   DNS_CONFIG_SYNCED: 'dns_config_synced',
-  SYNC_KILL_SWITCH: 'sync_kill_switch',
-  SYNC_PROXY_SOCKS5: 'sync_proxy_socks5',
-  SYNC_WATCHDOG: 'sync_watchdog',
-  SYNC_HEALTH_CHECK_TARGETS: 'sync_health_check_targets',
+  PRESETS_CHANGED: 'presets_changed',
+  REMOTE_PRESETS_UPDATED: 'remote_presets_updated',
 } as const;
 
 export const DNS_WATCHDOG_ROLLBACK_CODE = 'DNS_WATCHDOG_TRANSACTION_ROLLBACK_COMPLETED' as const;
@@ -38,15 +37,14 @@ export const STRUCTURED_LOG_CODES = [
   'ENGINE_STARTED',
   'ENGINE_STOPPED',
   'ENGINE_ALREADY_RUNNING',
-  'ENGINE_START_FAILED_KILL_SWITCH_ROLLBACK',
-  'ENGINE_STOP_KILL_SWITCH_CLEANUP_FAILED',
+  'ENGINE_CRASH_RESTART_SCHEDULED',
+  'ENGINE_CRASH_RECOVERED',
+  'ENGINE_CRASH_RESTART_EXHAUSTED',
   'DNS_AUTO_GUARD_APPLIED',
   'DNS_AUTO_GUARD_FAILED',
   'DNS_FORWARDER_VERIFIED',
   'DNS_FORWARDER_STOPPED',
   'DNS_FORWARDER_ALREADY_ACTIVE',
-  'DNS_FORWARDER_RESTARTED',
-  'DNS_FORWARDER_STARTED_FOR_KILL_SWITCH',
   'DNS_STARTUP_RECOVERY_RESTORED',
   'DNS_WATCHDOG_ENABLED',
   'DNS_WATCHDOG_DISABLED',
@@ -58,9 +56,6 @@ export const STRUCTURED_LOG_CODES = [
   'DNS_SOCKS5H_VERIFIED',
   'DNS_KILL_SWITCH_APPLIED',
   'DNS_KILL_SWITCH_CLEANUP_COMPLETED',
-  'PATTERN_VERIFIED_ALL',
-  'PATTERN_VERIFIED_WHITELIST',
-  'PATTERN_VERIFIED_BLACKLIST',
   'PATTERN_SAVED',
   'PATTERN_RESTARTING_ENGINE',
   'SETTINGS_BACKUP_RECOVERED',
@@ -180,5 +175,29 @@ export interface ArtifactIntegrityStatusDto {
   failedArtifactId?: string;
   errorCode?: string;
   lastVerifiedAt?: string;
+}
+
+export type ReplayLogEntry =
+  | { kind: 'raw'; timestampMs: number; line: string }
+  | ({ kind: 'structured' } & StructuredLogEvent);
+
+export interface RuntimeSnapshot {
+  stateRevision: number;
+  engineStatus: EngineStatus;
+  activePresetId: string;
+  bypassMode: 'all' | 'whitelist' | 'blacklist';
+  whitelistDomains: string[];
+  blacklistDomains: string[];
+  dnsProtocol: 'doh' | 'dot';
+  dnsAdBlock: boolean;
+  dnsCache: boolean;
+  proxySocks5: string;
+  killSwitch: boolean;
+  watchdog: boolean;
+  dnsForwarderEnabled: boolean;
+  healthCheckTargets: string[];
+  selectedDnsId: string;
+  dnsCustomPrimary: string;
+  dnsCustomSecondary: string;
 }
 

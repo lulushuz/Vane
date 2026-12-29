@@ -19,26 +19,14 @@ describe('Bug Reproducer Tests (P01 Behavior Freezing)', () => {
     });
 
     const startPromise = useEngineStore.getState().startEngine('default');
+    await startPromise;
 
     const bypassCall = mockIpc.getCallsForCommand('sync_bypass_config').pop();
     expect(bypassCall).toBeDefined();
     expect(bypassCall?.payload?.mode).toBe('whitelist');
     expect(bypassCall?.payload?.whitelistDomains).toEqual(['verified-authoritative.com']);
-
-    await startPromise;
   });
 
-
-  it('BR-02: documents .json vs .vane export extension mismatch (Target: P08, Risk: R-02)', async () => {
-    mockIpc.registerError('export_preset', 'Backend requires signed .vane format');
-
-    await expect(
-      mockIpc.handleInvoke('export_preset', {
-        filePath: 'C:/presets/my-preset.json',
-        content: '{}',
-      }),
-    ).rejects.toBe('Backend requires signed .vane format');
-  });
 
   it('BR-03: verifies legacy doq selection is migrated to doh upon state hydration (R-14 resolved)', async () => {
     const { migratePersistedEngineState } = await import('../store/persistence');
@@ -46,37 +34,31 @@ describe('Bug Reproducer Tests (P01 Behavior Freezing)', () => {
     expect(migrated.dnsProtocol).toBe('doh');
   });
 
-
-  it('BR-04: documents optimistic UI representation when backend returns Prepared stage (Target: P04/P05, Risk: R-26)', async () => {
+  it('BR-04: syncs whitelist bypass config and preserves Prepared stage when engine is stopped', async () => {
     mockIpc.registerHandler('sync_bypass_config', () => ({
       configRevision: 1,
       mode: 'whitelist',
       domainCount: 1,
       whitelistDomains: ['site.com'],
       blacklistDomains: [],
-      stage: 'prepared', // Not yet started
+      canonicalWhitelistDomains: ['site.com'],
+      canonicalBlacklistDomains: [],
+      stage: 'prepared',
       engineRunning: false,
+      engineRestarted: false,
     }));
 
     useEngineStore.getState().setBypassMode('whitelist');
     useEngineStore.getState().setWhitelistDomains(['site.com']);
+    await new Promise((resolve) => setTimeout(resolve, 150));
 
-    // UI state shows whitelist immediately (optimistic applied state)
+    const bypassCall = mockIpc.getCallsForCommand('sync_bypass_config').pop();
+    expect(bypassCall).toBeDefined();
+    expect(bypassCall?.payload?.mode).toBe('whitelist');
+    expect(bypassCall?.payload?.whitelistDomains).toEqual(['site.com']);
     expect(useEngineStore.getState().bypassMode).toBe('whitelist');
     expect(useEngineStore.getState().whitelistDomains).toEqual(['site.com']);
-  });
-
-  it('BR-05: documents PID-only running status without active traffic health check (Target: P14, Risk: R-17)', async () => {
-    mockIpc.registerHandler('start_engine_with_dns_guard', () => ({
-      variant: 'ready', generation: 1, revision: 1, fingerprint: 'fixture',
-      pid: 4321,
-    }));
-
-    await useEngineStore.getState().startEngine('default');
-
-    const status = useEngineStore.getState().status;
-    expect(status).toEqual({ variant: 'ready', pid: 4321, generation: 1, revision: 1, fingerprint: 'fixture' });
-    // Healthy connectivity state is not verified separately in current UI state model
+    expect(useEngineStore.getState().status.variant).toBe('stopped');
   });
 
   it('BR-06 resolved: non-443 UDP port ranges survive Advanced parse and serialization', () => {

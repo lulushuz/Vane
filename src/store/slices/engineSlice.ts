@@ -1,14 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
-import { emit } from '@tauri-apps/api/event';
 import type { StateCreator } from 'zustand';
 import { ipcSyncCoordinator } from '../../services/ipcSyncCoordinator';
 import { DEFAULT_ADVANCED_CANDIDATE } from '../../types/advanced';
 import type { EngineStatus, Preset } from '../../types/engine';
 import {
-  IPC_EVENTS,
   normalizeIpcError,
   type BypassConfigStatus,
   type DnsConfigStatus,
+  type RuntimeSnapshot,
 } from '../../types/ipc';
 import { PERSIST_SCHEMA_VERSION, activePatternDomains } from '../persistence';
 import type { EngineSlice, EngineStore } from '../types';
@@ -25,7 +24,7 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
   setActivePreset: async (presetId) => {
     set({ activePresetId: presetId });
     try {
-      await emit(IPC_EVENTS.SYNC_ACTIVE_PRESET, presetId);
+      await invoke<RuntimeSnapshot>('set_active_preset', { presetId });
     } catch {
       /* ignore in dev */
     }
@@ -59,14 +58,26 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
 
   deletePreset: async (presetId: string) => {
     try {
+      const activeVariant = get().status.variant;
+      const isEngineActive =
+        activeVariant === 'ready'
+        || activeVariant === 'starting'
+        || activeVariant === 'waitingForReadiness'
+        || activeVariant === 'recovering'
+        || activeVariant === 'running';
+      if (get().activePresetId === presetId && isEngineActive) {
+        await get().stopEngine();
+      }
       await invoke('delete_custom_preset', { presetId });
       await get().refreshPresets();
       if (get().activePresetId === presetId) {
         await get().setActivePreset('default');
       }
     } catch (err) {
-      console.error('Preset silinemedi:', err);
-      get().appendLog(`[ERROR] Preset deletion failed: ${err}`, 'error');
+      const normalized = normalizeIpcError(err);
+      console.error('Preset silinemedi:', normalized.message);
+      get().appendLog(`[ERROR] Preset deletion failed: ${normalized.message}`, 'error');
+      throw new Error(normalized.message);
     }
   },
 
@@ -87,11 +98,12 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
     const dnsRevision = ipcSyncCoordinator.claimImmediateDnsRevision();
 
     try {
+      await invoke<RuntimeSnapshot>('set_active_preset', { presetId: id }).catch(() => {});
       const current = get();
       const wl = Array.isArray(current.whitelistDomains) ? current.whitelistDomains : [];
       const bl = Array.isArray(current.blacklistDomains) ? current.blacklistDomains : [];
       const activeDomains = activePatternDomains(current.bypassMode, wl, bl);
-      await invoke<BypassConfigStatus>('sync_bypass_config', {
+      const bypassResult = await invoke<BypassConfigStatus>('sync_bypass_config', {
         mode: current.bypassMode,
         list: activeDomains.join('\n'),
         proxy: current.proxySocks5,
@@ -100,16 +112,48 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
         blacklistDomains: bl,
         activePresetId: current.activePresetId || 'default',
       });
+      if (bypassResult?.stage === 'superseded' || bypassResult?.superseded) {
+        return;
+      }
+      if (bypassResult?.stage === 'rolled_back' || bypassResult?.rollbackPerformed) {
+        ipcSyncCoordinator.commitBypassRevision(bypassRevision);
+        ipcSyncCoordinator.commitDnsRevision(dnsRevision);
+        set({
+          status: {
+            variant: 'error',
+            message: get().language === 'tr'
+              ? 'Bypass yapılandırması uygulanamadı ve geri alındı.'
+              : 'Bypass configuration failed to apply and was rolled back.',
+          },
+        });
+        return;
+      }
       ipcSyncCoordinator.commitBypassRevision(bypassRevision);
-      await invoke<DnsConfigStatus>('sync_dns_settings', {
+      const dnsResult = await invoke<DnsConfigStatus>('sync_dns_settings', {
         protocol: current.dnsProtocol,
         adblock: current.dnsAdBlock,
         cache: current.dnsCache,
         socks5Proxy: current.proxySocks5,
         healthCheckTargets: current.healthCheckTargets,
         emitEvent: true,
-        enabled: current.dnsForwarderEnabled,
+        provider: current.selectedDnsId === 'google' ? 'google' : 'cloudflare',
+        killSwitch: current.killSwitch,
       });
+      if (dnsResult?.stage === 'superseded' || dnsResult?.superseded) {
+        return;
+      }
+      if (dnsResult?.stage === 'rolled_back' || dnsResult?.rollbackPerformed) {
+        ipcSyncCoordinator.commitDnsRevision(dnsRevision);
+        set({
+          status: {
+            variant: 'error',
+            message: get().language === 'tr'
+              ? 'DNS yapılandırması uygulanamadı ve geri alındı.'
+              : 'DNS configuration failed to apply and was rolled back.',
+          },
+        });
+        return;
+      }
       ipcSyncCoordinator.commitDnsRevision(dnsRevision);
       if (current.dnsForwarderEnabled) {
         const forwarder = await invoke<{ active: boolean }>('get_doh_forwarder_status');
@@ -168,7 +212,15 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
       );
     } catch (err) {
       if (!ipcSyncCoordinator.isCurrentLifecycle(token)) return;
+      const error = normalizeIpcError(err);
       console.error('Durdurma hatası:', err);
+      set({ status: { variant: 'error', message: error.message, code: error.code } });
+      get().appendLog(
+        get().language === 'tr'
+          ? `[ERROR] DPI bypass durdurulamadı: ${error.message}`
+          : `[ERROR] DPI bypass could not stop: ${error.message}`,
+        'error',
+      );
     }
   },
 });

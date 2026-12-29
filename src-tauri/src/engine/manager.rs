@@ -16,7 +16,7 @@ use crate::engine::job::JobObjectGuard;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[cfg(target_os = "windows")]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-const AUTOMATIC_RESTART_ENABLED: bool = false;
+const ENGINE_STARTUP_GRACE_PERIOD: std::time::Duration = std::time::Duration::from_millis(2500);
 
 // Enum representing engine status.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -26,6 +26,13 @@ pub enum EngineStatus {
     Starting,
     WaitingForReadiness {
         pid: u32,
+    },
+    Recovering {
+        attempt: u32,
+        #[serde(rename = "maxAttempts")]
+        max_attempts: u32,
+        #[serde(rename = "retryInSecs")]
+        retry_in_secs: u64,
     },
     Ready {
         pid: u32,
@@ -87,7 +94,9 @@ pub enum EngineState {
     Running {
         handle: Box<ProcessHandle>,
     },
-    Stopping,
+    Stopping {
+        done: Arc<tokio::sync::Notify>,
+    },
     Failed(EngineError),
 }
 
@@ -131,6 +140,7 @@ impl EngineManager {
         self.pattern_transaction_lock.clone()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn desired_config(
         &self,
     ) -> Option<crate::engine::runtime_config::VerifiedRuntimeConfig> {
@@ -177,13 +187,28 @@ impl EngineManager {
         }
     }
 
+    fn collect_verified_group_locks(
+        verified_group: &crate::security::artifact_integrity::VerifiedArtifactGroup,
+    ) -> Vec<std::sync::Arc<std::fs::File>> {
+        let mut locked_handles = Vec::with_capacity(1 + verified_group.dependencies.len());
+        if let Some(handle) = verified_group.executable._locked_handle.as_ref() {
+            locked_handles.push(std::sync::Arc::clone(handle));
+        }
+        for dep in &verified_group.dependencies {
+            if let Some(handle) = dep._locked_handle.as_ref() {
+                locked_handles.push(std::sync::Arc::clone(handle));
+            }
+        }
+        locked_handles
+    }
+
     pub(crate) fn resolve_verified_resource_binary(
         dispatcher: &impl EngineEventDispatcher,
     ) -> Result<
         (
             std::path::PathBuf,
             String,
-            Option<std::sync::Arc<std::fs::File>>,
+            Vec<std::sync::Arc<std::fs::File>>,
         ),
         EngineError,
     > {
@@ -195,18 +220,19 @@ impl EngineManager {
 
         let verifier = Sha256ArtifactIntegrityVerifier::from_embedded()?;
         let verified_group = verifier.verify_current_platform_group(&resource_root)?;
+        let locked_handles = Self::collect_verified_group_locks(&verified_group);
 
         Ok((
             verified_group.executable.canonical_path,
             verified_group.executable.sha256.0,
-            verified_group.executable._locked_handle,
+            locked_handles,
         ))
     }
 
     pub(crate) fn resolve_verified_binary(
         dispatcher: &impl EngineEventDispatcher,
-    ) -> Result<(std::path::PathBuf, Option<std::sync::Arc<std::fs::File>>), EngineError> {
-        let (canonical_path, _expected_sha256, locked_handle) =
+    ) -> Result<(std::path::PathBuf, Vec<std::sync::Arc<std::fs::File>>), EngineError> {
+        let (canonical_path, _expected_sha256, locked_handles) =
             Self::resolve_verified_resource_binary(dispatcher)?;
 
         #[cfg(target_os = "linux")]
@@ -247,13 +273,13 @@ impl EngineManager {
                         })
                         && has_nfqws_file_capabilities(staged_path)
                     {
-                        return Ok((staged_path.to_path_buf(), None));
+                        return Ok((staged_path.to_path_buf(), Vec::new()));
                     }
                 }
             }
         }
 
-        Ok((canonical_path, locked_handle))
+        Ok((canonical_path, locked_handles))
     }
 
     // Safely resolves binary path from Resource using binary integrity verifier
@@ -285,7 +311,7 @@ impl EngineManager {
             match &*state_lock {
                 EngineState::Running { .. }
                 | EngineState::Starting { .. }
-                | EngineState::Stopping => {
+                | EngineState::Stopping { .. } => {
                     return Err(EngineError::AlreadyRunning);
                 }
                 _ => {}
@@ -300,9 +326,9 @@ impl EngineManager {
         };
 
         let app_handle = dispatcher.clone_app_handle();
-        let preset_clone = prepared.verified.preset.to_preset();
         let state_clone = self.state.clone();
         let status_clone = self.status.clone();
+        let runtime_config_clone = self.runtime_config_state.clone();
         let dispatcher_clone = dispatcher.clone();
 
         let handle_res = spawn_and_run_prepared(&prepared, generation, &app_handle, rx).await;
@@ -312,7 +338,7 @@ impl EngineManager {
                 let pid = handle.pid();
                 self.set_status(EngineStatus::WaitingForReadiness { pid }, &dispatcher_clone);
                 tokio::select! {
-                    _ = tokio::time::sleep(crate::engine::lifecycle::ENGINE_STARTUP_GRACE_PERIOD) => {}
+                    _ = tokio::time::sleep(ENGINE_STARTUP_GRACE_PERIOD) => {}
                     _ = &mut cancel_rx => {
                         let _ = handle.terminate().await;
                         tracing::info!(generation, pid, "Engine start cancelled during startup grace period.");
@@ -374,15 +400,14 @@ impl EngineManager {
                     log_params,
                 ));
 
-                let generation_counter = self.generation.clone();
                 tokio::spawn(async move {
                     watch_process(
                         pid,
+                        generation,
                         app_handle,
                         state_clone,
                         status_clone,
-                        preset_clone,
-                        generation_counter,
+                        runtime_config_clone,
                     )
                     .await;
                 });
@@ -397,7 +422,7 @@ impl EngineManager {
                 self.set_status(
                     EngineStatus::Error {
                         message: e.to_string(),
-                        code: None,
+                        code: Some(e.code().into()),
                     },
                     &dispatcher_clone,
                 );
@@ -412,59 +437,64 @@ impl EngineManager {
         dispatcher: &D,
     ) -> Result<(), EngineError> {
         let app_handle = dispatcher.clone_app_handle();
-        let desired = self.desired_config();
-        let prepared = if let Some(d) = desired {
-            let app_data_dir = app_handle
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| std::path::PathBuf::from("."));
-            let (prep, _) =
-                crate::engine::pattern_transaction::prepare_runtime_config_for_transaction(
-                    d,
-                    &app_data_dir,
-                )
-                .map_err(|e| EngineError::ConfigParseError(e.to_string()))?;
-            prep
-        } else {
-            let bypass_config = read_bypass_config(&app_handle)?;
-            bypass_config.validate_for_start()?;
-            let candidate = crate::engine::runtime_config::candidate_from_preset_and_sources(
-                preset,
-                &bypass_config.mode,
-                &bypass_config.domain_list,
-                bypass_config.kill_switch,
-            );
-            let revision = crate::engine::runtime_config::ConfigRevision::new(1);
-            let verified =
-                crate::engine::runtime_config::verify_runtime_config(candidate, revision)?;
-            self.runtime_config_state()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .set_desired(verified.clone());
-            let app_data_dir = app_handle
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| std::path::PathBuf::from("."));
-            let (prep, _) =
-                crate::engine::pattern_transaction::prepare_runtime_config_for_transaction(
-                    verified,
-                    &app_data_dir,
-                )
-                .map_err(|e| EngineError::ConfigParseError(e.to_string()))?;
-            prep
-        };
-
-        let applied = self.start_prepared_config(prepared, dispatcher).await?;
-        let _ = self
+        let bypass_config = read_bypass_config(&app_handle)?;
+        bypass_config.validate_for_start()?;
+        let candidate = crate::engine::runtime_config::candidate_from_preset_and_sources(
+            preset,
+            &bypass_config.mode,
+            &bypass_config.domain_list,
+            bypass_config.kill_switch,
+        );
+        let revision = self
             .runtime_config_state()
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .commit_applied(applied);
+            .advance_requested_revision()
+            .map_err(|e| EngineError::ConfigParseError(e.to_string()))?;
+        let verified = crate::engine::runtime_config::verify_runtime_config(candidate, revision)?;
+        self.runtime_config_state()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_desired(verified.clone());
+        let app_data_dir = app_handle
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let (prepared, active_filename) =
+            crate::engine::pattern_transaction::prepare_runtime_config_for_transaction(
+                verified,
+                &app_data_dir,
+            )
+            .map_err(|e| EngineError::ConfigParseError(e.to_string()))?;
+        self.runtime_config_state()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_prepared(prepared.clone());
+
+        let applied = self.start_prepared_config(prepared, dispatcher).await?;
+        if let Err(err) = self
+            .runtime_config_state()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .commit_applied(applied)
+        {
+            tracing::warn!("Engine started, but runtime config state commit failed: {err}");
+        }
+        let _ = crate::engine::pattern_transaction::clean_stale_hostlists(
+            &app_data_dir,
+            active_filename.as_deref(),
+            None,
+        );
         Ok(())
     }
 
     pub async fn stop(&self, dispatcher: &impl EngineEventDispatcher) -> Result<(), EngineError> {
-        let mut handle = {
+        enum StopAction {
+            Wait(Arc<tokio::sync::Notify>),
+            Terminate(Box<ProcessHandle>, Arc<tokio::sync::Notify>),
+        }
+
+        let action = {
             let mut state = self.state.lock().map_err(|_| {
                 tracing::error!("State lock poisoned (stop phase).");
                 self.set_status(
@@ -477,57 +507,91 @@ impl EngineManager {
                 EngineError::IoError("State lock poisoned".into())
             })?;
 
-            match std::mem::replace(&mut *state, EngineState::Stopping) {
+            let stop_done = Arc::new(tokio::sync::Notify::new());
+            match std::mem::replace(
+                &mut *state,
+                EngineState::Stopping {
+                    done: Arc::clone(&stop_done),
+                },
+            ) {
                 EngineState::Idle | EngineState::Failed(_) => {
                     *state = EngineState::Idle;
+                    self.runtime_config_state()
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clear_active();
                     self.set_status(EngineStatus::Stopped, dispatcher);
                     return Ok(());
                 }
-                EngineState::Stopping => {
-                    *state = EngineState::Stopping;
-                    return Ok(());
+                EngineState::Stopping { done } => {
+                    *state = EngineState::Stopping {
+                        done: Arc::clone(&done),
+                    };
+                    StopAction::Wait(done)
                 }
                 EngineState::Starting { cancel, .. } => {
                     let _ = cancel.send(());
                     *state = EngineState::Idle;
+                    self.runtime_config_state()
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clear_active();
                     self.set_status(EngineStatus::Stopped, dispatcher);
                     tracing::info!("Engine startup cancelled.");
                     return Ok(());
                 }
-                EngineState::Running { handle } => handle,
+                EngineState::Running { handle } => StopAction::Terminate(handle, stop_done),
             }
         };
 
+        let (mut handle, stop_done) = match action {
+            StopAction::Wait(done) => {
+                done.notified().await;
+                return Ok(());
+            }
+            StopAction::Terminate(handle, done) => (handle, done),
+        };
+
         let termination = handle.terminate().await;
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| EngineError::IoError("State lock poisoned after kill".into()))?;
-        match termination {
-            Ok(()) => {
-                *state = EngineState::Idle;
-                self.set_status(EngineStatus::Stopped, dispatcher);
-                tracing::info!(structured = true, "Engine stopped.");
-                crate::logging::emit_structured_log_global(crate::ipc::StructuredLogEvent::new(
-                    crate::ipc::StructuredLogCode::EngineStopped,
-                    crate::ipc::LogCategory::Engine,
-                    crate::ipc::LogLevel::Info,
-                    std::collections::BTreeMap::new(),
-                ));
-                Ok(())
+        let result = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| EngineError::IoError("State lock poisoned after kill".into()))?;
+            match termination {
+                Ok(()) => {
+                    *state = EngineState::Idle;
+                    self.runtime_config_state()
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clear_active();
+                    self.set_status(EngineStatus::Stopped, dispatcher);
+                    tracing::info!(structured = true, "Engine stopped.");
+                    crate::logging::emit_structured_log_global(
+                        crate::ipc::StructuredLogEvent::new(
+                            crate::ipc::StructuredLogCode::EngineStopped,
+                            crate::ipc::LogCategory::Engine,
+                            crate::ipc::LogLevel::Info,
+                            std::collections::BTreeMap::new(),
+                        ),
+                    );
+                    Ok(())
+                }
+                Err(error) => {
+                    *state = EngineState::Failed(error.clone());
+                    self.set_status(
+                        EngineStatus::Error {
+                            message: error.to_string(),
+                            code: Some(error.code().into()),
+                        },
+                        dispatcher,
+                    );
+                    Err(error)
+                }
             }
-            Err(error) => {
-                *state = EngineState::Failed(error.clone());
-                self.set_status(
-                    EngineStatus::Error {
-                        message: error.to_string(),
-                        code: Some(error.code().into()),
-                    },
-                    dispatcher,
-                );
-                Err(error)
-            }
-        }
+        };
+        stop_done.notify_waiters();
+        result
     }
 
     pub fn current_status(&self) -> EngineStatus {
@@ -535,6 +599,50 @@ impl EngineManager {
             .lock()
             .map(|s| s.clone())
             .unwrap_or(EngineStatus::Stopped)
+    }
+
+    pub(crate) fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_recovering_status(
+        &self,
+        attempt: u32,
+        max_attempts: u32,
+        retry_in_secs: u64,
+        dispatcher: &impl EngineEventDispatcher,
+    ) {
+        self.set_status(
+            EngineStatus::Recovering {
+                attempt,
+                max_attempts,
+                retry_in_secs,
+            },
+            dispatcher,
+        );
+    }
+
+    pub(crate) fn set_crash_exhausted_status(
+        &self,
+        message: String,
+        dispatcher: &impl EngineEventDispatcher,
+    ) {
+        self.set_status(
+            EngineStatus::Error {
+                message,
+                code: Some("ENGINE_CRASH_LIMIT_REACHED".into()),
+            },
+            dispatcher,
+        );
+    }
+
+    pub(crate) fn set_error_status(
+        &self,
+        message: String,
+        code: Option<String>,
+        dispatcher: &impl EngineEventDispatcher,
+    ) {
+        self.set_status(EngineStatus::Error { message, code }, dispatcher);
     }
 
     fn set_status(&self, new_status: EngineStatus, dispatcher: &impl EngineEventDispatcher) {
@@ -546,8 +654,6 @@ impl EngineManager {
         dispatcher.emit_status(&new_status);
     }
 }
-
-use std::sync::RwLock;
 
 #[derive(Clone, Debug)]
 struct BypassConfig {
@@ -578,26 +684,7 @@ impl BypassConfig {
     }
 }
 
-static BYPASS_CONFIG_CACHE: RwLock<Option<BypassConfig>> = RwLock::new(None);
 static KILL_SWITCH_ENABLED: AtomicBool = AtomicBool::new(false);
-
-pub fn update_bypass_config_cache(mode: String, list: String, proxy: String, kill_switch: bool) {
-    KILL_SWITCH_ENABLED.store(kill_switch, Ordering::SeqCst);
-    if let Ok(mut guard) = BYPASS_CONFIG_CACHE.write() {
-        *guard = Some(BypassConfig {
-            mode,
-            domain_list: list,
-            _proxy: proxy,
-            kill_switch,
-        });
-    }
-}
-
-pub fn invalidate_bypass_config_cache() {
-    if let Ok(mut guard) = BYPASS_CONFIG_CACHE.write() {
-        *guard = None;
-    }
-}
 
 pub(crate) fn kill_switch_enabled() -> bool {
     KILL_SWITCH_ENABLED.load(Ordering::SeqCst)
@@ -607,10 +694,10 @@ pub(crate) fn set_kill_switch_enabled(enabled: bool) {
     KILL_SWITCH_ENABLED.store(enabled, Ordering::SeqCst);
 }
 
-fn read_bypass_config(app: &AppHandle) -> Result<BypassConfig, EngineError> {
-    let Some(settings) =
-        crate::settings::read_runtime_settings(app).map_err(EngineError::ConfigParseError)?
-    else {
+fn bypass_config_from_runtime_settings(
+    settings: Option<crate::settings::RuntimeSettings>,
+) -> Result<BypassConfig, EngineError> {
+    let Some(settings) = settings else {
         return Ok(BypassConfig::all_sites());
     };
     if !matches!(
@@ -631,130 +718,111 @@ fn read_bypass_config(app: &AppHandle) -> Result<BypassConfig, EngineError> {
         crate::config::domain::canonicalize_domain_rules(&raw_domains).map_err(|error| {
             EngineError::ConfigParseError(format!("Persisted bypass domain is invalid: {error}"))
         })?;
-    let config = BypassConfig {
+    Ok(BypassConfig {
         mode: settings.bypass_mode,
         domain_list: domains.join("\n"),
         _proxy: settings.proxy_socks5,
         kill_switch: settings.kill_switch,
-    };
-    Ok(config)
+    })
 }
 
-#[cfg(test)]
-fn parse_bypass_config(content: &str) -> Result<BypassConfig, EngineError> {
-    let file_json = serde_json::from_str::<serde_json::Value>(content).map_err(|error| {
-        EngineError::ConfigParseError(format!("Settings JSON is invalid: {error}"))
-    })?;
-    let zustand_raw = file_json.get("vane-settings").ok_or_else(|| {
-        EngineError::ConfigParseError("The persisted Vane settings entry is missing.".to_string())
-    })?;
-    let zustand_json = match zustand_raw {
-        serde_json::Value::String(value) => serde_json::from_str::<serde_json::Value>(value)
-            .map_err(|error| {
-                EngineError::ConfigParseError(format!(
-                    "Persisted Vane settings are invalid: {error}"
-                ))
-            })?,
-        object => object.clone(),
-    };
-    let state = zustand_json.get("state").ok_or_else(|| {
-        EngineError::ConfigParseError("The persisted Vane settings state is missing.".to_string())
-    })?;
-    let mode = state
-        .get("bypassMode")
-        .and_then(|value| value.as_str())
-        .unwrap_or("all")
-        .to_string();
-    if !matches!(mode.as_str(), "all" | "whitelist" | "blacklist") {
-        return Err(EngineError::ConfigParseError(format!(
-            "Unsupported persisted bypass mode: {mode}"
-        )));
-    }
-
-    let array_key = if mode == "whitelist" {
-        "whitelistDomains"
-    } else {
-        "blacklistDomains"
-    };
-    let raw_domains: Vec<String> = state
-        .get(array_key)
-        .and_then(|value| value.as_array())
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    let domains =
-        crate::config::domain::canonicalize_domain_rules(&raw_domains).map_err(|error| {
-            EngineError::ConfigParseError(format!("Persisted bypass domain is invalid: {error}"))
-        })?;
-
-    Ok(BypassConfig {
-        mode,
-        domain_list: domains.join("\n"),
-        _proxy: state
-            .get("proxySocks5")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .to_string(),
-        kill_switch: state
-            .get("killSwitch")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false),
-    })
+fn read_bypass_config(app: &AppHandle) -> Result<BypassConfig, EngineError> {
+    let settings =
+        crate::settings::read_runtime_settings(app).map_err(EngineError::ConfigParseError)?;
+    bypass_config_from_runtime_settings(settings)
 }
 
 #[cfg(test)]
 mod bypass_config_tests {
-    use super::parse_bypass_config;
+    use super::bypass_config_from_runtime_settings;
+    use crate::settings::RuntimeSettings;
 
     #[test]
-    fn corrupt_settings_are_rejected_instead_of_falling_back_to_all() {
-        assert!(parse_bypass_config("{not-json").is_err());
+    fn none_runtime_settings_defaults_to_all_sites() {
+        let cfg = bypass_config_from_runtime_settings(None).expect("defaults succeed");
+        assert_eq!(cfg.mode, "all");
+        assert!(cfg.domain_list.is_empty());
+        assert!(cfg.validate_for_start().is_ok());
     }
 
     #[test]
-    fn whitelist_is_built_from_verified_array_not_legacy_domain_list() {
-        let settings = serde_json::json!({
-            "vane-settings": serde_json::json!({
-                "state": {
-                    "bypassMode": "whitelist",
-                    "domainList": "attacker.example",
-                    "whitelistDomains": [" Roblox.COM. "],
-                    "blacklistDomains": [],
-                    "proxySocks5": "",
-                    "killSwitch": false
-                }
-            }).to_string()
-        });
-        let config = parse_bypass_config(&settings.to_string()).expect("valid settings");
-        assert_eq!(config.domain_list, "roblox.com");
-        assert!(config.validate_for_start().is_ok());
+    fn invalid_bypass_mode_and_invalid_domain_are_rejected() {
+        let bad_mode = RuntimeSettings {
+            bypass_mode: "bogus".into(),
+            ..Default::default()
+        };
+        assert!(bypass_config_from_runtime_settings(Some(bad_mode)).is_err());
+
+        let bad_domain = RuntimeSettings {
+            bypass_mode: "whitelist".into(),
+            whitelist_domains: vec!["not a domain!!".into()],
+            ..Default::default()
+        };
+        assert!(bypass_config_from_runtime_settings(Some(bad_domain)).is_err());
+    }
+
+    #[test]
+    fn whitelist_and_blacklist_canonicalize_selected_array() {
+        let wl = RuntimeSettings {
+            bypass_mode: "whitelist".into(),
+            whitelist_domains: vec![" Roblox.COM. ".into()],
+            blacklist_domains: vec!["ignored.example".into()],
+            ..Default::default()
+        };
+        let cfg = bypass_config_from_runtime_settings(Some(wl)).expect("valid whitelist");
+        assert_eq!(cfg.domain_list, "roblox.com");
+        assert!(cfg.validate_for_start().is_ok());
+
+        let bl = RuntimeSettings {
+            bypass_mode: "blacklist".into(),
+            whitelist_domains: vec!["ignored.example".into()],
+            blacklist_domains: vec![" Example.ORG. ".into()],
+            ..Default::default()
+        };
+        let bl_cfg = bypass_config_from_runtime_settings(Some(bl)).expect("valid blacklist");
+        assert_eq!(bl_cfg.domain_list, "example.org");
+        assert!(bl_cfg.validate_for_start().is_ok());
     }
 
     #[test]
     fn empty_whitelist_is_fail_closed() {
-        let settings = serde_json::json!({
-            "vane-settings": serde_json::json!({
-                "state": {
-                    "bypassMode": "whitelist",
-                    "whitelistDomains": [],
-                    "blacklistDomains": []
-                }
-            }).to_string()
-        });
-        let config = parse_bypass_config(&settings.to_string()).expect("valid settings");
+        let settings = RuntimeSettings {
+            bypass_mode: "whitelist".into(),
+            whitelist_domains: vec![],
+            blacklist_domains: vec!["ignored.example".into()],
+            ..Default::default()
+        };
+        let config = bypass_config_from_runtime_settings(Some(settings)).expect("valid schema");
         assert!(config.validate_for_start().is_err());
     }
+}
+
+fn verify_kill_switch_precondition(
+    kill_switch_required: bool,
+    forwarder_active: bool,
+    kill_switch_rules_applied: bool,
+) -> Result<(), EngineError> {
+    if !kill_switch_required {
+        return Ok(());
+    }
+    if !forwarder_active {
+        return Err(EngineError::ConfigParseError(
+            "DNS Kill Switch requires the encrypted local DNS forwarder to be running.".into(),
+        ));
+    }
+    if !kill_switch_rules_applied {
+        return Err(EngineError::ConfigParseError(
+            "DNS Kill Switch firewall rules are not applied on the active DNS forwarder.".into(),
+        ));
+    }
+    Ok(())
 }
 
 async fn spawn_and_run_prepared(
     prepared: &crate::engine::runtime_config::PreparedRuntimeConfig,
     _generation: u64,
     app: &AppHandle,
-    _cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<
     (
         ProcessHandle,
@@ -764,11 +832,18 @@ async fn spawn_and_run_prepared(
     EngineError,
 > {
     #[cfg(target_os = "windows")]
-    let (winws_path, _locked_binary_handle) = EngineManager::resolve_verified_binary(app)?;
+    let (winws_path, _locked_binary_handles) = {
+        let app_for_win = app.clone();
+        tokio::task::spawn_blocking(move || EngineManager::resolve_verified_binary(&app_for_win))
+            .await
+            .map_err(|error| {
+                EngineError::IoError(format!("Windows binary resolution task failed: {error}"))
+            })??
+    };
     #[cfg(target_os = "windows")]
     let working_dir = winws_path.parent().ok_or_else(|| {
         EngineError::BinaryNotFound(format!(
-            "Binary path'in parent klasörü alınamadı: {:?}",
+            "Binary path parent directory could not be resolved: {:?}",
             winws_path
         ))
     })?;
@@ -782,19 +857,26 @@ async fn spawn_and_run_prepared(
     );
 
     if kill_switch {
-        let forwarder_active = app
+        let (forwarder_active, ks_rules_applied) = app
             .try_state::<crate::AppState>()
-            .and_then(|state| state.forwarder.lock().ok().map(|guard| guard.is_some()))
-            .unwrap_or(false);
-        if !forwarder_active {
-            return Err(EngineError::ConfigParseError(
-                "DNS Kill Switch requires the encrypted local DNS forwarder to be running.".into(),
-            ));
-        }
+            .map(|state| {
+                let fwd = state
+                    .forwarder
+                    .lock()
+                    .ok()
+                    .is_some_and(|guard| guard.is_some());
+                let applied = state
+                    .dns_transaction_manager
+                    .runtime_state()
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.applied().map(|a| a.verified.kill_switch))
+                    .unwrap_or(false);
+                (fwd, applied)
+            })
+            .unwrap_or((false, false));
+        verify_kill_switch_precondition(kill_switch, forwarder_active, ks_rules_applied)?;
     }
-
-    #[cfg(target_os = "linux")]
-    let mut cancel_rx = _cancel_rx;
 
     #[cfg(target_os = "linux")]
     {
@@ -885,6 +967,7 @@ async fn spawn_and_run_prepared(
             .iter()
             .filter(|arg| {
                 !arg.starts_with("--qnum=")
+                    && !arg.starts_with("--dpi-desync-fwmark=")
                     && !arg.starts_with("--wf-")
                     && !arg.starts_with("--windivert")
                     && !arg.starts_with("tcp.")
@@ -894,13 +977,7 @@ async fn spawn_and_run_prepared(
             .cloned()
             .collect();
         args.insert(0, format!("--qnum={}", filter_guard.queue_number()));
-
-        if !args
-            .iter()
-            .any(|arg| arg.starts_with("--dpi-desync-fwmark="))
-        {
-            args.push("--dpi-desync-fwmark=0x40000000".to_string());
-        }
+        args.push("--dpi-desync-fwmark=0x40000000".to_string());
 
         // Note: PR_SET_PDEATHSIG is intentionally not relied upon for staged nfqws because Linux
         // clears pdeath_signal across AT_SECURE=1 file-capability execve transitions. Owned
@@ -925,14 +1002,11 @@ async fn spawn_and_run_prepared(
                 "Linux engine PID unavailable".into(),
             ));
         };
-        tokio::select! {
-            _ = tokio::time::sleep(crate::engine::lifecycle::ENGINE_STARTUP_GRACE_PERIOD) => {}
-            _ = &mut cancel_rx => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                drop_guard_blocking(filter_guard).await;
-                return Err(EngineError::NotRunning);
-            }
+        if cancel_rx.try_recv().is_ok() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            drop_guard_blocking(filter_guard).await;
+            return Err(EngineError::NotRunning);
         }
         match child.try_wait() {
             Ok(None) => {}
@@ -949,6 +1023,12 @@ async fn spawn_and_run_prepared(
                 return Err(EngineError::IoError(error.to_string()));
             }
         }
+        if let Err(err) = crate::platform::linux::update_linux_filter_engine_pid(app, pid) {
+            tracing::warn!(
+                pid,
+                "Could not persist Linux nfqws PID for orphan cleanup: {err}"
+            );
+        }
         let Some(stdout) = child.stdout.take() else {
             let _ = child.start_kill();
             let _ = child.wait().await;
@@ -963,7 +1043,7 @@ async fn spawn_and_run_prepared(
         };
         crate::engine::logger::spawn_log_reader(stdout, app.clone(), None);
         crate::engine::logger::spawn_log_reader(stderr, app.clone(), Some("ERROR: "));
-        let handle = ProcessHandle::new(child, pid, None, Some(filter_guard));
+        let handle = ProcessHandle::new(child, pid, Some(filter_guard));
         let applied = crate::engine::runtime_config::AppliedRuntimeConfig::process_started(
             prepared.verified.clone(),
             pid,
@@ -989,14 +1069,19 @@ async fn spawn_and_run_prepared(
                 tracing::error!("Process could not be started: {}", e);
                 EngineError::SpawnFailed(e.to_string())
             })?;
-        drop(_locked_binary_handle);
 
-        let pid = child.id().unwrap_or(0);
+        let Some(pid) = child.id() else {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(EngineError::SpawnFailed(
+                "Windows engine process PID unavailable".into(),
+            ));
+        };
         tracing::info!("Engine process spawned successfully, PID: {}", pid);
 
         let job_guard = match JobObjectGuard::new().and_then(|j| j.assign(pid).map(|_| j)) {
             Ok(j) => {
-                tracing::info!("winws PID {} Job Object'a atandı.", pid);
+                tracing::info!("winws PID {} assigned to Job Object.", pid);
                 Some(j)
             }
             Err(e) => {
@@ -1010,6 +1095,25 @@ async fn spawn_and_run_prepared(
             }
         };
 
+        if cancel_rx.try_recv().is_ok() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(EngineError::NotRunning);
+        }
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return Err(EngineError::SpawnFailed(
+                    "Windows engine exited before readiness".into(),
+                ));
+            }
+            Err(error) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(EngineError::IoError(error.to_string()));
+            }
+        }
+
         let Some(stdout) = child.stdout.take() else {
             let _ = child.start_kill();
             let _ = child.wait().await;
@@ -1022,165 +1126,75 @@ async fn spawn_and_run_prepared(
         };
 
         crate::engine::logger::spawn_log_reader(stdout, app.clone(), None);
-        crate::engine::logger::spawn_log_reader(stderr, app.clone(), Some("HATA: "));
+        crate::engine::logger::spawn_log_reader(stderr, app.clone(), Some("ERROR: "));
 
         let handle = ProcessHandle::new(child, pid, job_guard);
+        drop(_locked_binary_handles);
         let applied = crate::engine::runtime_config::AppliedRuntimeConfig::process_started(
             prepared.verified.clone(),
             pid,
         );
-        Ok((handle, applied, _cancel_rx))
+        Ok((handle, applied, cancel_rx))
     }
 }
 
-fn watch_process(
-    mut pid: u32,
+async fn watch_process(
+    pid: u32,
+    generation: u64,
     app: AppHandle,
     state: Arc<Mutex<EngineState>>,
     status: Arc<Mutex<EngineStatus>>,
-    preset: Preset,
-    generation_counter: Arc<AtomicU64>,
-) -> futures::future::BoxFuture<'static, ()> {
-    use futures::FutureExt;
-    async move {
-        'monitor: loop {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    runtime_config_state: Arc<Mutex<crate::engine::runtime_state::RuntimeConfigState>>,
+) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 
-            let active = is_state_running_with_pid(&state, pid);
+        let active = is_state_running_with_pid(&state, pid);
 
-            if !active {
-                break;
-            }
+        if !active {
+            break;
+        }
 
-            if !is_process_alive(pid) {
-                tracing::warn!("Engine process (PID {}) died unexpectedly.", pid);
+        if !is_process_alive(pid) {
+            tracing::warn!("Engine process (PID {}) died unexpectedly.", pid);
 
-                if !AUTOMATIC_RESTART_ENABLED {
-                    let error = EngineError::IoError(
-                        "Owned engine process exited unexpectedly; explicit restart required".into(),
-                    );
-                    if let Ok(mut guard) = state.lock() {
-                        if matches!(&*guard, EngineState::Running { handle } if handle.pid() == pid) {
-                            *guard = EngineState::Failed(error);
+            let dead_handle = {
+                if let Ok(mut guard) = state.lock() {
+                    if matches!(&*guard, EngineState::Running { handle } if handle.pid() == pid) {
+                        if let EngineState::Running { handle } =
+                            std::mem::replace(&mut *guard, EngineState::Idle)
+                        {
+                            Some(handle)
+                        } else {
+                            None
                         }
-                    }
-                    set_status_error(
-                        &status,
-                        &app,
-                        "Engine process exited unexpectedly. Automatic restart is disabled.".into(),
-                        Some("ENGINE_CRASH_OBSERVED".into()),
-                    );
-                    break;
-                }
-
-                let generation = generation_counter.fetch_add(1, Ordering::SeqCst) + 1;
-                let (initial_cancel, initial_rx) = tokio::sync::oneshot::channel::<()>();
-                if !set_state_starting_if_running_pid(&state, pid, generation, initial_cancel) {
-                    break;
-                }
-                set_status_starting(&status, &app);
-
-                let mut initial_rx = Some(initial_rx);
-                let mut last_error = None;
-
-                for (index, backoff_secs) in [1_u64, 2, 4, 8, 16].into_iter().enumerate() {
-                    let attempt = index + 1;
-                    tracing::info!(
-                        "Attempting engine restart in {}s (attempt {}/5)...",
-                        backoff_secs,
-                        attempt
-                    );
-                    tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
-
-                    let rx = if let Some(rx) = initial_rx.take() {
-                        if !is_state_starting_generation(&state, generation) {
-                            break 'monitor;
-                        }
-                        rx
                     } else {
-                        let (cancel, rx) = tokio::sync::oneshot::channel::<()>();
-                        if !replace_start_cancel_if_starting(&state, generation, cancel) {
-                            break 'monitor;
-                        }
-                        rx
-                    };
-
-                    let app_data_dir = app
-                        .path()
-                        .app_data_dir()
-                        .unwrap_or_else(|_| std::path::PathBuf::from("."));
-
-                    let prepared_res = (|| -> Result<crate::engine::runtime_config::PreparedRuntimeConfig, EngineError> {
-                        let bypass_config = read_bypass_config(&app)?;
-                        bypass_config.validate_for_start()?;
-                        let candidate = crate::engine::runtime_config::candidate_from_preset_and_sources(
-                            &preset,
-                            &bypass_config.mode,
-                            &bypass_config.domain_list,
-                            bypass_config.kill_switch,
-                        );
-                        let revision = crate::engine::runtime_config::ConfigRevision::new(1);
-                        let verified = crate::engine::runtime_config::verify_runtime_config(candidate, revision)?;
-                        let (prep, _) = crate::engine::pattern_transaction::prepare_runtime_config_for_transaction(verified, &app_data_dir)
-                            .map_err(|e| EngineError::ConfigParseError(e.to_string()))?;
-                        Ok(prep)
-                    })();
-
-                    let spawn_res = match prepared_res {
-                        Ok(prep) => spawn_and_run_prepared(&prep, generation, &app, rx).await,
-                        Err(e) => Err(e),
-                    };
-
-                    match spawn_res {
-                        Ok((new_handle, _applied, _cancel_rx)) => {
-                            let new_pid = new_handle.pid();
-                            if let Err(mut stale_handle) =
-                                set_state_running_if_starting(&state, generation, new_handle)
-                            {
-                                let _ = stale_handle.terminate().await;
-                                tracing::info!(
-                                    generation,
-                                    new_pid,
-                                    "Stale automatic restart result was terminated and discarded."
-                                );
-                                break 'monitor;
-                            }
-                            set_status_running(&status, &app, new_pid);
-                            tracing::info!("Engine successfully restarted, new PID: {}", new_pid);
-                            pid = new_pid;
-                            continue 'monitor;
-                        }
-                        Err(error) => {
-                            tracing::error!(
-                                "Engine restart attempt {}/5 failed: {}",
-                                attempt,
-                                error
-                            );
-                            last_error = Some(error);
-                        }
+                        None
                     }
+                } else {
+                    None
                 }
-
-                let detail = last_error
-                    .map(|error| error.to_string())
-                    .unwrap_or_else(|| "unknown restart error".into());
-                let error = EngineError::IoError(format!(
-                    "Engine crashed and automatic recovery failed after 5 attempts: {detail}"
-                ));
-                if set_state_failed_if_starting(&state, generation, error) {
-                    tracing::error!("Engine restart limit reached. Transitioning to Failed.");
-                    set_status_error(
-                        &status,
-                        &app,
-                        "Süreç çöktü ve yeniden başlatılamadı.".into(),
-                        Some("CRASH_RESTART_FAILED".into()),
-                    );
-                }
-                break;
+            };
+            if let Some(mut handle) = dead_handle {
+                let _ = handle.terminate().await;
             }
+            runtime_config_state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear_active();
+            if let Some(app_state) = app.try_state::<crate::AppState>() {
+                app_state.coordinator.notify_engine_crash(pid, generation);
+            } else {
+                set_status_error(
+                    &status,
+                    &app,
+                    "Engine process exited unexpectedly.".into(),
+                    Some("ENGINE_CRASH_OBSERVED".into()),
+                );
+            }
+            break;
         }
     }
-    .boxed()
 }
 
 // Non-async helper functions to perform Mutex operations and drop guards immediately
@@ -1191,22 +1205,6 @@ fn is_state_running_with_pid(state: &Mutex<EngineState>, pid: u32) -> bool {
         }
     }
     false
-}
-
-fn set_state_starting_if_running_pid(
-    state: &Mutex<EngineState>,
-    pid: u32,
-    generation: u64,
-    cancel: tokio::sync::oneshot::Sender<()>,
-) -> bool {
-    let Ok(mut state) = state.lock() else {
-        return false;
-    };
-    if !matches!(&*state, EngineState::Running { handle } if handle.pid() == pid) {
-        return false;
-    }
-    *state = EngineState::Starting { generation, cancel };
-    true
 }
 
 fn set_state_running_if_starting(
@@ -1225,37 +1223,6 @@ fn set_state_running_if_starting(
         handle: Box::new(handle),
     };
     Ok(())
-}
-
-fn is_state_starting_generation(state: &Mutex<EngineState>, generation: u64) -> bool {
-    state
-        .lock()
-        .map(|state| {
-            matches!(
-                &*state,
-                EngineState::Starting {
-                    generation: active,
-                    ..
-                } if *active == generation
-            )
-        })
-        .unwrap_or(false)
-}
-
-fn replace_start_cancel_if_starting(
-    state: &Mutex<EngineState>,
-    generation: u64,
-    cancel: tokio::sync::oneshot::Sender<()>,
-) -> bool {
-    let Ok(mut state) = state.lock() else {
-        return false;
-    };
-    if !matches!(&*state, EngineState::Starting { generation: active, .. } if *active == generation)
-    {
-        return false;
-    }
-    *state = EngineState::Starting { generation, cancel };
-    true
 }
 
 fn set_state_failed_if_starting(
@@ -1280,24 +1247,11 @@ fn set_status_error(
     msg: String,
     code: Option<String>,
 ) {
+    let payload = EngineStatus::Error { message: msg, code };
     if let Ok(mut st) = status.lock() {
-        *st = EngineStatus::Error { message: msg, code };
-        let _ = app.emit("engine_status", &*st);
+        *st = payload.clone();
     }
-}
-
-fn set_status_starting(status: &Mutex<EngineStatus>, app: &AppHandle) {
-    if let Ok(mut st) = status.lock() {
-        *st = EngineStatus::Starting;
-        let _ = app.emit("engine_status", &*st);
-    }
-}
-
-fn set_status_running(status: &Mutex<EngineStatus>, app: &AppHandle, pid: u32) {
-    if let Ok(mut st) = status.lock() {
-        *st = EngineStatus::Running { pid };
-        let _ = app.emit("engine_status", &*st);
-    }
+    let _ = app.emit("engine_status", &payload);
 }
 
 #[cfg(target_os = "windows")]
@@ -1388,36 +1342,6 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn recovery_attempt_refreshes_cancel_channel_for_current_generation() {
-        let (initial_cancel, mut initial_receiver) = tokio::sync::oneshot::channel();
-        let state = Mutex::new(EngineState::Starting {
-            generation: 4,
-            cancel: initial_cancel,
-        });
-        let (next_cancel, _next_receiver) = tokio::sync::oneshot::channel();
-
-        assert!(replace_start_cancel_if_starting(&state, 4, next_cancel));
-        assert_eq!(
-            initial_receiver.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
-        );
-        assert!(is_state_starting_generation(&state, 4));
-    }
-
-    #[test]
-    fn stale_recovery_attempt_cannot_replace_cancel_channel() {
-        let (initial_cancel, _initial_receiver) = tokio::sync::oneshot::channel();
-        let state = Mutex::new(EngineState::Starting {
-            generation: 5,
-            cancel: initial_cancel,
-        });
-        let (stale_cancel, _stale_receiver) = tokio::sync::oneshot::channel();
-
-        assert!(!replace_start_cancel_if_starting(&state, 4, stale_cancel));
-        assert!(is_state_starting_generation(&state, 5));
-    }
-
-    #[test]
     fn linux_proc_stat_zombie_parser_handles_states_and_nested_parens() {
         assert!(!is_linux_proc_stat_zombie("1234 (nfqws) S 1 1234 1234 0"));
         assert!(is_linux_proc_stat_zombie("1234 (nfqws) Z 1 1234 1234 0"));
@@ -1425,5 +1349,96 @@ mod lifecycle_tests {
         assert!(is_linux_proc_stat_zombie(
             "1234 (my (proc)) Z 1 1234 1234 0"
         ));
+    }
+
+    #[test]
+    fn verify_kill_switch_precondition_exhaustive_8_state_matrix() {
+        for kill_switch_required in [false, true] {
+            for forwarder_active in [false, true] {
+                for kill_switch_rules_applied in [false, true] {
+                    let result = verify_kill_switch_precondition(
+                        kill_switch_required,
+                        forwarder_active,
+                        kill_switch_rules_applied,
+                    );
+                    let expected_ok =
+                        !kill_switch_required || (forwarder_active && kill_switch_rules_applied);
+                    assert_eq!(
+                        result.is_ok(),
+                        expected_ok,
+                        "state=(required={kill_switch_required}, forwarder={forwarder_active}, rules_applied={kill_switch_rules_applied})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn set_error_status_preserves_error_code_and_emits_update() {
+        struct CaptureDispatcher(Arc<Mutex<Vec<EngineStatus>>>);
+
+        impl EngineEventDispatcher for CaptureDispatcher {
+            fn emit_log_batch(&self, _batch: Vec<String>) {}
+            fn emit_status(&self, status: &EngineStatus) {
+                self.0.lock().unwrap().push(status.clone());
+            }
+            fn resolve_path(
+                &self,
+                _path: &str,
+                _base: tauri::path::BaseDirectory,
+            ) -> Result<std::path::PathBuf, tauri::Error> {
+                unreachable!()
+            }
+            fn clone_app_handle(&self) -> AppHandle {
+                unreachable!()
+            }
+        }
+
+        let manager = EngineManager::new();
+        let emitted = Arc::new(Mutex::new(Vec::new()));
+        let dispatcher = CaptureDispatcher(emitted.clone());
+        manager.set_error_status(
+            "Authorization failed".into(),
+            Some("AUTHORIZATION_FAILED".into()),
+            &dispatcher,
+        );
+        let expected = EngineStatus::Error {
+            message: "Authorization failed".into(),
+            code: Some("AUTHORIZATION_FAILED".into()),
+        };
+        assert_eq!(manager.current_status(), expected);
+        assert_eq!(emitted.lock().unwrap().as_slice(), &[expected]);
+    }
+
+    #[test]
+    fn collect_verified_group_locks_retains_executable_and_all_dependencies() {
+        use crate::security::artifact_integrity::{VerifiedArtifactGroup, VerifiedBinaryArtifact};
+        use crate::security::artifact_manifest::Sha256Digest;
+
+        let dir = crate::characterization::TempTestDir::new("group-locks");
+        let make_artifact = |name: &str, with_lock: bool| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, name.as_bytes()).unwrap();
+            let handle =
+                with_lock.then(|| std::sync::Arc::new(std::fs::File::open(&path).unwrap()));
+            VerifiedBinaryArtifact {
+                canonical_path: path,
+                sha256: Sha256Digest("0".repeat(64)),
+                _locked_handle: handle,
+            }
+        };
+
+        let group = VerifiedArtifactGroup::new(
+            make_artifact("winws.exe", true),
+            vec![
+                make_artifact("WinDivert64.sys", true),
+                make_artifact("WinDivert.dll", true),
+                make_artifact("cygwin1.dll", true),
+                make_artifact("optional.bin", false),
+            ],
+        );
+
+        let locks = EngineManager::collect_verified_group_locks(&group);
+        assert_eq!(locks.len(), 4);
     }
 }

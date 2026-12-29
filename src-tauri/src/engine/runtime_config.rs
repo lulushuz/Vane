@@ -28,15 +28,6 @@ pub(crate) struct RuntimeBypassCandidate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RuntimeDnsCandidate {
-    pub enabled: bool,
-    pub protocol: String,
-    pub provider: Option<String>,
-    pub adblock: bool,
-    pub cache_enabled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RuntimeSecurityCandidate {
     pub kill_switch: bool,
     pub binary_integrity_required: bool,
@@ -47,7 +38,6 @@ pub(crate) struct RuntimeConfigCandidate {
     pub preset_id: String,
     pub preset_args: Vec<String>,
     pub bypass: RuntimeBypassCandidate,
-    pub dns: RuntimeDnsCandidate,
     pub security: RuntimeSecurityCandidate,
 }
 
@@ -63,16 +53,16 @@ impl ConfigRevision {
         self.0
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn checked_next(self) -> Result<Self, RuntimeConfigError> {
+        self.next()
+    }
+
+    pub(crate) fn next(self) -> Result<Self, RuntimeConfigError> {
         self.0
             .checked_add(1)
             .map(Self)
             .ok_or(RuntimeConfigError::RevisionOverflow)
-    }
-
-    pub(crate) fn next(self) -> Result<Self, RuntimeConfigError> {
-        self.checked_next()
     }
 }
 
@@ -80,7 +70,7 @@ impl ConfigRevision {
 pub(crate) struct ConfigFingerprint(String);
 
 impl ConfigFingerprint {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -92,12 +82,6 @@ impl ConfigFingerprint {
             &self.0
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum RuntimeDnsProtocol {
-    Doh,
-    Dot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,15 +130,6 @@ pub(crate) struct VerifiedBypassConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VerifiedDnsConfig {
-    pub enabled: bool,
-    pub protocol: RuntimeDnsProtocol,
-    pub provider: Option<String>,
-    pub adblock: bool,
-    pub cache_enabled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VerifiedSecurityConfig {
     pub kill_switch: bool,
     pub binary_integrity_required: bool,
@@ -166,7 +141,6 @@ pub(crate) struct VerifiedRuntimeConfig {
     pub fingerprint: ConfigFingerprint,
     pub preset: VerifiedPresetConfig,
     pub bypass: VerifiedBypassConfig,
-    pub dns: VerifiedDnsConfig,
     pub security: VerifiedSecurityConfig,
 }
 
@@ -183,7 +157,7 @@ impl VerifiedRuntimeConfig {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn summary(&self) -> RuntimeConfigSummary {
         RuntimeConfigSummary {
             revision: self.revision.get(),
@@ -191,7 +165,6 @@ impl VerifiedRuntimeConfig {
             preset_id: self.preset.id.clone(),
             bypass_mode: self.bypass.mode,
             domain_count: self.bypass.domain_count,
-            dns_protocol: self.dns.protocol,
             kill_switch: self.bypass.kill_switch,
         }
     }
@@ -205,7 +178,6 @@ impl std::fmt::Debug for VerifiedRuntimeConfig {
             .field("preset_id", &self.preset.id)
             .field("bypass_mode", &self.bypass.mode)
             .field("domain_count", &self.bypass.domain_count)
-            .field("dns_protocol", &self.dns.protocol)
             .field("kill_switch", &self.bypass.kill_switch)
             .finish()
     }
@@ -224,14 +196,11 @@ pub(crate) struct PreparedRuntimeConfig {
     pub hostlist: PreparedHostlist,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AppliedVerification {
     ProcessStarted,
-    ProcessAlive,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AppliedRuntimeConfig {
     pub verified: VerifiedRuntimeConfig,
@@ -241,7 +210,6 @@ pub(crate) struct AppliedRuntimeConfig {
 }
 
 impl AppliedRuntimeConfig {
-    #[allow(dead_code)]
     pub(crate) fn process_started(verified: VerifiedRuntimeConfig, pid: u32) -> Self {
         Self {
             verified,
@@ -252,7 +220,7 @@ impl AppliedRuntimeConfig {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RuntimeConfigSummary {
     pub revision: u64,
@@ -260,11 +228,9 @@ pub(crate) struct RuntimeConfigSummary {
     pub preset_id: String,
     pub bypass_mode: RuntimeBypassMode,
     pub domain_count: usize,
-    pub dns_protocol: RuntimeDnsProtocol,
     pub kill_switch: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(crate) enum RuntimeConfigError {
     #[error("unsupported bypass mode: {0}")]
@@ -279,14 +245,8 @@ pub(crate) enum RuntimeConfigError {
     #[error("invalid preset configuration: {0}")]
     InvalidPreset(String),
 
-    #[error("unsupported DNS protocol: {0}")]
-    UnsupportedDnsProtocol(String),
-
     #[error("configuration revision overflow")]
     RevisionOverflow,
-
-    #[error("configuration fingerprint failed: {0}")]
-    FingerprintFailure(String),
 }
 
 impl From<RuntimeConfigError> for EngineError {
@@ -295,18 +255,12 @@ impl From<RuntimeConfigError> for EngineError {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_config_fingerprint(
     preset_id: &str,
     preset_args: &[String],
     bypass_mode: RuntimeBypassMode,
     canonical_domains: &[String],
     kill_switch: bool,
-    dns_enabled: bool,
-    dns_protocol: RuntimeDnsProtocol,
-    dns_provider: Option<&str>,
-    dns_adblock: bool,
-    dns_cache: bool,
 ) -> ConfigFingerprint {
     use sha2::{Digest, Sha256};
 
@@ -316,26 +270,16 @@ pub(crate) fn compute_config_fingerprint(
         RuntimeBypassMode::Blacklist => "blacklist",
     };
 
-    let proto_str = match dns_protocol {
-        RuntimeDnsProtocol::Doh => "doh",
-        RuntimeDnsProtocol::Dot => "dot",
-    };
-
     let mut sorted_domains = canonical_domains.to_vec();
     sorted_domains.sort();
 
     let mut hasher = Sha256::new();
-    hasher.update(b"schema:1;");
+    hasher.update(b"schema:2;");
     hasher.update(format!("preset_id:{preset_id};").as_bytes());
     hasher.update(format!("args:{};", preset_args.join(",")).as_bytes());
     hasher.update(format!("mode:{mode_str};").as_bytes());
     hasher.update(format!("domains:{};", sorted_domains.join(",")).as_bytes());
     hasher.update(format!("ks:{kill_switch};").as_bytes());
-    hasher.update(format!("dns_en:{dns_enabled};").as_bytes());
-    hasher.update(format!("dns_proto:{proto_str};").as_bytes());
-    hasher.update(format!("dns_prov:{};", dns_provider.unwrap_or("")).as_bytes());
-    hasher.update(format!("dns_ab:{dns_adblock};").as_bytes());
-    hasher.update(format!("dns_cache:{dns_cache};").as_bytes());
 
     let result = hasher.finalize();
     ConfigFingerprint(format!("{:x}", result))
@@ -378,27 +322,12 @@ pub(crate) fn verify_runtime_config(
         return Err(RuntimeConfigError::EmptyWhitelist);
     }
 
-    let dns_protocol = match candidate.dns.protocol.to_lowercase().as_str() {
-        "doh" | "doq" => RuntimeDnsProtocol::Doh,
-        "dot" => RuntimeDnsProtocol::Dot,
-        other => {
-            return Err(RuntimeConfigError::UnsupportedDnsProtocol(
-                other.to_string(),
-            ))
-        }
-    };
-
     let fingerprint = compute_config_fingerprint(
         &candidate.preset_id,
         &candidate.preset_args,
         bypass_mode,
         &canonical_domains,
         candidate.bypass.kill_switch,
-        candidate.dns.enabled,
-        dns_protocol,
-        candidate.dns.provider.as_deref(),
-        candidate.dns.adblock,
-        candidate.dns.cache_enabled,
     );
 
     let verified_preset = VerifiedPresetConfig {
@@ -413,14 +342,6 @@ pub(crate) fn verify_runtime_config(
         kill_switch: candidate.bypass.kill_switch,
     };
 
-    let verified_dns = VerifiedDnsConfig {
-        enabled: candidate.dns.enabled,
-        protocol: dns_protocol,
-        provider: candidate.dns.provider,
-        adblock: candidate.dns.adblock,
-        cache_enabled: candidate.dns.cache_enabled,
-    };
-
     let verified_security = VerifiedSecurityConfig {
         kill_switch: candidate.security.kill_switch,
         binary_integrity_required: candidate.security.binary_integrity_required,
@@ -431,7 +352,6 @@ pub(crate) fn verify_runtime_config(
         fingerprint,
         preset: verified_preset,
         bypass: verified_bypass,
-        dns: verified_dns,
         security: verified_security,
     })
 }
@@ -456,13 +376,6 @@ pub(crate) fn candidate_from_preset_and_sources(
             mode: bypass_mode.to_string(),
             domains,
             kill_switch,
-        },
-        dns: RuntimeDnsCandidate {
-            enabled: true,
-            protocol: "doh".to_string(),
-            provider: Some("cloudflare".to_string()),
-            adblock: true,
-            cache_enabled: true,
         },
         security: RuntimeSecurityCandidate {
             kill_switch,

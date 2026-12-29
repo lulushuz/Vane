@@ -9,48 +9,68 @@ import type { StateStorage } from 'zustand/middleware';
 */
 
 let storeWriteQueue: Promise<void> = Promise.resolve();
+let cacheGeneration = 0;
 const lastPersistedValueByKey = new Map<string, string>();
 
-const enqueueStoreWrite = (operation: () => Promise<void>): Promise<void> => {
+function enqueueStoreOp<T>(operation: () => Promise<T>): Promise<T> {
   const queued = storeWriteQueue.then(operation, operation);
-  storeWriteQueue = queued.catch(() => undefined);
+  storeWriteQueue = queued.then(() => undefined, () => undefined);
   return queued;
-};
+}
 
 export function primeCachedValue(key: string, value: string): void {
-  lastPersistedValueByKey.set(key, value);
+  const generation = cacheGeneration;
+  void enqueueStoreOp(async () => {
+    if (generation !== cacheGeneration) {
+      return;
+    }
+    lastPersistedValueByKey.set(key, value);
+  });
 }
 
 export function resetStorageAdapterCache(): void {
+  cacheGeneration += 1;
   lastPersistedValueByKey.clear();
+  storeWriteQueue = Promise.resolve();
 }
 
 export function createTauriStorage(): StateStorage {
   return {
     getItem: async (key: string): Promise<string | null> => {
-      await storeWriteQueue;
-      const value = await invoke<string | null>('settings_get', { key });
-      if (value !== null) {
-        lastPersistedValueByKey.set(key, value);
-      }
-      return value;
+      const generation = cacheGeneration;
+      return enqueueStoreOp(async () => {
+        const value = await invoke<string | null>('settings_get', { key });
+        if (value !== null && generation === cacheGeneration) {
+          lastPersistedValueByKey.set(key, value);
+        }
+        return value;
+      });
     },
     setItem: async (key: string, value: string): Promise<void> => {
-      if (lastPersistedValueByKey.get(key) === value) {
-        return;
-      }
-      return enqueueStoreWrite(async () => {
+      const generation = cacheGeneration;
+      return enqueueStoreOp(async () => {
+        if (generation !== cacheGeneration) {
+          return;
+        }
         if (lastPersistedValueByKey.get(key) === value) {
           return;
         }
         await invoke('settings_set', { key, value });
-        lastPersistedValueByKey.set(key, value);
+        if (generation === cacheGeneration) {
+          lastPersistedValueByKey.set(key, value);
+        }
       });
     },
     removeItem: async (key: string): Promise<void> => {
-      return enqueueStoreWrite(async () => {
+      const generation = cacheGeneration;
+      return enqueueStoreOp(async () => {
+        if (generation !== cacheGeneration) {
+          return;
+        }
         await invoke('settings_remove', { key });
-        lastPersistedValueByKey.delete(key);
+        if (generation === cacheGeneration) {
+          lastPersistedValueByKey.delete(key);
+        }
       });
     },
   };
