@@ -96,7 +96,7 @@ pub fn spawn_dns_watchdog(
             if fail_count >= 3 {
                 tracing::error!(
                     structured = true,
-                    "CRITICAL: DNS upstream failed three real resolution checks. Reverting system DNS to DHCP!"
+                    "CRITICAL: DNS upstream failed three real resolution checks. Initiating DNS snapshot rollback!"
                 );
                 crate::ipc::emit_structured_log(
                     &app_handle,

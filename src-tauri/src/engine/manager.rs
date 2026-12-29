@@ -406,7 +406,7 @@ impl EngineManager {
                 self.set_status(
                     EngineStatus::Error {
                         message: e.to_string(),
-                        code: None,
+                        code: Some(e.code().into()),
                     },
                     &dispatcher_clone,
                 );
@@ -618,6 +618,15 @@ impl EngineManager {
             },
             dispatcher,
         );
+    }
+
+    pub(crate) fn set_error_status(
+        &self,
+        message: String,
+        code: Option<String>,
+        dispatcher: &impl EngineEventDispatcher,
+    ) {
+        self.set_status(EngineStatus::Error { message, code }, dispatcher);
     }
 
     fn set_status(&self, new_status: EngineStatus, dispatcher: &impl EngineEventDispatcher) {
@@ -1351,5 +1360,42 @@ mod lifecycle_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn set_error_status_preserves_error_code_and_emits_update() {
+        struct CaptureDispatcher(Arc<Mutex<Vec<EngineStatus>>>);
+
+        impl EngineEventDispatcher for CaptureDispatcher {
+            fn emit_log_batch(&self, _batch: Vec<String>) {}
+            fn emit_status(&self, status: &EngineStatus) {
+                self.0.lock().unwrap().push(status.clone());
+            }
+            fn resolve_path(
+                &self,
+                _path: &str,
+                _base: tauri::path::BaseDirectory,
+            ) -> Result<std::path::PathBuf, tauri::Error> {
+                unreachable!()
+            }
+            fn clone_app_handle(&self) -> AppHandle {
+                unreachable!()
+            }
+        }
+
+        let manager = EngineManager::new();
+        let emitted = Arc::new(Mutex::new(Vec::new()));
+        let dispatcher = CaptureDispatcher(emitted.clone());
+        manager.set_error_status(
+            "Authorization failed".into(),
+            Some("AUTHORIZATION_FAILED".into()),
+            &dispatcher,
+        );
+        let expected = EngineStatus::Error {
+            message: "Authorization failed".into(),
+            code: Some("AUTHORIZATION_FAILED".into()),
+        };
+        assert_eq!(manager.current_status(), expected);
+        assert_eq!(emitted.lock().unwrap().as_slice(), &[expected]);
     }
 }

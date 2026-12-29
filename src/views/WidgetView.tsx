@@ -37,6 +37,7 @@ export function WidgetView() {
   const isError = status.variant === 'error';
 
   const [isStopping, setIsStopping] = useState(false);
+  const isConnecting = isStarting || (isActionLoading && !isRunning && !isStopping);
   const [authError, setAuthError] = useState<string | null>(null);
   const [integrityState, setIntegrityState] = useState<'loading' | 'verified' | 'failed'>('loading');
   const [version, setVersion] = useState<string>('');
@@ -44,8 +45,8 @@ export function WidgetView() {
   const integrityError = integrityState === 'failed' ? t.integrityFailedError : null;
 
   useEffect(() => {
-    suppressBlurRef.current = isActionLoading || isStarting || authError !== null;
-  }, [isActionLoading, isStarting, authError]);
+    suppressBlurRef.current = isActionLoading || isConnecting || authError !== null;
+  }, [isActionLoading, isConnecting, authError]);
 
   useEffect(() => {
     let active = true;
@@ -189,8 +190,8 @@ export function WidgetView() {
     on: { opacity: 0.3, scale: 1, transition: { duration: 0.5 } }
   };
 
-  const animState = isRunning ? 'on' : isStarting ? 'starting' : 'off';
-  const iconColor = isRunning ? '#5c7cfa' : isStarting ? '#f59e0b' : '#ef4444';
+  const animState = isRunning ? 'on' : isConnecting ? 'starting' : 'off';
+  const iconColor = isRunning ? '#5c7cfa' : isConnecting ? '#f59e0b' : '#ef4444';
 
   return (
     <div className={styles.container}>
@@ -242,7 +243,7 @@ export function WidgetView() {
       <div className={styles.content}>
         <button
           type="button"
-          className={`${styles.mainToggleBtn} ${isRunning ? styles.on : isStarting ? styles.starting : styles.off}`}
+          className={`${styles.mainToggleBtn} ${isRunning ? styles.on : isConnecting ? styles.starting : styles.off}`}
           onClick={() => void handleToggle()}
           disabled={isStopping || (isActionLoading && !isStarting) || integrityState !== 'verified'}
           aria-label={t.toggleEngineAriaLabel}
@@ -292,7 +293,7 @@ export function WidgetView() {
             ? t.statusRecovering
                 .replace('{attempt}', String(status.attempt))
                 .replace('{max}', String(status.maxAttempts))
-            : isStarting
+            : isConnecting
               ? t.statusConnecting
               : isRunning
                 ? t.statusConnected

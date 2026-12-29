@@ -39,16 +39,17 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), tauri::Error> {
             .on_menu_event(|app, event| match event.id().as_ref() {
                 "quit" => {
                     tracing::info!("Exit requested from tray menu.");
-                    if let Some(state) = app.try_state::<AppState>() {
-                        let manager = state.engine_manager.clone();
-                        let app_handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = manager.stop(&app_handle).await;
-                            app_handle.exit(0);
-                        });
-                        return;
-                    }
-                    app.exit(0);
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(state) = app_handle.try_state::<AppState>() {
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(6),
+                                state.coordinator.shutdown(),
+                            )
+                            .await;
+                        }
+                        app_handle.exit(0);
+                    });
                 }
                 "show" => {
                     if let Some(window) = app.get_webview_window("main") {

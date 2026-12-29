@@ -656,7 +656,7 @@ pub(crate) async fn sync_bypass_config_inner(
             } else if let Some(prev) = previous_runtime_settings.as_ref() {
                 crate::engine::manager::set_kill_switch_enabled(prev.kill_switch);
             } else {
-                crate::engine::manager::set_kill_switch_enabled(false);
+                crate::engine::manager::set_kill_switch_enabled(previous_ks);
             }
 
             crate::settings::restore_store_snapshot(app, &previous_settings_snapshot).map_err(

@@ -258,8 +258,20 @@ impl RuntimeCoordinator {
                                     true,
                                 );
                             }
-                            Err(_) => {
+                            Err(ref err) => {
                                 user_desired_running = false;
+                                if !matches!(err, EngineError::NotRunning)
+                                    && !matches!(
+                                        state.engine_manager.current_status(),
+                                        EngineStatus::Error { .. }
+                                    )
+                                {
+                                    state.engine_manager.set_error_status(
+                                        err.to_string(),
+                                        Some(err.code().into()),
+                                        &app,
+                                    );
+                                }
                                 state.coordinator.publish_snapshot(
                                     &app,
                                     state.inner(),

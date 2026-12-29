@@ -87,7 +87,6 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
     if (!id) return;
 
     set({ activePresetId: id, status: { variant: 'starting' } });
-    invoke<RuntimeSnapshot>('set_active_preset', { presetId: id }).catch(() => {});
     get().appendLog(
       get().language === 'tr'
         ? `[ENGINE] “${id}” profiliyle DPI bypass başlatılıyor...`
@@ -99,6 +98,7 @@ export const createEngineSlice: StateCreator<EngineStore, [], [], EngineSlice> =
     const dnsRevision = ipcSyncCoordinator.claimImmediateDnsRevision();
 
     try {
+      await invoke<RuntimeSnapshot>('set_active_preset', { presetId: id }).catch(() => {});
       const current = get();
       const wl = Array.isArray(current.whitelistDomains) ? current.whitelistDomains : [];
       const bl = Array.isArray(current.blacklistDomains) ? current.blacklistDomains : [];

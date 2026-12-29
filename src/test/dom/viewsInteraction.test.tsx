@@ -168,6 +168,67 @@ describe('WidgetView DOM interactions', () => {
     });
   });
 
+  it('stays in Connecting during pre-start stopped snapshots and shows auth error toast on AUTHORIZATION_FAILED', async () => {
+    const user = userEvent.setup();
+    let resolveBypass: ((val: unknown) => void) | null = null;
+    mockIpc.registerHandler('sync_bypass_config', () => new Promise((resolve) => {
+      resolveBypass = resolve;
+    }));
+    mockIpc.registerError('start_engine_with_dns_guard', {
+      code: 'AUTHORIZATION_FAILED',
+      message: 'Polkit prompt dismissed',
+    });
+
+    render(<WidgetView />);
+
+    const toggleBtn = screen.getByRole('button', { name: translations.en.toggleEngineAriaLabel }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(toggleBtn.disabled).toBe(false);
+    });
+
+    await user.click(toggleBtn);
+    await waitFor(() => {
+      expect(mockIpc.getCallsForCommand('sync_bypass_config')).toHaveLength(1);
+    });
+
+    // Simulate intermediate stopped snapshot emitted by set_active_preset / sync_bypass_config.
+    act(() => {
+      useEngineStore.setState({ status: { variant: 'stopped' } });
+    });
+    expect(screen.getByText(translations.en.statusConnecting)).toBeTruthy();
+    expect(screen.queryByText(translations.en.statusDisconnected)).toBeNull();
+
+    await act(async () => {
+      resolveBypass?.({
+        mode: 'all',
+        domainCount: 0,
+        configRevision: 1,
+        configFingerprint: 'fp',
+        stage: 'prepared',
+        appliedRevision: null,
+        appliedFingerprint: null,
+        engineRestarted: false,
+        engineRunning: false,
+        rollbackPerformed: false,
+        rollbackSucceeded: false,
+        superseded: false,
+        whitelistDomains: [],
+        blacklistDomains: [],
+        canonicalWhitelistDomains: [],
+        canonicalBlacklistDomains: [],
+        activePresetId: 'default',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(translations.en.authFailedError)).toBeTruthy();
+    });
+    expect(useEngineStore.getState().status).toMatchObject({
+      variant: 'error',
+      code: 'AUTHORIZATION_FAILED',
+    });
+  });
+
   it('shows reconnecting progress during recovering status and cancels recovery on toggle click', async () => {
     const user = userEvent.setup();
     useEngineStore.setState({

@@ -69,7 +69,11 @@ export function AdvancedView() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const t = translations[language];
 
-  const isRunning = status.variant === 'ready' || status.variant === 'running';
+  const shouldRestartEngine =
+    status.variant === 'ready'
+    || status.variant === 'running'
+    || status.variant === 'starting'
+    || status.variant === 'waitingForReadiness';
   const defaultCustomLabel = language === 'tr' ? 'Özel Profilim' : 'My Custom Preset';
   const defaultPresetLabel = language === 'tr' ? 'Varsayılan' : 'Default';
   const [isApplying, setIsApplying] = useState(false);
@@ -106,7 +110,7 @@ export function AdvancedView() {
     setIsApplying(true);
     try {
       await setActivePreset(newId);
-      if (isRunning) {
+      if (shouldRestartEngine) {
         await stopEngine();
         if (useEngineStore.getState().status.variant === 'error') {
           setToast({
@@ -247,7 +251,7 @@ export function AdvancedView() {
         setIsReset(false);
         setSnapshot(DEFAULT_ADVANCED_CANDIDATE);
         await setActivePreset('default');
-        if (isRunning) {
+        if (shouldRestartEngine) {
           await stopEngine();
           if (useEngineStore.getState().status.variant !== 'error') {
             await startEngine('default');
@@ -276,7 +280,7 @@ export function AdvancedView() {
       setSnapshot(advancedConfig);
       setIsDirty(false);
       setIsReset(false);
-      if (isRunning) {
+      if (shouldRestartEngine) {
         await stopEngine();
         if (useEngineStore.getState().status.variant !== 'error') {
           await startEngine(newPreset.id);
@@ -430,7 +434,7 @@ export function AdvancedView() {
           type: 'success',
         });
 
-        if (isRunning) {
+        if (shouldRestartEngine) {
           await stopEngine();
           if (useEngineStore.getState().status.variant !== 'error') {
             await startEngine(prepared.preset.id);

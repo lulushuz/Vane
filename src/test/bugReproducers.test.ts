@@ -19,13 +19,12 @@ describe('Bug Reproducer Tests (P01 Behavior Freezing)', () => {
     });
 
     const startPromise = useEngineStore.getState().startEngine('default');
+    await startPromise;
 
     const bypassCall = mockIpc.getCallsForCommand('sync_bypass_config').pop();
     expect(bypassCall).toBeDefined();
     expect(bypassCall?.payload?.mode).toBe('whitelist');
     expect(bypassCall?.payload?.whitelistDomains).toEqual(['verified-authoritative.com']);
-
-    await startPromise;
   });
 
 

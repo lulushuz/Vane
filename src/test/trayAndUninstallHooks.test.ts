@@ -256,6 +256,8 @@ exit 0
     expect(trayRs).toContain('window.close()');
     expect(trayRs).toContain('crate::show_or_create_main_window');
     expect(trayRs).not.toContain('window.hide()');
+    expect(trayRs).toContain('state.coordinator.shutdown()');
+    expect(trayRs).not.toContain('engine_manager.stop');
 
     expect(widgetTsx).toContain('windowObj.close()');
   });
