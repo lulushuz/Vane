@@ -286,6 +286,7 @@ pub struct ForwarderHandle {
     pub shutdown_tx: watch::Sender<bool>,
     pub watchdog_enabled: bool,
     watchdog_shutdown_tx: Option<watch::Sender<bool>>,
+    watchdog_task: Option<tokio::task::JoinHandle<()>>,
     pub previous_dns: Vec<crate::dns::NetworkAdapter>,
     #[cfg(target_os = "linux")]
     nat_guard: Option<crate::platform::linux::LinuxDnsNatGuard>,
@@ -304,10 +305,13 @@ impl ForwarderHandle {
         if let Some(prev_wd) = self.watchdog_shutdown_tx.take() {
             let _ = prev_wd.send(true);
         }
+        if let Some(prev_task) = self.watchdog_task.take() {
+            prev_task.abort();
+        }
         self.watchdog_enabled = enabled;
         if enabled {
             let (wd_tx, wd_rx) = watch::channel(false);
-            crate::dns::spawn_dns_watchdog(
+            let task = crate::dns::spawn_dns_watchdog(
                 client,
                 self.endpoint,
                 protocol,
@@ -317,6 +321,7 @@ impl ForwarderHandle {
                 app,
             );
             self.watchdog_shutdown_tx = Some(wd_tx);
+            self.watchdog_task = Some(task);
         }
     }
 
@@ -324,6 +329,10 @@ impl ForwarderHandle {
         let _ = self.shutdown_tx.send(true);
         if let Some(wd_tx) = self.watchdog_shutdown_tx {
             let _ = wd_tx.send(true);
+        }
+        if let Some(wd_task) = self.watchdog_task {
+            wd_task.abort();
+            let _ = wd_task.await;
         }
         let mut task = self.task;
         if tokio::time::timeout(std::time::Duration::from_millis(1500), &mut task)
@@ -367,10 +376,10 @@ pub async fn spawn_doh_forwarder(
             udp: socket,
             tcp: tcp_listener,
         },
-        nat_guard,
+        needs_nat,
     ) = match bind_forwarder_sockets_with_retry(address, ForwarderBindRetryPolicy::default()).await
     {
-        Ok(sockets) => (port, sockets, None),
+        Ok(sockets) => (port, sockets, false),
         Err(err)
             if matches!(
                 err.kind,
@@ -380,13 +389,7 @@ pub async fn spawn_doh_forwarder(
             let (unpriv_port, sockets) = bind_unprivileged_linux_loopback_sockets()
                 .await
                 .map_err(|error| error.to_string())?;
-            let app_for_nat = app.clone();
-            let guard = tokio::task::spawn_blocking(move || {
-                crate::platform::linux::LinuxDnsNatGuard::apply(&app_for_nat, unpriv_port)
-            })
-            .await
-            .map_err(|error| format!("Linux DNS NAT task failed: {error}"))??;
-            (unpriv_port, sockets, Some(guard))
+            (unpriv_port, sockets, true)
         }
         Err(err) => return Err(err.to_string()),
     };
@@ -406,19 +409,28 @@ pub async fn spawn_doh_forwarder(
         (port, sockets)
     };
 
-    let ipv6_sockets = if bound_port == port {
-        match bind_forwarder_sockets_once_no_retry(SocketAddr::from((
-            std::net::Ipv6Addr::LOCALHOST,
-            bound_port,
-        )))
-        .await
-        {
-            Ok(sockets) => Some(sockets),
-            Err(err) => {
-                tracing::debug!("IPv6 loopback DNS listener [::1]:{bound_port} unavailable: {err}");
-                None
-            }
+    let ipv6_sockets = match bind_forwarder_sockets_once_no_retry(SocketAddr::from((
+        std::net::Ipv6Addr::LOCALHOST,
+        bound_port,
+    )))
+    .await
+    {
+        Ok(sockets) => Some(sockets),
+        Err(err) => {
+            tracing::debug!("IPv6 loopback DNS listener [::1]:{bound_port} unavailable: {err}");
+            None
         }
+    };
+
+    #[cfg(target_os = "linux")]
+    let nat_guard = if needs_nat {
+        let app_for_nat = app.clone();
+        let guard = tokio::task::spawn_blocking(move || {
+            crate::platform::linux::LinuxDnsNatGuard::apply(&app_for_nat, bound_port)
+        })
+        .await
+        .map_err(|error| format!("Linux DNS NAT task failed: {error}"))??;
+        Some(guard)
     } else {
         None
     };
@@ -516,6 +528,7 @@ pub async fn spawn_doh_forwarder(
         shutdown_tx,
         watchdog_enabled: false,
         watchdog_shutdown_tx: None,
+        watchdog_task: None,
         previous_dns,
         #[cfg(target_os = "linux")]
         nat_guard,
@@ -1304,10 +1317,22 @@ mod server_tests {
         let fn_start = src
             .find("pub async fn spawn_doh_forwarder(")
             .expect("spawn_doh_forwarder exists");
-        let body = &src[fn_start..];
+        let fn_end = src[fn_start..]
+            .find("async fn run_tcp_forwarder_loop")
+            .expect("run_tcp_forwarder_loop exists");
+        let body = &src[fn_start..fn_start + fn_end];
         let bind_idx = body
-            .find("let ipv6_sockets = if bound_port == port {")
-            .expect("ipv6_sockets bind exists");
+            .find("let ipv6_sockets = match bind_forwarder_sockets_once_no_retry(")
+            .expect("unconditional ipv6_sockets bind exists");
+        let bind_to_nat = &body[bind_idx
+            ..body[bind_idx..]
+                .find("LAST_DNS_ENDPOINT")
+                .map(|rel| bind_idx + rel)
+                .expect("LAST_DNS_ENDPOINT exists")];
+        assert!(
+            !bind_to_nat.contains("if bound_port == port"),
+            "IPv6 loopback listener must bind in Linux NAT mode as well as direct port 53 mode"
+        );
         let before_bind = &body[bind_idx.saturating_sub(80)..bind_idx];
         assert!(
             !before_bind.contains("target_os = \"linux\""),
@@ -1322,14 +1347,23 @@ mod server_tests {
             "IPv6 loopback forwarder loop must run on Windows as well as Linux"
         );
 
-        let v6_addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0));
+        let v4_sockets = bind_forwarder_sockets_once_no_retry(SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            0,
+        )))
+        .await
+        .expect("bind ephemeral IPv4 loopback sockets");
+        let unpriv_port = v4_sockets.udp.local_addr().unwrap().port();
+        let v6_addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, unpriv_port));
         match bind_forwarder_sockets_once_no_retry(v6_addr).await {
             Ok(sockets) => {
                 let udp_addr = sockets.udp.local_addr().expect("v6 udp local_addr");
                 assert!(udp_addr.ip().is_loopback());
                 assert!(udp_addr.is_ipv6());
+                assert_eq!(udp_addr.port(), unpriv_port);
                 let tcp_addr = sockets.tcp.local_addr().expect("v6 tcp local_addr");
                 assert!(tcp_addr.is_ipv6());
+                assert_eq!(tcp_addr.port(), unpriv_port);
             }
             Err(err) => {
                 #[cfg(unix)]

@@ -272,14 +272,14 @@ impl RuntimeCoordinator {
                                         &app,
                                     );
                                 }
+                                // Do not persist transient rollback state over saved kill_switch/forwarder prefs.
                                 state.coordinator.publish_snapshot(
                                     &app,
                                     state.inner(),
                                     |s| {
                                         s.dns_forwarder_enabled = live_forwarder;
-                                        s.kill_switch = live_ks;
                                     },
-                                    true,
+                                    false,
                                 );
                             }
                         }
@@ -687,10 +687,11 @@ impl RuntimeCoordinator {
                         cancel_pending_recovery(&mut recovery_token, &mut recovery_cancel);
                         crash_tracker.reset();
                         crate::autostart_engine_with_last_preset_inner(&app, state.inner()).await;
-                        if matches!(
+                        let started_ready = matches!(
                             state.engine_manager.current_status(),
                             EngineStatus::Ready { .. }
-                        ) {
+                        );
+                        if started_ready {
                             user_desired_running = true;
                             active_engine_generation = state.engine_manager.current_generation();
                             crash_tracker.mark_ready(std::time::Instant::now());
@@ -699,14 +700,17 @@ impl RuntimeCoordinator {
                             state.forwarder.lock().map(|g| g.is_some()).unwrap_or(false);
                         let live_ks = crate::engine::manager::kill_switch_enabled();
                         let prev = state.coordinator.current_settings();
-                        let changed = prev.dns_forwarder_enabled != live_forwarder
-                            || prev.kill_switch != live_ks;
+                        let changed = started_ready
+                            && (prev.dns_forwarder_enabled != live_forwarder
+                                || prev.kill_switch != live_ks);
                         state.coordinator.publish_snapshot(
                             &app,
                             state.inner(),
                             |s| {
                                 s.dns_forwarder_enabled = live_forwarder;
-                                s.kill_switch = live_ks;
+                                if started_ready {
+                                    s.kill_switch = live_ks;
+                                }
                             },
                             changed,
                         );

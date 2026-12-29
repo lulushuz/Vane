@@ -121,28 +121,64 @@ fn transition_kill_switch_rules<E, S, C>(
     previous_ownership: Option<&KillSwitchOwnership>,
     save_metadata: S,
     clear_metadata: C,
-) -> Result<(), String>
+) -> Result<(), (String, bool)>
 where
     E: FirewallExecutor,
-    S: FnOnce(&KillSwitchOwnership) -> Result<(), String>,
+    S: Fn(&KillSwitchOwnership) -> Result<(), String>,
     C: FnOnce() -> Result<(), String>,
 {
+    use crate::dns::firewall_plan::FirewallExecutionError;
+
     match (new_enabled, previous_ownership) {
-        (true, None) => apply_plan_with_metadata(executor, new_plan, save_metadata)
-            .map(|_| ())
-            .map_err(|error| error.to_string()),
+        (true, None) => {
+            if let Err(err) = apply_plan_with_metadata(executor, new_plan, &save_metadata) {
+                if matches!(
+                    err,
+                    FirewallExecutionError::PartialApplyFailed { .. }
+                        | FirewallExecutionError::CommandFailed(_)
+                ) {
+                    let _ = clear_metadata();
+                }
+                return Err((err.to_string(), false));
+            }
+            Ok(())
+        }
         (true, Some(prev_ownership)) => {
-            apply_plan_with_metadata(executor, new_plan, save_metadata)
-                .map_err(|error| error.to_string())?;
+            if let Err(err) = apply_plan_with_metadata(executor, new_plan, &save_metadata) {
+                let prev_still_active = match err {
+                    FirewallExecutionError::MetadataTransactionFailed(_) => true,
+                    FirewallExecutionError::PartialApplyFailed { .. }
+                    | FirewallExecutionError::CommandFailed(_) => {
+                        let _ = save_metadata(prev_ownership);
+                        true
+                    }
+                    _ => false,
+                };
+                return Err((err.to_string(), prev_still_active));
+            }
             if prev_ownership.rule_ids != new_plan.ownership.rule_ids
                 || prev_ownership.revision != new_plan.ownership.revision
             {
                 let prev_plan = rebuild_owned_kill_switch_plan(prev_ownership);
-                executor.remove_plan(&prev_plan).map_err(|error| {
-                    format!(
-                        "New Kill Switch revision was applied, but removing previous revision rules failed: {error}"
-                    )
-                })?;
+                if let Err(rm_prev_err) = executor.remove_plan(&prev_plan) {
+                    return match executor.remove_plan(new_plan) {
+                        Ok(()) => {
+                            let _ = save_metadata(prev_ownership);
+                            Err((
+                                format!(
+                                    "New Kill Switch revision was applied, but removing previous revision rules failed ({rm_prev_err}); new revision was rolled back."
+                                ),
+                                true,
+                            ))
+                        }
+                        Err(rm_new_err) => Err((
+                            format!(
+                                "New Kill Switch revision was applied, removing previous revision rules failed ({rm_prev_err}), AND rolling back the new revision failed ({rm_new_err})."
+                            ),
+                            false,
+                        )),
+                    };
+                }
             }
             Ok(())
         }
@@ -150,8 +186,8 @@ where
             let prev_plan = rebuild_owned_kill_switch_plan(prev_ownership);
             executor
                 .remove_plan(&prev_plan)
-                .map_err(|error| error.to_string())?;
-            clear_metadata()
+                .map_err(|error| (error.to_string(), true))?;
+            clear_metadata().map_err(|error| (error, false))
         }
         (false, None) => {
             let _ = execute_firewall_plan(executor, new_plan);
@@ -576,9 +612,15 @@ impl DnsTransactionManager {
                     .ok()
                     .and_then(|guard| guard.as_ref().map(|handle| handle.previous_dns.clone()))
             });
-            let previous_ks_ownership = previous_applied
+            let previous_ks_ownership = match previous_applied
                 .as_ref()
-                .and_then(|prev| prev.kill_switch_ownership.clone());
+                .and_then(|prev| prev.kill_switch_ownership.clone())
+            {
+                Some(ownership) => Some(ownership),
+                None => {
+                    crate::dns::kill_switch::load_persisted_kill_switch_ownership(app, &inst_id)?
+                }
+            };
             let app_for_disable = app.clone();
             let snapshot_for_disable = previous_dns_snapshot.clone();
             let ks_for_disable = previous_ks_ownership.clone();
@@ -602,7 +644,7 @@ impl DnsTransactionManager {
                                 )
                             })
                         } else {
-                            clear_kill_switch_metadata(&app_for_disable)
+                            Ok(())
                         }
                     },
                     || {
@@ -838,7 +880,7 @@ impl DnsTransactionManager {
                 let fw_plan_for_apply = firewall_plan.clone();
                 let new_ks_enabled = verified.kill_switch;
                 let prev_ks_for_fw = previous_ks_ownership.clone();
-                let firewall_result = run_blocking("DNS Kill Switch transition", move || {
+                let firewall_result = tokio::task::spawn_blocking(move || {
                     let executor = SystemFirewallExecutor::new(fw_plan_for_apply.platform);
                     transition_kill_switch_rules(
                         &executor,
@@ -849,8 +891,9 @@ impl DnsTransactionManager {
                         || clear_kill_switch_metadata(&app_for_fw),
                     )
                 })
-                .await;
-                if let Err(fw_err) = firewall_result {
+                .await
+                .map_err(|error| format!("DNS Kill Switch transition task failed: {error}"))?;
+                if let Err((fw_err, prev_still_active)) = firewall_result {
                     tracing::error!(
                         "Firewall plan execution failed: {fw_err}. Initiating DNS rollback..."
                     );
@@ -863,7 +906,7 @@ impl DnsTransactionManager {
                             previous_applied,
                             &verified,
                             &fw_err,
-                            false,
+                            prev_still_active,
                         )
                         .await;
                 }
@@ -1072,68 +1115,82 @@ impl DnsTransactionManager {
                                 rollback_failure_detail = format!(
                                     "previous Kill Switch firewall/metadata restore failed: {error}"
                                 );
+                                let app_for_total_fail = app.clone();
+                                let ownership_for_cleanup = ownership.clone();
+                                let snapshot_opt =
+                                    crate::dns::load_dns_restore_snapshot(app).ok().flatten();
+                                let cleanup_res =
+                                    run_blocking("DNS rollback total failure cleanup", move || {
+                                        disable_kill_switch_then_restore_dns(
+                                            || {
+                                                let prev_plan = rebuild_owned_kill_switch_plan(
+                                                    &ownership_for_cleanup,
+                                                );
+                                                let executor = SystemFirewallExecutor::new(
+                                                    ownership_for_cleanup.platform,
+                                                );
+                                                disable_plan_verified(
+                                                    &executor,
+                                                    &prev_plan,
+                                                    || {
+                                                        clear_kill_switch_metadata(
+                                                            &app_for_total_fail,
+                                                        )
+                                                    },
+                                                    || {},
+                                                )
+                                                .map_err(|err| {
+                                                    format!("Kill Switch cleanup failed: {err}")
+                                                })
+                                            },
+                                            || {
+                                                if let Some(snapshot) = snapshot_opt.as_ref() {
+                                                    restore_snapshot_verified(
+                                                        || {
+                                                            let restored =
+                                                                crate::dns::restore_dns_snapshot(
+                                                                    snapshot,
+                                                                );
+                                                            restored.success.then_some(()).ok_or_else(
+                                                                || {
+                                                                    format!(
+                                                                        "snapshot restore failed: {:?}",
+                                                                        restored.error
+                                                                    )
+                                                                },
+                                                            )
+                                                        },
+                                                        || {
+                                                            crate::dns::clear_dns_restore_snapshot(
+                                                                &app_for_total_fail,
+                                                            )
+                                                        },
+                                                    )
+                                                } else {
+                                                    Ok(())
+                                                }
+                                            },
+                                        )
+                                    })
+                                    .await;
+                                if let Err(err) = cleanup_res {
+                                    // Keep the healthy forwarder alive so 127.0.0.1 DNS does not deadlock.
+                                    let mut keep_handle = Some(handle);
+                                    if let Ok(mut guard) = app_state.forwarder.lock() {
+                                        *guard = keep_handle.take();
+                                    }
+                                    if let Some(uncommitted) = keep_handle {
+                                        uncommitted.stop().await;
+                                    }
+                                    return Err(format!(
+                                        "DNS candidate apply failed ({reason}); {rollback_failure_detail}; {err}"
+                                    ));
+                                }
                                 handle.stop().await;
                                 self.state
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
                                     .clear_applied();
-                                let app_for_total_fail = app.clone();
-                                let ownership_for_cleanup = ownership.clone();
-                                let snapshot_opt = crate::dns::load_dns_restore_snapshot(app)?;
-                                run_blocking("DNS rollback total failure cleanup", move || {
-                                    disable_kill_switch_then_restore_dns(
-                                        || {
-                                            let prev_plan = rebuild_owned_kill_switch_plan(
-                                                &ownership_for_cleanup,
-                                            );
-                                            let executor = SystemFirewallExecutor::new(
-                                                ownership_for_cleanup.platform,
-                                            );
-                                            disable_plan_verified(
-                                                &executor,
-                                                &prev_plan,
-                                                || clear_kill_switch_metadata(&app_for_total_fail),
-                                                || {},
-                                            )
-                                            .map_err(|err| {
-                                                format!("Kill Switch cleanup failed: {err}")
-                                            })
-                                        },
-                                        || {
-                                            if let Some(snapshot) = snapshot_opt.as_ref() {
-                                                restore_snapshot_verified(
-                                                    || {
-                                                        let restored =
-                                                            crate::dns::restore_dns_snapshot(
-                                                                snapshot,
-                                                            );
-                                                        restored.success.then_some(()).ok_or_else(
-                                                            || {
-                                                                format!(
-                                                                    "snapshot restore failed: {:?}",
-                                                                    restored.error
-                                                                )
-                                                            },
-                                                        )
-                                                    },
-                                                    || {
-                                                        crate::dns::clear_dns_restore_snapshot(
-                                                            &app_for_total_fail,
-                                                        )
-                                                    },
-                                                )
-                                            } else {
-                                                Ok(())
-                                            }
-                                        },
-                                    )
-                                })
-                                .await
-                                .map_err(|err| {
-                                    format!(
-                                        "DNS candidate apply failed ({reason}); {rollback_failure_detail}; {err}"
-                                    )
-                                })?;
                                 crate::engine::manager::set_kill_switch_enabled(false);
                                 return Err(format!(
                                     "DNS candidate apply failed ({reason}) AND rollback failed: {rollback_failure_detail}"
@@ -1221,12 +1278,17 @@ impl DnsTransactionManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear_applied();
-        let snapshot_opt = crate::dns::load_dns_restore_snapshot(app)?;
+        let inst_id = get_or_create_installation_id(app);
+        let ks_for_cleanup = match prev_ks_ownership {
+            Some(ownership) => Some(ownership),
+            None => crate::dns::kill_switch::load_persisted_kill_switch_ownership(app, &inst_id)?,
+        };
+        let snapshot_opt = crate::dns::load_dns_restore_snapshot(app).ok().flatten();
         let app_for_cleanup = app.clone();
         run_blocking("DNS total rollback failure cleanup", move || {
             disable_kill_switch_then_restore_dns(
                 || {
-                    if let Some(ownership) = prev_ks_ownership.as_ref() {
+                    if let Some(ownership) = ks_for_cleanup.as_ref() {
                         let prev_plan = rebuild_owned_kill_switch_plan(ownership);
                         let executor = SystemFirewallExecutor::new(ownership.platform);
                         disable_plan_verified(
@@ -1669,5 +1731,200 @@ mod readiness_gate_tests {
         assert!(settings.cache);
         assert!(settings.socks5_proxy.is_empty());
         assert_eq!(settings.health_check_targets, vec!["github.com"]);
+    }
+
+    struct ScriptedFirewallExecutor {
+        events: StdMutex<Vec<String>>,
+        apply_result: Option<crate::dns::firewall_plan::FirewallExecutionError>,
+        remove_results: StdMutex<std::collections::VecDeque<Result<(), String>>>,
+    }
+
+    impl FirewallExecutor for ScriptedFirewallExecutor {
+        fn execute(
+            &self,
+            _step: &crate::dns::firewall_plan::FirewallStep,
+        ) -> Result<(), crate::dns::firewall_plan::FirewallExecutionError> {
+            Ok(())
+        }
+
+        fn apply_plan(
+            &self,
+            plan: &KillSwitchPlan,
+        ) -> Result<
+            Vec<crate::dns::firewall_plan::FirewallStep>,
+            crate::dns::firewall_plan::FirewallExecutionError,
+        > {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("apply:r{}", plan.ownership.revision.get()));
+            if let Some(ref err) = self.apply_result {
+                return Err(match err {
+                    crate::dns::firewall_plan::FirewallExecutionError::CommandFailed(s) => {
+                        crate::dns::firewall_plan::FirewallExecutionError::CommandFailed(s.clone())
+                    }
+                    crate::dns::firewall_plan::FirewallExecutionError::PartialApplyFailed {
+                        step_index,
+                        reason,
+                    } => crate::dns::firewall_plan::FirewallExecutionError::PartialApplyFailed {
+                        step_index: *step_index,
+                        reason: reason.clone(),
+                    },
+                    crate::dns::firewall_plan::FirewallExecutionError::PartialApplyRollbackFailed {
+                        step_index,
+                        apply_reason,
+                        rollback_failures,
+                    } => crate::dns::firewall_plan::FirewallExecutionError::PartialApplyRollbackFailed {
+                        step_index: *step_index,
+                        apply_reason: apply_reason.clone(),
+                        rollback_failures: rollback_failures.clone(),
+                    },
+                    other => {
+                        crate::dns::firewall_plan::FirewallExecutionError::CommandFailed(
+                            other.to_string(),
+                        )
+                    }
+                });
+            }
+            Ok(plan.apply_steps.clone())
+        }
+
+        fn remove_plan(
+            &self,
+            plan: &KillSwitchPlan,
+        ) -> Result<(), crate::dns::firewall_plan::FirewallExecutionError> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("remove:r{}", plan.ownership.revision.get()));
+            match self.remove_results.lock().unwrap().pop_front() {
+                Some(Err(msg)) => Err(
+                    crate::dns::firewall_plan::FirewallExecutionError::RemovalFailed {
+                        failures: vec![msg],
+                    },
+                ),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    fn make_plan_for_rev(rev: u64) -> KillSwitchPlan {
+        crate::dns::firewall_plan::build_kill_switch_plan(
+            "installation",
+            &format!("transaction-instance-{rev}"),
+            DnsConfigRevision(rev),
+            &crate::dns::runtime_config::DnsConfigFingerprint(format!("fp-{rev}")),
+            crate::dns::firewall_plan::FirewallPlatform::Windows,
+            true,
+        )
+    }
+
+    #[test]
+    fn off_to_on_clean_apply_failure_clears_phantom_metadata() {
+        use crate::dns::firewall_plan::FirewallExecutionError;
+
+        let new_plan = make_plan_for_rev(50);
+        let cleared = AtomicBool::new(false);
+        let exec = ScriptedFirewallExecutor {
+            events: StdMutex::new(Vec::new()),
+            apply_result: Some(FirewallExecutionError::CommandFailed("denied".into())),
+            remove_results: StdMutex::new(std::collections::VecDeque::new()),
+        };
+        let err = transition_kill_switch_rules(
+            &exec,
+            &new_plan,
+            true,
+            None,
+            |_| Ok(()),
+            || {
+                cleared.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(cleared.load(Ordering::SeqCst));
+        assert!(!err.1);
+
+        let cleared_partial = AtomicBool::new(false);
+        let exec_partial = ScriptedFirewallExecutor {
+            events: StdMutex::new(Vec::new()),
+            apply_result: Some(FirewallExecutionError::PartialApplyFailed {
+                step_index: 1,
+                reason: "boom".into(),
+            }),
+            remove_results: StdMutex::new(std::collections::VecDeque::new()),
+        };
+        let _ = transition_kill_switch_rules(
+            &exec_partial,
+            &new_plan,
+            true,
+            None,
+            |_| Ok(()),
+            || {
+                cleared_partial.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(cleared_partial.load(Ordering::SeqCst));
+
+        // PartialApplyRollbackFailed MUST preserve metadata so startup recovery can clean up.
+        let cleared_unclean = AtomicBool::new(false);
+        let exec_unclean = ScriptedFirewallExecutor {
+            events: StdMutex::new(Vec::new()),
+            apply_result: Some(FirewallExecutionError::PartialApplyRollbackFailed {
+                step_index: 1,
+                apply_reason: "boom".into(),
+                rollback_failures: vec!["stuck".into()],
+            }),
+            remove_results: StdMutex::new(std::collections::VecDeque::new()),
+        };
+        let _ = transition_kill_switch_rules(
+            &exec_unclean,
+            &new_plan,
+            true,
+            None,
+            |_| Ok(()),
+            || {
+                cleared_unclean.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(!cleared_unclean.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn on_to_on_prev_remove_failure_rolls_back_new_plan_and_restores_prev_metadata() {
+        let prev = make_plan_for_rev(41);
+        let next = make_plan_for_rev(42);
+        let saved_revs = StdMutex::new(Vec::new());
+        let exec = ScriptedFirewallExecutor {
+            events: StdMutex::new(Vec::new()),
+            apply_result: None,
+            remove_results: StdMutex::new(std::collections::VecDeque::from([
+                Err("old remove failed".into()),
+                Ok(()),
+            ])),
+        };
+        let (msg, prev_still_active) = transition_kill_switch_rules(
+            &exec,
+            &next,
+            true,
+            Some(&prev.ownership),
+            |ownership| {
+                saved_revs.lock().unwrap().push(ownership.revision.get());
+                Ok(())
+            },
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert!(msg.contains("rolled back"));
+        assert!(prev_still_active);
+        assert_eq!(
+            *exec.events.lock().unwrap(),
+            vec!["apply:r42", "remove:r41", "remove:r42"]
+        );
+        assert_eq!(*saved_revs.lock().unwrap(), vec![42, 41]);
     }
 }

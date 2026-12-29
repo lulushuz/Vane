@@ -219,6 +219,11 @@ pub(crate) async fn autostart_engine_with_last_preset_inner(app: &AppHandle, sta
         loader.find_preset(&preset_id)
     };
 
+    let Some(p) = preset else {
+        tracing::warn!("Auto-start: Preset with ID '{}' not found.", preset_id);
+        return;
+    };
+
     if should_autostart_dns_forwarder(&settings) {
         let endpoint = if settings.selected_dns_id == "google" {
             crate::dns::DoHEndpoint::Google
@@ -235,27 +240,21 @@ pub(crate) async fn autostart_engine_with_last_preset_inner(app: &AppHandle, sta
         tracing::info!("Auto-start: DNS forwarder and its saved runtime settings were restored.");
     }
 
-    match preset {
-        Some(p) => {
-            tracing::info!(
-                "Auto-start: '{}' preset'i otomatik devreye alınıyor.",
-                p.label
-            );
-            if let Err(e) = state.engine_manager.start(&p, app).await {
-                tracing::error!("Auto-start: Engine could not be started: {}", e);
-                let rollback = crate::coordinator::disabled_dns_candidate();
-                let _ = state
-                    .dns_transaction_manager
-                    .apply_candidate(rollback, app, state)
-                    .await;
-                crate::engine::manager::set_kill_switch_enabled(false);
-                let _ = app.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
-                tracing::warn!("Auto-start rollback completed through DnsTransactionManager.");
-            }
-        }
-        None => {
-            tracing::warn!("Auto-start: Preset with ID '{}' not found.", preset_id);
-        }
+    tracing::info!(
+        "Auto-start: '{}' preset'i otomatik devreye alınıyor.",
+        p.label
+    );
+    if let Err(e) = state.engine_manager.start(&p, app).await {
+        tracing::error!("Auto-start: Engine could not be started: {}", e);
+        let rollback = crate::coordinator::disabled_dns_candidate();
+        let _ = state
+            .dns_transaction_manager
+            .apply_candidate(rollback, app, state)
+            .await;
+        // Restore the user's desired Kill Switch preference; applied firewall state is still None.
+        crate::engine::manager::set_kill_switch_enabled(settings.kill_switch);
+        let _ = app.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
+        tracing::warn!("Auto-start rollback completed through DnsTransactionManager.");
     }
 }
 

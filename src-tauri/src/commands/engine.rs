@@ -90,9 +90,9 @@ pub(crate) async fn start_engine_with_dns_guard_inner(
 ) -> Result<EngineStatus, EngineError> {
     let mut auto_started_forwarder = false;
     let mut reconciled_ks_prev: Option<bool> = None;
+    let kill_switch_desired = state.coordinator.current_settings().kill_switch;
     {
         let runtime = state.coordinator.current_settings();
-        let kill_switch_desired = runtime.kill_switch;
         let forwarder_active = state
             .forwarder
             .lock()
@@ -224,6 +224,8 @@ pub(crate) async fn start_engine_with_dns_guard_inner(
                     .dns_transaction_manager
                     .apply_candidate(crate::coordinator::disabled_dns_candidate(), app, state)
                     .await;
+                // Restore the user's desired Kill Switch preference; applied firewall state is still None.
+                crate::engine::manager::set_kill_switch_enabled(kill_switch_desired);
                 let _ = app.emit(crate::ipc::EVENT_DNS_STATUS_CHANGED, ());
             } else if let Some(prev_ks) = reconciled_ks_prev {
                 tracing::warn!(

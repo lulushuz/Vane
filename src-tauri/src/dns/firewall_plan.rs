@@ -255,8 +255,34 @@ impl FirewallCommandRunner for SystemFirewallCommandRunner {
             let output = process
                 .output()
                 .map_err(|error| FirewallCommandRunError::Io(error.to_string()))?;
+            #[allow(unused_mut)]
+            let mut exit_code = output.status.code();
+            #[cfg(target_os = "windows")]
+            if exit_code == Some(1)
+                && command.program == "netsh"
+                && !looks_like_windows_permission_error(&output.stdout, &output.stderr)
+            {
+                if let Some(rule_name) = extract_netsh_delete_rule_name(&command.args) {
+                    use std::os::windows::process::CommandExt;
+                    let check = Command::new(crate::security::system_bin::windows_powershell_path())
+                        .args([
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-Command",
+                            "if (Get-NetFirewallRule -DisplayName $env:VANE_RULE_NAME -ErrorAction SilentlyContinue) { exit 1 } else { exit 0 }",
+                        ])
+                        .env("VANE_RULE_NAME", rule_name)
+                        .creation_flags(0x08000000)
+                        .output();
+                    if let Ok(check_out) = check {
+                        if check_out.status.success() {
+                            exit_code = Some(0);
+                        }
+                    }
+                }
+            }
             Ok(FirewallCommandOutput {
-                exit_code: output.status.code(),
+                exit_code,
                 stdout: output.stdout,
                 stderr: output.stderr,
             })
@@ -297,6 +323,53 @@ pub trait FirewallExecutor {
         Self: Sized,
     {
         remove_kill_switch_plan(self, plan)
+    }
+}
+
+fn looks_like_windows_permission_error(stdout: &[u8], stderr: &[u8]) -> bool {
+    let combined = format!(
+        "{} {}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    )
+    .to_lowercase();
+    combined.contains("access is denied")
+        || combined.contains("requires elevation")
+        || combined.contains("0x80070005")
+        || combined.contains("erişim engellendi")
+        || combined.contains("yükseltme gerektiriyor")
+}
+
+fn is_windows_rule_absent_output(stdout: &[u8], stderr: &[u8]) -> bool {
+    if looks_like_windows_permission_error(stdout, stderr) {
+        return false;
+    }
+    let combined = format!(
+        "{} {}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    )
+    .to_lowercase();
+    combined.contains("no rules match") || combined.contains("eşleşen kural yok")
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn extract_netsh_delete_rule_name(args: &[String]) -> Option<&str> {
+    if args.len() < 5 || args[..4] != ["advfirewall", "firewall", "delete", "rule"] {
+        return None;
+    }
+    let name = args
+        .iter()
+        .skip(4)
+        .find_map(|arg| arg.strip_prefix("name="))?;
+    if !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        Some(name)
+    } else {
+        None
     }
 }
 
@@ -438,6 +511,13 @@ impl FirewallExecutor for SystemFirewallExecutor {
         })?;
         match output.exit_code {
             Some(0) => Ok(()),
+            Some(1)
+                if self.platform == FirewallPlatform::Windows
+                    && matches!(step, FirewallStep::RemoveRule(_))
+                    && is_windows_rule_absent_output(&output.stdout, &output.stderr) =>
+            {
+                Ok(())
+            }
             Some(code) => Err(FirewallExecutionError::CommandFailed(format!(
                 "{context} exit_code={code} stderr={:?}",
                 stderr_summary(&output.stderr)
@@ -1056,5 +1136,62 @@ mod tests {
         assert_eq!(cmds[0].args[1], "iptables");
         assert_eq!(cmds[1].args[0], "killswitch-cleanup");
         assert_eq!(cmds[1].args[1], "iptables");
+    }
+
+    #[test]
+    fn windows_remove_rule_absent_is_idempotent_while_denied_remains_error() {
+        let absent_en = Arc::new(FakeRunner::new(vec![Ok(FirewallCommandOutput {
+            exit_code: Some(1),
+            stdout: b"No rules match the specified criteria.\r\n".to_vec(),
+            stderr: Vec::new(),
+        })]));
+        let exec_en = SystemFirewallExecutor::with_runner(FirewallPlatform::Windows, absent_en);
+        assert!(exec_en
+            .execute(&plan(FirewallPlatform::Windows).remove_steps[0])
+            .is_ok());
+
+        let absent_tr = Arc::new(FakeRunner::new(vec![Ok(FirewallCommandOutput {
+            exit_code: Some(1),
+            stdout: "Belirtilen ölçütlerle eşleşen kural yok.\r\n"
+                .as_bytes()
+                .to_vec(),
+            stderr: Vec::new(),
+        })]));
+        let exec_tr = SystemFirewallExecutor::with_runner(FirewallPlatform::Windows, absent_tr);
+        assert!(exec_tr
+            .execute(&plan(FirewallPlatform::Windows).remove_steps[0])
+            .is_ok());
+
+        let denied_with_phrase = Arc::new(FakeRunner::new(vec![Ok(FirewallCommandOutput {
+            exit_code: Some(1),
+            stdout: b"Access is denied. No rules match.".to_vec(),
+            stderr: Vec::new(),
+        })]));
+        let exec_denied =
+            SystemFirewallExecutor::with_runner(FirewallPlatform::Windows, denied_with_phrase);
+        assert!(exec_denied
+            .execute(&plan(FirewallPlatform::Windows).remove_steps[0])
+            .is_err());
+
+        assert_eq!(
+            extract_netsh_delete_rule_name(&[
+                "advfirewall".into(),
+                "firewall".into(),
+                "delete".into(),
+                "rule".into(),
+                "name=Vane-DNS-123".into(),
+            ]),
+            Some("Vane-DNS-123")
+        );
+        assert_eq!(
+            extract_netsh_delete_rule_name(&[
+                "advfirewall".into(),
+                "firewall".into(),
+                "delete".into(),
+                "rule".into(),
+                "name=bad;cmd".into(),
+            ]),
+            None
+        );
     }
 }
